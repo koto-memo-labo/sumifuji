@@ -1,8 +1,12 @@
-import Testing
-@testable import IMECore
+import IMECore
 
-@Test func example() async throws {
-    // Write your test here and use APIs like `#expect(...)` to check expected conditions.
-    // Swift Testing Documentation
-    // https://developer.apple.com/documentation/testing
+/// テスト用のキーイベント生成および連続入力ヘルパー。
+extension InputStateMachine {
+    /// 通常の文字キーを1文字ずつ入力する。
+    @discardableResult
+    mutating func typeCharacters(_ text: String, modifiers: KeyModifier = []) -> [InputAction] {
+        text.map { character in
+            handle(KeyEvent(key: .character(String(character)), modifiers: modifiers))
+        }
+    }
 }
