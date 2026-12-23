@@ -8,7 +8,7 @@ final class RuntimeServices: @unchecked Sendable {
     static let shared = RuntimeServices()
 
     private let converterQueue = DispatchQueue(
-        label: "io.github.koto-memo-labo.KotoType.converter",
+        label: "io.github.koto-memo-labo.inputmethod.KotoType.converter",
         qos: .userInteractive
     )
     private let historyLock = NSLock()

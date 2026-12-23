@@ -142,6 +142,57 @@ rm -rf "${INSTALL_APP}"
 ditto "${STAGING_APP}" "${INSTALL_APP}"
 codesign --verify --deep --strict "${INSTALL_APP}"
 
+echo "==> macOS へ入力ソースを登録中..."
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [[ -x "${LSREGISTER}" ]]; then
+    "${LSREGISTER}" -f "${INSTALL_APP}"
+fi
+
+REGISTER_OUTPUT="$(swift - "${INSTALL_APP}" <<'EOF'
+import Carbon
+import Foundation
+
+guard CommandLine.arguments.count >= 2 else {
+    fputs("エラー: バンドルパスが指定されていません。\n", stderr)
+    exit(1)
+}
+
+let appURL = URL(fileURLWithPath: CommandLine.arguments[1])
+let status = TISRegisterInputSource(appURL as CFURL)
+if status != noErr {
+    fputs("警告: TISRegisterInputSource がエラーを返しました (OSStatus=\(status))\n", stderr)
+}
+
+let bundleID = Bundle(url: appURL)?.bundleIdentifier ?? ""
+var registeredEntries: [String] = []
+
+if !bundleID.isEmpty,
+   let list = TISCreateInputSourceList(nil, true)?.takeRetainedValue() as? [TISInputSource] {
+    for source in list {
+        func readProperty(_ key: CFString) -> Any? {
+            guard let ptr = TISGetInputSourceProperty(source, key) else { return nil }
+            return Unmanaged<AnyObject>.fromOpaque(ptr).takeUnretainedValue()
+        }
+        let sourceID = readProperty(kTISPropertyInputSourceID) as? String ?? ""
+        if sourceID == bundleID || sourceID.hasPrefix(bundleID + ".") {
+            let name = readProperty(kTISPropertyLocalizedName) as? String ?? ""
+            let languages = readProperty(kTISPropertyInputSourceLanguages) as? [String] ?? []
+            registeredEntries.append("\(sourceID) (\(name), langs=\(languages.joined(separator: ",")))")
+        }
+    }
+}
+
+if registeredEntries.isEmpty {
+    print("TIS 認識状況: 未検出（初回はログアウト／再ログインが必要な場合があります）")
+} else {
+    print("TIS 認識状況: 登録済み (\(registeredEntries.count)件)")
+    for entry in registeredEntries {
+        print("    - \(entry)")
+    }
+}
+EOF
+)"
+
 echo "==> 既存の KotoType プロセスを再起動中..."
 killall "${APP_NAME}" 2>/dev/null || true
 
@@ -153,3 +204,4 @@ for b in "${COPIED_BUNDLES[@]}"; do
     echo "    - ${b}"
 done
 echo "  署名検証: OK"
+echo "  ${REGISTER_OUTPUT}"

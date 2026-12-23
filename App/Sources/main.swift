@@ -13,7 +13,7 @@ private func runApplication() {
         let connectionName = (infoDictionary?["InputMethodConnectionName"] as? String)
             ?? "KotoType_Connection"
         let bundleIdentifier = Bundle.main.bundleIdentifier
-            ?? "io.github.koto-memo-labo.KotoType"
+            ?? "io.github.koto-memo-labo.inputmethod.KotoType"
 
         guard let server = IMKServer(name: connectionName, bundleIdentifier: bundleIdentifier) else {
             return

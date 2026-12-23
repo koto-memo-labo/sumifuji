@@ -9,7 +9,7 @@
     <key>CFBundleExecutable</key>
     <string>KotoType</string>
     <key>CFBundleIdentifier</key>
-    <string>io.github.koto-memo-labo.KotoType</string>
+    <string>io.github.koto-memo-labo.inputmethod.KotoType</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
@@ -18,29 +18,43 @@
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
     <string>0.1.0</string>
+    <key>CFBundleSupportedPlatforms</key>
+    <array>
+        <string>MacOSX</string>
+    </array>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSBackgroundOnly</key>
     <true/>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
     <key>InputMethodConnectionName</key>
     <string>KotoType_Connection</string>
     <key>InputMethodServerControllerClass</key>
+    <string>KotoTypeInputController</string>
+    <key>InputMethodServerDataSourceClass</key>
+    <string>KotoTypeInputController</string>
+    <key>InputMethodServerDelegateClass</key>
     <string>KotoTypeInputController</string>
     <key>TISIntendedLanguage</key>
     <string>ja</string>
     <key>tsInputMethodCharacterRepertoireKey</key>
     <array>
         <string>Hira</string>
-        <string>Jpan</string>
+        <string>Kana</string>
+        <string>Hani</string>
+        <string>Latn</string>
     </array>
     <key>ComponentInputModeDict</key>
     <dict>
         <key>tsInputModeListKey</key>
         <dict>
-            <key>io.github.koto-memo-labo.KotoType.Japanese</key>
+            <key>com.apple.inputmethod.Japanese</key>
             <dict>
+                <key>TISInputSourceID</key>
+                <string>io.github.koto-memo-labo.inputmethod.KotoType.Japanese</string>
                 <key>TISIntendedLanguage</key>
                 <string>ja</string>
                 <key>tsInputModeDefaultStateKey</key>
@@ -55,7 +69,7 @@
         </dict>
         <key>tsVisibleInputModeOrderedArrayKey</key>
         <array>
-            <string>io.github.koto-memo-labo.KotoType.Japanese</string>
+            <string>com.apple.inputmethod.Japanese</string>
         </array>
     </dict>
 </dict>
