@@ -100,6 +100,10 @@ final class InputController: IMKInputController {
                     selectedIndex: selectedIndex,
                     client: client
                 )
+
+            case .hideCandidates:
+                conversionGeneration &+= 1
+                candidateWindow.hide()
             }
         }
     }

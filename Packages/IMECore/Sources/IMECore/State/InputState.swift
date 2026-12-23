@@ -19,6 +19,38 @@ public enum CompositionSegment: Equatable, Hashable, Sendable {
     }
 }
 
+/// かな変換単位（生ローマ字付き）と一時英数区間を保持する内部構成要素。
+/// `Backspace` 削除時や F9/F10 の生ローマ字復元において表示文字との整合性を保つ。
+public enum CompositionEntry: Equatable, Hashable, Sendable {
+    case kana(RomajiOutputUnit)
+    case alphanumeric(String)
+
+    /// 表示用の文字列。
+    public var text: String {
+        switch self {
+        case .kana(let unit):
+            return unit.kana
+        case .alphanumeric(let value):
+            return value
+        }
+    }
+
+    /// 生キー入力文字列（英数変換時の復元ソース）。
+    public var rawText: String {
+        switch self {
+        case .kana(let unit):
+            return unit.romaji
+        case .alphanumeric(let value):
+            return value
+        }
+    }
+
+    /// エントリが空かどうか。
+    public var isEmpty: Bool {
+        text.isEmpty
+    }
+}
+
 extension Array where Element == CompositionSegment {
     /// 全区間を連結した文字列を返す。
     public var joinedText: String {
@@ -81,6 +113,103 @@ extension Array where Element == CompositionSegment {
     }
 }
 
+extension Array where Element == CompositionEntry {
+    /// 全エントリの表示文字列を連結する。
+    public var joinedText: String {
+        map(\.text).joined()
+    }
+
+    /// 全エントリの生キー入力列を連結する。
+    public var rawText: String {
+        map(\.rawText).joined()
+    }
+
+    /// 隣接する同種区間を統合した `CompositionSegment` 配列へ変換する。
+    public var segments: [CompositionSegment] {
+        var result: [CompositionSegment] = []
+        for entry in self where !entry.isEmpty {
+            switch entry {
+            case .kana(let unit):
+                result.appendKana(unit.kana)
+            case .alphanumeric(let text):
+                result.appendAlphanumeric(text)
+            }
+        }
+        return result
+    }
+
+    /// かな変換単位を末尾へ追加する。
+    mutating func appendKanaUnit(_ unit: RomajiOutputUnit) {
+        guard !unit.kana.isEmpty else { return }
+        append(.kana(unit))
+    }
+
+    /// 英数文字列を末尾へ追加する（末尾が英数エントリなら結合する）。
+    mutating func appendAlphanumeric(_ text: String) {
+        guard !text.isEmpty else { return }
+        if case .alphanumeric(let existing) = last {
+            self[count - 1] = .alphanumeric(existing + text)
+        } else {
+            append(.alphanumeric(text))
+        }
+    }
+
+    /// 末尾の1表示文字を削除し、生ローマ字との整合性を保つ。
+    @discardableResult
+    mutating func deleteLastCharacter() -> Bool {
+        while let lastEntry = last {
+            switch lastEntry {
+            case .kana(let unit):
+                guard !unit.kana.isEmpty else {
+                    removeLast()
+                    continue
+                }
+                if unit.kana.count <= 1 {
+                    removeLast()
+                } else {
+                    var reducedKana = unit.kana
+                    reducedKana.removeLast()
+                    let fallbackRomaji = CharacterTransformer.fallbackRomaji(forSingleKana: reducedKana)
+                    self[count - 1] = .kana(RomajiOutputUnit(kana: reducedKana, romaji: fallbackRomaji))
+                }
+                return true
+
+            case .alphanumeric(var value):
+                guard !value.isEmpty else {
+                    removeLast()
+                    continue
+                }
+                value.removeLast()
+                if value.isEmpty {
+                    removeLast()
+                } else {
+                    self[count - 1] = .alphanumeric(value)
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    /// 既存の `CompositionSegment` 配列から互換エントリ列を構築する。
+    static func fromSegments(_ segments: [CompositionSegment]) -> [CompositionEntry] {
+        var result: [CompositionEntry] = []
+        for segment in segments where !segment.isEmpty {
+            switch segment {
+            case .kana(let text):
+                for character in text {
+                    let kana = String(character)
+                    let romaji = CharacterTransformer.fallbackRomaji(forSingleKana: kana)
+                    result.append(.kana(RomajiOutputUnit(kana: kana, romaji: romaji)))
+                }
+            case .alphanumeric(let text):
+                result.appendAlphanumeric(text)
+            }
+        }
+        return result
+    }
+}
+
 /// 変換候補の最小表現。
 public struct ConversionCandidate: Equatable, Hashable, Sendable {
     /// 候補として表示・確定する文字列。
@@ -100,9 +229,17 @@ public struct KanaComposition: Equatable, Sendable {
     public var segments: [CompositionSegment]
     /// 変換途中のローマ字バッファ。
     public var romajiBuffer: RomajiBuffer
+    /// `segments` と同期する生ローマ字対応付きエントリ列。
+    public var entries: [CompositionEntry]
 
-    public init(segments: [CompositionSegment] = [], romajiBuffer: RomajiBuffer = RomajiBuffer()) {
-        self.segments = segments
+    public init(
+        segments: [CompositionSegment] = [],
+        romajiBuffer: RomajiBuffer = RomajiBuffer(),
+        entries: [CompositionEntry]? = nil
+    ) {
+        let resolvedEntries = entries ?? [CompositionEntry].fromSegments(segments)
+        self.entries = resolvedEntries
+        self.segments = entries != nil ? resolvedEntries.segments : segments
         self.romajiBuffer = romajiBuffer
     }
 
@@ -116,20 +253,23 @@ public struct KanaComposition: Equatable, Sendable {
         segments.allSatisfy(\.isEmpty) && romajiBuffer.isEmpty
     }
 
-    /// 1文字をローマ字バッファへ追加し、確定したかなを区間へ反映する。
+    /// 1文字をローマ字バッファへ追加し、確定したかなを区間および生ローマ字エントリへ反映する。
     mutating func appendCharacter(_ character: Character) {
-        let converted = romajiBuffer.append(character)
-        if !converted.isEmpty {
-            segments.appendKana(converted)
+        let units = romajiBuffer.appendWithUnits(character)
+        guard !units.isEmpty else { return }
+        for unit in units {
+            entries.appendKanaUnit(unit)
+            segments.appendKana(unit.kana)
         }
     }
 
-    /// ローマ字バッファをフラッシュして区間へ統合する。
+    /// ローマ字バッファをフラッシュして区間および生ローマ字エントリへ統合する。
     mutating func flushRomajiBuffer() {
-        let flushed = romajiBuffer.flush()
-        if !flushed.isEmpty {
-            segments.appendKana(flushed)
+        guard let flushed = romajiBuffer.flushUnit() else {
+            return
         }
+        entries.appendKanaUnit(flushed)
+        segments.appendKana(flushed.kana)
     }
 
     /// 末尾の1文字を削除する（ローマ字バッファを優先）。
@@ -137,7 +277,11 @@ public struct KanaComposition: Equatable, Sendable {
         if romajiBuffer.deleteLast() {
             return
         }
-        segments.deleteLastCharacter()
+        if entries.deleteLastCharacter() {
+            segments = entries.segments
+        } else {
+            segments.deleteLastCharacter()
+        }
     }
 }
 
@@ -145,11 +289,19 @@ public struct KanaComposition: Equatable, Sendable {
 public struct AlphanumericComposition: Equatable, Sendable {
     /// 一時英数へ移行する前までの未確定区間。
     public var prefixSegments: [CompositionSegment]
+    /// `prefixSegments` と同期する前段の生ローマ字対応付きエントリ列。
+    public var prefixEntries: [CompositionEntry]
     /// 現在の一時英数モードで入力中の文字列。
     public var alphanumericText: String
 
-    public init(prefixSegments: [CompositionSegment] = [], alphanumericText: String) {
-        self.prefixSegments = prefixSegments
+    public init(
+        prefixSegments: [CompositionSegment] = [],
+        alphanumericText: String,
+        prefixEntries: [CompositionEntry]? = nil
+    ) {
+        let resolvedEntries = prefixEntries ?? [CompositionEntry].fromSegments(prefixSegments)
+        self.prefixEntries = resolvedEntries
+        self.prefixSegments = prefixEntries != nil ? resolvedEntries.segments : prefixSegments
         self.alphanumericText = alphanumericText
     }
 
@@ -164,24 +316,39 @@ public struct AlphanumericComposition: Equatable, Sendable {
         result.appendAlphanumeric(alphanumericText)
         return result
     }
+
+    /// 前段エントリと一時英数区間を統合したエントリ配列を返す。
+    public var allEntries: [CompositionEntry] {
+        var result = prefixEntries
+        result.appendAlphanumeric(alphanumericText)
+        return result
+    }
 }
 
 /// 変換中状態のデータ。
 public struct ConversionSession: Equatable, Sendable {
     /// 変換開始前の未確定区間（Esc / Backspace での復元用）。
     public let originalSegments: [CompositionSegment]
+    /// 変換開始前の生ローマ字対応付きエントリ列（種別変換および Esc / Backspace 復元用）。
+    public let originalEntries: [CompositionEntry]
     /// 変換候補リスト（空にはならない不変条件を維持）。
     public private(set) var candidates: [ConversionCandidate]
     /// 現在選択中の候補インデックス。
     public private(set) var selectedIndex: Int
+    /// F6〜F10 / Ctrl+J/K/L による種別変換が適用中の場合はその情報（通常変換中は `nil`）。
+    public private(set) var activeTransform: ActiveTransform?
 
     public init(
         originalSegments: [CompositionSegment],
         candidates: [ConversionCandidate],
-        selectedIndex: Int = 0
+        selectedIndex: Int = 0,
+        originalEntries: [CompositionEntry]? = nil,
+        activeTransform: ActiveTransform? = nil
     ) {
-        self.originalSegments = originalSegments
-        let fallbackText = originalSegments.joinedText
+        let resolvedEntries = originalEntries ?? [CompositionEntry].fromSegments(originalSegments)
+        self.originalEntries = resolvedEntries
+        self.originalSegments = originalEntries != nil ? resolvedEntries.segments : originalSegments
+        let fallbackText = self.originalSegments.joinedText
         let effectiveCandidates = candidates.isEmpty
             ? [ConversionCandidate(text: fallbackText, reading: fallbackText)]
             : candidates
@@ -191,6 +358,7 @@ public struct ConversionSession: Equatable, Sendable {
         } else {
             self.selectedIndex = 0
         }
+        self.activeTransform = activeTransform
     }
 
     /// 変換前の元の未確定文字列。

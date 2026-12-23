@@ -6,6 +6,9 @@ enum KeyEventMapper {
     // macOS 仮想キーコード定数
     private enum VirtualKeyCode {
         static let returnKey: UInt16 = 36
+        static let ansiL: UInt16 = 37
+        static let ansiJ: UInt16 = 38
+        static let ansiK: UInt16 = 40
         static let tab: UInt16 = 48
         static let space: UInt16 = 49
         static let delete: UInt16 = 51
@@ -104,7 +107,14 @@ enum KeyEventMapper {
 
         let rawCharacters: String?
         if modifiers.contains(.command) || modifiers.contains(.control) || modifiers.contains(.option) {
-            rawCharacters = event.charactersIgnoringModifiers ?? event.characters
+            let candidate = event.charactersIgnoringModifiers
+            if let candidate, !candidate.isEmpty, isPrintable(candidate) {
+                rawCharacters = candidate
+            } else if modifiers == .control, let fallback = controlShortcutFallbackCharacter(for: event.keyCode) {
+                rawCharacters = fallback
+            } else {
+                rawCharacters = event.characters
+            }
         } else {
             rawCharacters = event.characters
         }
@@ -113,6 +123,20 @@ enum KeyEventMapper {
             return .other
         }
         return .character(characters)
+    }
+
+    /// `Ctrl + J / K / L` 押下時に `charactersIgnoringModifiers` が制御文字を返す環境向けのフォールバック。
+    private static func controlShortcutFallbackCharacter(for keyCode: UInt16) -> String? {
+        switch keyCode {
+        case VirtualKeyCode.ansiJ:
+            return "j"
+        case VirtualKeyCode.ansiK:
+            return "k"
+        case VirtualKeyCode.ansiL:
+            return "l"
+        default:
+            return nil
+        }
     }
 
     /// 制御文字および macOS ファンクションキー用の私用領域スカラーを除外する。

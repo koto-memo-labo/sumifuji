@@ -8,10 +8,12 @@ public enum InputEffect: Equatable, Sendable {
     case commitText(String)
     /// 未確定文字列を消去する。
     case clearMarkedText
-    /// 変換エンジンへ候補取得を要求する（次ステップの変換アダプタ接続用）。
+    /// 変換エンジンへ候補取得を要求する。
     case requestConversion(segments: [CompositionSegment])
     /// 変換候補リストおよび選択インデックスの表示を更新する。
     case updateCandidates([ConversionCandidate], selectedIndex: Int)
+    /// 候補ウィンドウを非表示にする（種別変換切替時など）。
+    case hideCandidates
 }
 
 /// キーイベント処理の結果。
@@ -51,10 +53,11 @@ public struct InputStateMachine: Equatable, Sendable {
     }
 
     /// 変換エンジンから取得した候補リストを現在の変換セッションへ反映する。
-    /// `converting` 状態以外で呼ばれた場合は何もせず空の `.handled([])` を返す。
+    /// 通常の漢字変換（`converting` かつ `activeTransform == nil`）以外で呼ばれた場合は
+    /// 種別変換中の表示を上書きしないよう安全に無視し、空の `.handled([])` を返す。
     @discardableResult
     public mutating func applyCandidates(_ candidates: [ConversionCandidate]) -> InputAction {
-        guard case .converting(var session) = state else {
+        guard case .converting(var session) = state, session.activeTransform == nil else {
             return .handled([])
         }
         session.updateCandidates(candidates)
@@ -70,7 +73,7 @@ public struct InputStateMachine: Equatable, Sendable {
         state = .idle
     }
 
-    // MARK: - 修飾キーのパススルー判定
+    // MARK: - 修飾キーのパススルー・種別変換判定
 
     private func shouldPassThroughModifierEvent(_ event: KeyEvent) -> Bool {
         // Cmd / Option を含むショートカットは状態にかかわらず常にアプリ側へ透過する。
@@ -78,13 +81,50 @@ public struct InputStateMachine: Equatable, Sendable {
             return true
         }
 
-        // Ctrl を含むショートカットは、未入力時は常に透過し、
-        // 未確定・変換中でも未割り当てのキーはすべて透過する。
+        // Ctrl を含むショートカットは、未入力時は常に透過する。
+        // 未確定・変換中は Ctrl + J / K / L の種別変換のみ処理し、それ以外はすべて透過する。
         if event.modifiers.contains(.control) {
+            if state != .idle, event.modifiers == .control, resolveTransformKind(for: event) != nil {
+                return false
+            }
             return true
         }
 
         return false
+    }
+
+    private func resolveTransformKind(for event: KeyEvent) -> TextTransformKind? {
+        if event.modifiers.isEmpty {
+            switch event.key {
+            case .functionKey(6):
+                return .hiragana
+            case .functionKey(7):
+                return .fullWidthKatakana
+            case .functionKey(8):
+                return .halfWidthKatakana
+            case .functionKey(9):
+                return .fullWidthAlphanumeric
+            case .functionKey(10):
+                return .halfWidthAlphanumeric
+            default:
+                return nil
+            }
+        }
+
+        if event.modifiers == .control, case .character(let text) = event.key {
+            switch text.lowercased() {
+            case "j":
+                return .hiragana
+            case "k":
+                return .fullWidthKatakana
+            case "l":
+                return .halfWidthAlphanumeric
+            default:
+                return nil
+            }
+        }
+
+        return nil
     }
 
     // MARK: - 各状態のイベント処理
@@ -96,7 +136,8 @@ public struct InputStateMachine: Equatable, Sendable {
                 let uppercased = text.uppercased()
                 let composition = AlphanumericComposition(
                     prefixSegments: [],
-                    alphanumericText: uppercased
+                    alphanumericText: uppercased,
+                    prefixEntries: []
                 )
                 state = .composingAlphanumeric(composition)
                 return .handled([.updateMarkedText(composition.displayText)])
@@ -123,6 +164,16 @@ public struct InputStateMachine: Equatable, Sendable {
     ) -> InputAction {
         var composition = initialComposition
 
+        if let transformKind = resolveTransformKind(for: event) {
+            composition.flushRomajiBuffer()
+            return applyTextTransform(
+                transformKind,
+                fromEntries: composition.entries,
+                segments: composition.segments,
+                previousTransform: nil
+            )
+        }
+
         switch event.key {
         case .character(let text) where !text.isEmpty:
             if event.isShiftAsciiLetter {
@@ -131,7 +182,8 @@ public struct InputStateMachine: Equatable, Sendable {
                 let uppercased = text.uppercased()
                 let alphaComposition = AlphanumericComposition(
                     prefixSegments: composition.segments,
-                    alphanumericText: uppercased
+                    alphanumericText: uppercased,
+                    prefixEntries: composition.entries
                 )
                 state = .composingAlphanumeric(alphaComposition)
                 return .handled([.updateMarkedText(alphaComposition.displayText)])
@@ -165,7 +217,7 @@ public struct InputStateMachine: Equatable, Sendable {
 
         case .space:
             composition.flushRomajiBuffer()
-            return beginConversion(from: composition.segments)
+            return beginConversion(from: composition.segments, entries: composition.entries)
 
         case .character, .upArrow, .downArrow, .leftArrow, .rightArrow, .functionKey, .other:
             return .passThrough
@@ -177,6 +229,15 @@ public struct InputStateMachine: Equatable, Sendable {
         composition initialComposition: AlphanumericComposition
     ) -> InputAction {
         var composition = initialComposition
+
+        if let transformKind = resolveTransformKind(for: event) {
+            return applyTextTransform(
+                transformKind,
+                fromEntries: composition.allEntries,
+                segments: composition.allSegments,
+                previousTransform: nil
+            )
+        }
 
         switch event.key {
         case .character(let text) where !text.isEmpty:
@@ -196,7 +257,8 @@ public struct InputStateMachine: Equatable, Sendable {
                 }
                 let kanaComposition = KanaComposition(
                     segments: composition.prefixSegments,
-                    romajiBuffer: RomajiBuffer()
+                    romajiBuffer: RomajiBuffer(),
+                    entries: composition.prefixEntries
                 )
                 state = .composingKana(kanaComposition)
                 return .handled([.updateMarkedText(kanaComposition.displayText)])
@@ -214,7 +276,7 @@ public struct InputStateMachine: Equatable, Sendable {
             return .handled([.clearMarkedText])
 
         case .space:
-            return beginConversion(from: composition.allSegments)
+            return beginConversion(from: composition.allSegments, entries: composition.allEntries)
 
         case .character, .upArrow, .downArrow, .leftArrow, .rightArrow, .functionKey, .other:
             return .passThrough
@@ -227,8 +289,24 @@ public struct InputStateMachine: Equatable, Sendable {
     ) -> InputAction {
         var session = initialSession
 
+        if let transformKind = resolveTransformKind(for: event) {
+            return applyTextTransform(
+                transformKind,
+                fromEntries: session.originalEntries,
+                segments: session.originalSegments,
+                previousTransform: session.activeTransform
+            )
+        }
+
         switch event.key {
         case .space:
+            // 種別変換中に Space を押した場合は、元の未確定文字列から通常の漢字変換へ切り替える。
+            if session.activeTransform != nil {
+                return beginConversion(
+                    from: session.originalSegments,
+                    entries: session.originalEntries
+                )
+            }
             if event.modifiers.contains(.shift) {
                 session.selectPrevious()
             } else {
@@ -241,6 +319,9 @@ public struct InputStateMachine: Equatable, Sendable {
             ])
 
         case .downArrow:
+            if session.activeTransform != nil {
+                return .handled([])
+            }
             session.selectNext()
             state = .converting(session)
             return .handled([
@@ -249,6 +330,9 @@ public struct InputStateMachine: Equatable, Sendable {
             ])
 
         case .upArrow:
+            if session.activeTransform != nil {
+                return .handled([])
+            }
             session.selectPrevious()
             state = .converting(session)
             return .handled([
@@ -264,7 +348,8 @@ public struct InputStateMachine: Equatable, Sendable {
         case .escape:
             let kanaComposition = KanaComposition(
                 segments: session.originalSegments,
-                romajiBuffer: RomajiBuffer()
+                romajiBuffer: RomajiBuffer(),
+                entries: session.originalEntries
             )
             state = .composingKana(kanaComposition)
             return .handled([.updateMarkedText(kanaComposition.displayText)])
@@ -272,7 +357,8 @@ public struct InputStateMachine: Equatable, Sendable {
         case .backspace:
             var kanaComposition = KanaComposition(
                 segments: session.originalSegments,
-                romajiBuffer: RomajiBuffer()
+                romajiBuffer: RomajiBuffer(),
+                entries: session.originalEntries
             )
             kanaComposition.deleteLast()
             if kanaComposition.isEmpty {
@@ -299,7 +385,10 @@ public struct InputStateMachine: Equatable, Sendable {
         }
     }
 
-    private mutating func beginConversion(from segments: [CompositionSegment]) -> InputAction {
+    private mutating func beginConversion(
+        from segments: [CompositionSegment],
+        entries: [CompositionEntry]
+    ) -> InputAction {
         let reading = segments.joinedText
         guard !reading.isEmpty else {
             state = .idle
@@ -309,13 +398,55 @@ public struct InputStateMachine: Equatable, Sendable {
         let session = ConversionSession(
             originalSegments: segments,
             candidates: [initialCandidate],
-            selectedIndex: 0
+            selectedIndex: 0,
+            originalEntries: entries,
+            activeTransform: nil
         )
         state = .converting(session)
         return .handled([
             .requestConversion(segments: segments),
             .updateMarkedText(session.currentText),
             .updateCandidates(session.candidates, selectedIndex: session.selectedIndex),
+        ])
+    }
+
+    private mutating func applyTextTransform(
+        _ kind: TextTransformKind,
+        fromEntries entries: [CompositionEntry],
+        segments: [CompositionSegment],
+        previousTransform: ActiveTransform?
+    ) -> InputAction {
+        let reading = segments.joinedText
+        guard !reading.isEmpty else {
+            state = .idle
+            return .handled([.clearMarkedText])
+        }
+
+        let isAlphanumericToggle = (kind == .fullWidthAlphanumeric || kind == .halfWidthAlphanumeric)
+        let nextCaseMode: AlphanumericCaseMode
+        if let previousTransform, previousTransform.kind == kind, isAlphanumericToggle {
+            nextCaseMode = previousTransform.caseMode.next()
+        } else {
+            nextCaseMode = .lowercase
+        }
+
+        let transformed = CharacterTransformer.transform(
+            entries: entries,
+            kind: kind,
+            caseMode: nextCaseMode
+        )
+        let candidate = ConversionCandidate(text: transformed, reading: reading)
+        let session = ConversionSession(
+            originalSegments: segments,
+            candidates: [candidate],
+            selectedIndex: 0,
+            originalEntries: entries,
+            activeTransform: ActiveTransform(kind: kind, caseMode: nextCaseMode)
+        )
+        state = .converting(session)
+        return .handled([
+            .updateMarkedText(transformed),
+            .hideCandidates,
         ])
     }
 }

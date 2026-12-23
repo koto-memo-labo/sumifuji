@@ -353,4 +353,158 @@ struct InputStateMachineTests {
         #expect(sm.handle(KeyEvent(key: .character("a"), modifiers: .option)) == .passThrough)
         #expect(sm.state.displayText == "あ")
     }
+
+    @Test("F6〜F10 の各種別変換と相互切替")
+    func functionKeyTextTransforms() {
+        var sm = InputStateMachine()
+        sm.typeCharacters("kyouha")
+
+        #expect(sm.handle(KeyEvent(key: .functionKey(7))) == .handled([.updateMarkedText("キョウハ"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(8))) == .handled([.updateMarkedText("ｷｮｳﾊ"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(9))) == .handled([.updateMarkedText("ｋｙｏｕｈａ"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("kyouha"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(6))) == .handled([.updateMarkedText("きょうは"), .hideCandidates]))
+
+        // Enter で現在表示中の種別変換結果を確定
+        #expect(sm.handle(KeyEvent(key: .enter)) == .handled([.commitText("きょうは")]))
+        #expect(sm.state == .idle)
+    }
+
+    @Test("Ctrl + J / K / L による種別変換（大小文字不問）と idle 時のパススルー")
+    func controlJKLTextTransformsAndIdlePassThrough() {
+        var sm = InputStateMachine()
+
+        // idle 状態では F6〜F10 および Ctrl+J/K/L はすべてパススルー
+        for fn in 6...10 {
+            #expect(sm.handle(KeyEvent(key: .functionKey(fn))) == .passThrough)
+        }
+        #expect(sm.handle(KeyEvent(key: .character("j"), modifiers: .control)) == .passThrough)
+        #expect(sm.handle(KeyEvent(key: .character("k"), modifiers: .control)) == .passThrough)
+        #expect(sm.handle(KeyEvent(key: .character("l"), modifiers: .control)) == .passThrough)
+
+        // 未確定中は Ctrl+K（全角カナ）→ Ctrl+L（半角英数）→ Ctrl+J（ひらがな）が機能する
+        sm.typeCharacters("nihon")
+        #expect(sm.handle(KeyEvent(key: .character("k"), modifiers: .control)) == .handled([.updateMarkedText("ニホン"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .character("L"), modifiers: .control)) == .handled([.updateMarkedText("nihon"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .character("j"), modifiers: .control)) == .handled([.updateMarkedText("にほん"), .hideCandidates]))
+    }
+
+    @Test("F9 / F10 / Ctrl+L の連続押下で 小文字 → 大文字 → 先頭大文字 をトグルする")
+    func alphanumericTransformCaseToggle() {
+        var sm = InputStateMachine()
+        sm.typeCharacters("kyouha")
+
+        // F9 トグル: 小文字 → 大文字 → 先頭大文字 → 小文字
+        #expect(sm.handle(KeyEvent(key: .functionKey(9))) == .handled([.updateMarkedText("ｋｙｏｕｈａ"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(9))) == .handled([.updateMarkedText("ＫＹＯＵＨＡ"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(9))) == .handled([.updateMarkedText("Ｋｙｏｕｈａ"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(9))) == .handled([.updateMarkedText("ｋｙｏｕｈａ"), .hideCandidates]))
+
+        // F10 / Ctrl+L へ切り替えると小文字から開始し、連続押下でトグルする
+        #expect(sm.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("kyouha"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .character("l"), modifiers: .control)) == .handled([.updateMarkedText("KYOUHA"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("Kyouha"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("kyouha"), .hideCandidates]))
+    }
+
+    @Test("Shift 一時英数混在（きょうはGitHub）での F6〜F10 種別変換")
+    func textTransformsWithMixedAlphanumeric() {
+        var sm = InputStateMachine()
+        sm.typeCharacters("kyouha")
+        _ = sm.handle(KeyEvent(key: .character("G"), modifiers: .shift))
+        sm.typeCharacters("it")
+        _ = sm.handle(KeyEvent(key: .character("H"), modifiers: .shift))
+        sm.typeCharacters("ub")
+        #expect(sm.state.displayText == "きょうはGitHub")
+
+        // composingAlphanumeric から直接 F7 / F8 / F6 / F9 / F10 を発動できる
+        #expect(sm.handle(KeyEvent(key: .functionKey(7))) == .handled([.updateMarkedText("キョウハGitHub"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(8))) == .handled([.updateMarkedText("ｷｮｳﾊGitHub"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(6))) == .handled([.updateMarkedText("きょうはGitHub"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("kyouhagithub"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("KYOUHAGITHUB"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("Kyouhagithub"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(9))) == .handled([.updateMarkedText("ｋｙｏｕｈａｇｉｔｈｕｂ"), .hideCandidates]))
+    }
+
+    @Test("Backspace 後の生ローマ字整合性（通常かな・拗音1文字削除・一時英数削除後）")
+    func rawRomajiConsistencyAfterBackspace() {
+        // 1. 通常かな1文字削除: kyouha (きょうは) → BS (きょう) → F10 (kyou)
+        var sm1 = InputStateMachine()
+        sm1.typeCharacters("kyouha")
+        _ = sm1.handle(KeyEvent(key: .backspace))
+        #expect(sm1.state.displayText == "きょう")
+        #expect(sm1.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("kyou"), .hideCandidates]))
+
+        // 2. 拗音の一部削除: kyou (きょう) → BS (きょ) → BS (き) → F10 (ki)
+        var sm2 = InputStateMachine()
+        sm2.typeCharacters("kyou")
+        _ = sm2.handle(KeyEvent(key: .backspace))
+        #expect(sm2.state.displayText == "きょ")
+        _ = sm2.handle(KeyEvent(key: .backspace))
+        #expect(sm2.state.displayText == "き")
+        #expect(sm2.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("ki"), .hideCandidates]))
+
+        // 3. 一時英数をすべて消し切ってかな未確定へ戻った後: きょうはGo → BS×2 → F10 (kyouha)
+        var sm3 = InputStateMachine()
+        sm3.typeCharacters("kyouha")
+        _ = sm3.handle(KeyEvent(key: .character("G"), modifiers: .shift))
+        sm3.typeCharacters("o")
+        _ = sm3.handle(KeyEvent(key: .backspace))
+        _ = sm3.handle(KeyEvent(key: .backspace))
+        #expect(sm3.state.displayText == "きょうは")
+        #expect(sm3.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("kyouha"), .hideCandidates]))
+
+        // 4. 促音を含む削除: kitte (きって) → BS (きっ) → F10 (kit)
+        var sm4 = InputStateMachine()
+        sm4.typeCharacters("kitte")
+        _ = sm4.handle(KeyEvent(key: .backspace))
+        #expect(sm4.state.displayText == "きっ")
+        #expect(sm4.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("kit"), .hideCandidates]))
+    }
+
+    @Test("種別変換からの Esc 復帰・Backspace 削除・Space 漢字変換復帰、および遅延 applyCandidates の上書き防止")
+    func transformEscapeBackspaceSpaceAndLateCandidatesGuard() {
+        var sm = InputStateMachine()
+        sm.typeCharacters("kyouha")
+
+        // Space で漢字変換を開始した直後（applyCandidates 到着前）に F7 でカタカナへ切替
+        _ = sm.handle(KeyEvent(key: .space))
+        #expect(sm.handle(KeyEvent(key: .functionKey(7))) == .handled([.updateMarkedText("キョウハ"), .hideCandidates]))
+
+        // 遅れて到着した漢字変換の applyCandidates は無視され、種別変換表示が上書きされないこと
+        let lateApply = sm.applyCandidates([
+            ConversionCandidate(text: "今日は", reading: "きょうは"),
+        ])
+        #expect(lateApply == .handled([]))
+        #expect(sm.state.displayText == "キョウハ")
+
+        // 種別変換中の Esc で元の未確定へ戻り、生ローマ字も維持されていること
+        #expect(sm.handle(KeyEvent(key: .escape)) == .handled([.updateMarkedText("きょうは")]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("kyouha"), .hideCandidates]))
+
+        // 種別変換中に Space を押すと元の未確定から漢字変換へ切り替わること
+        let toKanji = sm.handle(KeyEvent(key: .space))
+        let expectedSegments: [CompositionSegment] = [.kana("きょうは")]
+        let expectedInitial = ConversionCandidate(text: "きょうは", reading: "きょうは")
+        #expect(
+            toKanji == .handled([
+                .requestConversion(segments: expectedSegments),
+                .updateMarkedText("きょうは"),
+                .updateCandidates([expectedInitial], selectedIndex: 0),
+            ])
+        )
+        let kanjiApplied = sm.applyCandidates([
+            ConversionCandidate(text: "今日は", reading: "きょうは"),
+        ])
+        #expect(kanjiApplied == .handled([
+            .updateMarkedText("今日は"),
+            .updateCandidates([ConversionCandidate(text: "今日は", reading: "きょうは")], selectedIndex: 0),
+        ]))
+
+        // 漢字変換中から F8 へ切替 → Backspace で変換キャンセル＆末尾1文字削除 → F10 が kyou になること
+        #expect(sm.handle(KeyEvent(key: .functionKey(8))) == .handled([.updateMarkedText("ｷｮｳﾊ"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .backspace)) == .handled([.updateMarkedText("きょう")]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("kyou"), .hideCandidates]))
+    }
 }
