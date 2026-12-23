@@ -18,6 +18,7 @@ let package = Package(
             path: "Sources",
             linkerSettings: [
                 .linkedFramework("AppKit"),
+                .linkedFramework("ApplicationServices"),
                 .linkedFramework("InputMethodKit"),
                 .linkedFramework("Carbon"),
             ]

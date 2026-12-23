@@ -1,0 +1,227 @@
+import Foundation
+
+/// Accessibility API の `CFRange` / `NSRange` に相当する UTF-16 コード単位の範囲。
+public struct UTF16Range: Equatable, Hashable, Sendable {
+    public let location: Int
+    public let length: Int
+
+    public init(location: Int, length: Int) {
+        self.location = location
+        self.length = length
+    }
+}
+
+/// カーソル位置から切り出した前後テキスト。
+public struct ContextTextSlice: Equatable, Hashable, Sendable {
+    /// カーソル直前のテキスト（空の場合は `nil`）。
+    public let precedingText: String?
+    /// カーソル直後のテキスト（空の場合は `nil`）。
+    public let followingText: String?
+
+    public static let empty = ContextTextSlice(precedingText: nil, followingText: nil)
+
+    public init(precedingText: String?, followingText: String?) {
+        self.precedingText = precedingText
+        self.followingText = followingText
+    }
+
+    /// 前後いずれかのテキストが存在するかどうか。
+    public var hasAnyText: Bool {
+        (precedingText?.isEmpty == false) || (followingText?.isEmpty == false)
+    }
+}
+
+/// 長文入力欄に対する `AXStringForRange` 部分取得の計算結果。
+public struct PartialFetchWindow: Equatable, Hashable, Sendable {
+    /// 入力欄全体から取得する UTF-16 範囲。
+    public let fetchRange: UTF16Range
+    /// 取得した部分文字列内での相対的な選択範囲（UTF-16）。
+    public let relativeSelectedRange: UTF16Range
+
+    public init(fetchRange: UTF16Range, relativeSelectedRange: UTF16Range) {
+        self.fetchRange = fetchRange
+        self.relativeSelectedRange = relativeSelectedRange
+    }
+}
+
+/// 入力欄のテキストおよびウィンドウタイトルから、カーソル前後テキストを安全に切り出す純粋ロジック。
+/// サロゲートペア・結合文字境界や範囲外オフセットでもクラッシュせず安全に丸める。
+public enum ContextTextExtractor {
+    /// カーソル直前テキストのデフォルト最大文字数。
+    public static let defaultMaxPrecedingLength = 300
+    /// カーソル直後テキストのデフォルト最大文字数。
+    public static let defaultMaxFollowingLength = 200
+    /// ウィンドウタイトルのデフォルト最大文字数。
+    public static let defaultMaxWindowTitleLength = 200
+    /// 部分取得（`AXStringForRange`）へ切り替える文字数しきい値。
+    public static let defaultPartialFetchThreshold = 2_000
+    /// 1文字あたり UTF-16 コード単位の見積り倍率（絵文字・結合文字の余裕分）。
+    private static let utf16MarginMultiplier = 4
+
+    /// 文字列全体と UTF-16 ベースの選択範囲からカーソル前後テキストを抽出・トリミングする。
+    /// - Parameters:
+    ///   - text: 入力欄から取得したテキスト。
+    ///   - selectedUTF16Range: `AXSelectedTextRange` から得た UTF-16 範囲。`nil` の場合は末尾カーソル扱いとする。
+    ///   - maxPrecedingLength: 直前テキストの最大文字数。
+    ///   - maxFollowingLength: 直後テキストの最大文字数。
+    public static func extract(
+        from text: String,
+        selectedUTF16Range: UTF16Range?,
+        maxPrecedingLength: Int = defaultMaxPrecedingLength,
+        maxFollowingLength: Int = defaultMaxFollowingLength
+    ) -> ContextTextSlice {
+        guard !text.isEmpty else {
+            return .empty
+        }
+
+        let precedingLimit = max(0, maxPrecedingLength)
+        let followingLimit = max(0, maxFollowingLength)
+
+        guard let range = selectedUTF16Range else {
+            return ContextTextSlice(
+                precedingText: trimPreceding(text, maxLength: precedingLimit),
+                followingText: nil
+            )
+        }
+
+        let utf16View = text.utf16
+        let utf16Count = utf16View.count
+        let clampedLocation = min(max(0, range.location), utf16Count)
+        let clampedLength = min(max(0, range.length), utf16Count - clampedLocation)
+
+        let rawStartUTF16 = utf16View.index(utf16View.startIndex, offsetBy: clampedLocation)
+        let rawEndUTF16 = utf16View.index(rawStartUTF16, offsetBy: clampedLength)
+
+        let startIndex = alignBackwardToCharacterBoundary(rawStartUTF16, in: text)
+        var endIndex = alignForwardToCharacterBoundary(rawEndUTF16, in: text)
+        if endIndex < startIndex {
+            endIndex = startIndex
+        }
+
+        let rawPreceding = String(text[..<startIndex])
+        let rawFollowing = String(text[endIndex...])
+
+        return ContextTextSlice(
+            precedingText: trimPreceding(rawPreceding, maxLength: precedingLimit),
+            followingText: trimFollowing(rawFollowing, maxLength: followingLimit)
+        )
+    }
+
+    /// カーソル直前テキストを末尾側から最大文字数へトリミングする（空文字は `nil`）。
+    public static func trimPreceding(
+        _ text: String?,
+        maxLength: Int = defaultMaxPrecedingLength
+    ) -> String? {
+        guard let text, !text.isEmpty, maxLength > 0 else {
+            return nil
+        }
+        if text.count <= maxLength {
+            return text
+        }
+        return String(text.suffix(maxLength))
+    }
+
+    /// カーソル直後テキストを先頭側から最大文字数へトリミングする（空文字は `nil`）。
+    public static func trimFollowing(
+        _ text: String?,
+        maxLength: Int = defaultMaxFollowingLength
+    ) -> String? {
+        guard let text, !text.isEmpty, maxLength > 0 else {
+            return nil
+        }
+        if text.count <= maxLength {
+            return text
+        }
+        return String(text.prefix(maxLength))
+    }
+
+    /// ウィンドウタイトルを正規化（前後空白除去・改行の単一スペース化・上限トリミング）する。
+    public static func trimWindowTitle(
+        _ title: String?,
+        maxLength: Int = defaultMaxWindowTitleLength
+    ) -> String? {
+        guard let title, maxLength > 0 else {
+            return nil
+        }
+        let flattened = title
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !flattened.isEmpty else {
+            return nil
+        }
+        if flattened.count <= maxLength {
+            return flattened
+        }
+        return String(flattened.prefix(maxLength))
+    }
+
+    /// 長文入力欄で `AXStringForRange` 部分取得を行うための UTF-16 取得ウィンドウを計算する。
+    public static func partialFetchWindow(
+        totalUTF16Length: Int,
+        selectedUTF16Range: UTF16Range,
+        maxPrecedingLength: Int = defaultMaxPrecedingLength,
+        maxFollowingLength: Int = defaultMaxFollowingLength
+    ) -> PartialFetchWindow? {
+        guard totalUTF16Length > 0 else {
+            return nil
+        }
+
+        let clampedLocation = min(max(0, selectedUTF16Range.location), totalUTF16Length)
+        let clampedLength = min(max(0, selectedUTF16Range.length), totalUTF16Length - clampedLocation)
+        let selectionEnd = clampedLocation + clampedLength
+
+        let precedingUTF16Budget = max(0, maxPrecedingLength) * utf16MarginMultiplier
+        let followingUTF16Budget = max(0, maxFollowingLength) * utf16MarginMultiplier
+
+        let fetchStart = max(0, clampedLocation - precedingUTF16Budget)
+        let fetchEnd = min(totalUTF16Length, selectionEnd + followingUTF16Budget)
+        let fetchLength = max(0, fetchEnd - fetchStart)
+
+        return PartialFetchWindow(
+            fetchRange: UTF16Range(location: fetchStart, length: fetchLength),
+            relativeSelectedRange: UTF16Range(
+                location: clampedLocation - fetchStart,
+                length: clampedLength
+            )
+        )
+    }
+
+    // MARK: - 内部境界補正
+
+    private static func alignBackwardToCharacterBoundary(
+        _ utf16Index: String.UTF16View.Index,
+        in text: String
+    ) -> String.Index {
+        let utf16View = text.utf16
+        var cursor = utf16Index
+        while true {
+            if let aligned = String.Index(cursor, within: text) {
+                return aligned
+            }
+            if cursor == utf16View.startIndex {
+                return text.startIndex
+            }
+            cursor = utf16View.index(before: cursor)
+        }
+    }
+
+    private static func alignForwardToCharacterBoundary(
+        _ utf16Index: String.UTF16View.Index,
+        in text: String
+    ) -> String.Index {
+        let utf16View = text.utf16
+        var cursor = utf16Index
+        while true {
+            if let aligned = String.Index(cursor, within: text) {
+                return aligned
+            }
+            if cursor == utf16View.endIndex {
+                return text.endIndex
+            }
+            cursor = utf16View.index(after: cursor)
+        }
+    }
+}

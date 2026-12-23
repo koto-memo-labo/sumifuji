@@ -1,13 +1,20 @@
 import AppKit
 import InputMethodKit
 
-/// KotoType IME サーバのエントリポイント。
+/// KotoType IME サーバ（および `--probe-context` 実機検証 CLI）のエントリポイント。
 private func runApplication() {
+    if CommandLine.arguments.contains("--probe-context") {
+        let exitCode = ContextProbeCLI.run(arguments: Array(CommandLine.arguments.dropFirst()))
+        Foundation.exit(exitCode)
+    }
+
     autoreleasepool {
         let application = NSApplication.shared
 
-        // 初回変換時の遅延を抑えるため、バックグラウンドで変換エンジンと辞書を事前初期化する。
+        // 初回変換時の遅延を抑えるため、バックグラウンドで変換エンジン・辞書初期化と
+        // Chromium 向けアクティブアプリ監視を開始する。
         RuntimeServices.shared.preloadConverter()
+        RuntimeServices.shared.startContextMonitoring()
 
         let infoDictionary = Bundle.main.infoDictionary
         let connectionName = (infoDictionary?["InputMethodConnectionName"] as? String)

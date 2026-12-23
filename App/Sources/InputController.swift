@@ -140,8 +140,13 @@ final class InputController: IMKInputController {
             replacementRange: NSRange(location: NSNotFound, length: 0)
         )
 
-        let isSecure = isSecureInputActive()
-        services.recordCommittedText(text, isSecureField: isSecure)
+        let isSecureEventInput = isSecureInputActive()
+        let appSnapshot = FrontmostAppSnapshot.current()
+        services.recordCommittedText(
+            text,
+            appSnapshot: appSnapshot,
+            isSecureEventInput: isSecureEventInput
+        )
     }
 
     private func clearMarkedText(client: (any IMKTextInput)?) {
@@ -158,11 +163,15 @@ final class InputController: IMKInputController {
 
     private func requestConversionAsync(segments: [CompositionSegment]) {
         let requestGeneration = conversionGeneration
-        let isSecure = isSecureInputActive()
-        let context = services.makeInputContext(isSecureField: isSecure)
+        let isSecureEventInput = isSecureInputActive()
+        let appSnapshot = FrontmostAppSnapshot.current()
         let box = WeakControllerBox(controller: self)
 
-        services.convertAsync(segments: segments, context: context) { candidates in
+        services.convertWithContextAsync(
+            segments: segments,
+            appSnapshot: appSnapshot,
+            isSecureEventInput: isSecureEventInput
+        ) { candidates in
             DispatchQueue.main.async {
                 guard let controller = box.controller,
                       controller.conversionGeneration == requestGeneration else {

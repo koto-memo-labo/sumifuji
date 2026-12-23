@@ -3,7 +3,7 @@ import IMECore
 
 /// IME アプリプロセス内で共有するランタイムサービス。
 /// 変換エンジンは必ず `ContextAwareConverter` プロトコル越しに扱い、
-/// 確定履歴バッファは揮発性メモリ上のみで保持する（ディスク保存・ログ出力は行わない）。
+/// 取得した文脈および確定履歴バッファは揮発性メモリ上のみで保持する（ディスク保存・ログ出力は行わない）。
 final class RuntimeServices: @unchecked Sendable {
     static let shared = RuntimeServices()
 
@@ -14,6 +14,7 @@ final class RuntimeServices: @unchecked Sendable {
     private let historyLock = NSLock()
     private var historyBuffer = CommittedHistoryBuffer()
     private var converter: (any ContextAwareConverter)?
+    private let contextCollector = ContextCollector.shared
 
     private init() {}
 
@@ -21,6 +22,34 @@ final class RuntimeServices: @unchecked Sendable {
     func preloadConverter() {
         converterQueue.async { [self] in
             _ = self.resolveConverterOnQueue()
+        }
+    }
+
+    /// アクティブアプリの監視を開始し、Chromium 系アプリの初回遅延を抑える。
+    func startContextMonitoring() {
+        contextCollector.startMonitoringWorkspace()
+    }
+
+    /// `ContextCollector` で非同期に `InputContext` を収集し、`any ContextAwareConverter` へ渡して候補を生成する。
+    /// メインスレッドをブロックしない。
+    func convertWithContextAsync(
+        segments: [CompositionSegment],
+        appSnapshot: FrontmostAppSnapshot,
+        isSecureEventInput: Bool,
+        completion: @escaping @Sendable ([ConversionCandidate]) -> Void
+    ) {
+        contextCollector.collectAsync(
+            appSnapshot: appSnapshot,
+            isSecureEventInput: isSecureEventInput,
+            historyFallbackProvider: { [self] in
+                self.recentHistoryText()
+            }
+        ) { [self] assemblyResult in
+            self.convertAsync(
+                segments: segments,
+                context: assemblyResult.context,
+                completion: completion
+            )
         }
     }
 
@@ -37,32 +66,36 @@ final class RuntimeServices: @unchecked Sendable {
         }
     }
 
-    /// 現在のセキュリティ状態に応じた `InputContext` を組み立てる。
-    /// `isSecureField` が真のときは確定履歴を一切参照せず `InputContext.secure` を返す。
-    func makeInputContext(isSecureField: Bool) -> InputContext {
-        if isSecureField {
-            return .secure
+    /// 確定文字列をメモリ上の履歴バッファへ記録する。
+    /// `IsSecureEventInputEnabled()` が真のとき、およびフォーカス要素が `AXSecureTextField` のときは
+    /// プライバシー保護のため記録を完全にスキップする。
+    func recordCommittedText(
+        _ text: String,
+        appSnapshot: FrontmostAppSnapshot,
+        isSecureEventInput: Bool
+    ) {
+        guard !isSecureEventInput, !text.isEmpty else {
+            return
         }
 
+        contextCollector.checkSecureFieldForCommitAsync(
+            appSnapshot: appSnapshot,
+            isSecureEventInput: isSecureEventInput
+        ) { [self] isSecureField in
+            guard !isSecureField else {
+                return
+            }
+            self.historyLock.lock()
+            self.historyBuffer.append(text, isSecureField: false)
+            self.historyLock.unlock()
+        }
+    }
+
+    private func recentHistoryText() -> String? {
         historyLock.lock()
         let recentText = historyBuffer.recentText(maxLength: CommittedHistoryBuffer.defaultMaxCharacterCount)
         historyLock.unlock()
-
-        return InputContext(
-            precedingText: recentText.isEmpty ? nil : recentText,
-            isSecureField: false
-        )
-    }
-
-    /// 確定文字列をメモリ上の履歴バッファへ記録する。
-    /// `isSecureField` が真のときはプライバシー保護のため完全にスキップする。
-    func recordCommittedText(_ text: String, isSecureField: Bool) {
-        guard !isSecureField, !text.isEmpty else {
-            return
-        }
-        historyLock.lock()
-        historyBuffer.append(text, isSecureField: false)
-        historyLock.unlock()
+        return recentText.isEmpty ? nil : recentText
     }
 
     private func resolveConverterOnQueue() -> any ContextAwareConverter {
