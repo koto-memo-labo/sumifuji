@@ -1,0 +1,27 @@
+# macOS
+.DS_Store
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Package.resolved
+
+# Xcode
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+DerivedData/
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# VSCode
+.vscode/
+
+# 個人データ・モデル・デバッグログ（誤コミット防止）
+*.log
+*.sqlite
+*.sqlite3
+*.mlpackage
+*.mlmodelc
+local_data/
