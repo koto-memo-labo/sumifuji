@@ -16,6 +16,8 @@ public struct ContextRerankingConfiguration: Equatable, Hashable, Sendable {
     public let maxBoost: Double
     /// 候補全体ではなく抽出した内容語トークンのみ一致した際の割引率。
     public let partialMatchDiscount: Double
+    /// 部分一致の有理飽和式 `M / (M + K)` における固定基準文字数 `K`（文長非依存スケール）。
+    public let partialMatchSaturationLength: Double
     /// カーソルから最も遠い位置で一致した際の近接係数下限（0.0〜1.0）。
     public let proximityFloorRatio: Double
     /// 文脈照合の対象とする語の最小文字数。
@@ -42,7 +44,8 @@ public struct ContextRerankingConfiguration: Equatable, Hashable, Sendable {
         minimumTermLength: Int = 2,
         maxPrecedingScanLength: Int = ContextTextExtractor.defaultMaxPrecedingLength,
         maxFollowingScanLength: Int = ContextTextExtractor.defaultMaxFollowingLength,
-        maxWindowTitleScanLength: Int = ContextTextExtractor.defaultMaxWindowTitleLength
+        maxWindowTitleScanLength: Int = ContextTextExtractor.defaultMaxWindowTitleLength,
+        partialMatchSaturationLength: Double = 2.5
     ) {
         self.precedingTextWeight = max(0, precedingTextWeight)
         self.followingTextWeight = max(0, followingTextWeight)
@@ -51,6 +54,7 @@ public struct ContextRerankingConfiguration: Equatable, Hashable, Sendable {
         self.rankPenaltyStep = max(0, rankPenaltyStep)
         self.maxBoost = max(0, maxBoost)
         self.partialMatchDiscount = min(max(0, partialMatchDiscount), 1.0)
+        self.partialMatchSaturationLength = max(0, partialMatchSaturationLength)
         self.proximityFloorRatio = min(max(0, proximityFloorRatio), 1.0)
         self.minimumTermLength = max(1, minimumTermLength)
         self.maxPrecedingScanLength = max(0, maxPrecedingScanLength)
@@ -101,15 +105,55 @@ public struct ContextRerankingConverter: ContextAwareConverter, Sendable {
             }
         )
 
+        let fullReading = segments.joinedText
+        let fullKatakana = fullReading.isEmpty
+            ? ""
+            : CharacterTransformer.toFullWidthKatakana(fullReading)
+
+        // 各候補の内容語トークンを1回だけ抽出し、1位以外の未変換読み・自動付与全文カタカナを識別する。
+        var candidateTokens: [[String]] = []
+        candidateTokens.reserveCapacity(baseCandidates.count)
+        var isNonPrimaryFallbackFlags: [Bool] = []
+        isNonPrimaryFallbackFlags.reserveCapacity(baseCandidates.count)
+
+        for (index, candidate) in baseCandidates.enumerated() {
+            let isNonPrimaryFallback = index > 0 && (
+                (!fullReading.isEmpty && candidate.text == fullReading)
+                    || (!fullKatakana.isEmpty && candidate.text == fullKatakana)
+            )
+            isNonPrimaryFallbackFlags.append(isNonPrimaryFallback)
+            candidateTokens.append(
+                extractContentTokens(from: candidate.text, excluding: fixedAlphanumericTerms)
+            )
+        }
+
+        // 全実質候補に共通する内容語トークンは識別力を持たず飽和・maxBoost を圧迫するため、部分一致から除外する。
+        let sharedTokens = computeSharedContentTokens(
+            candidateTokens: candidateTokens,
+            isNonPrimaryFallbackFlags: isNonPrimaryFallbackFlags
+        )
+
         var scoredCandidates: [ScoredCandidate] = []
         scoredCandidates.reserveCapacity(baseCandidates.count)
         var anyBoostApplied = false
 
         for (index, candidate) in baseCandidates.enumerated() {
+            let effectiveTokens: [String]
+            if isNonPrimaryFallbackFlags[index] {
+                // 1位以外の未変換読み・全文カタカナ候補は全文一致のみ許可し、読点分割等による部分一致逆転を防ぐ。
+                effectiveTokens = []
+            } else if sharedTokens.isEmpty {
+                effectiveTokens = candidateTokens[index]
+            } else {
+                effectiveTokens = candidateTokens[index].filter { !sharedTokens.contains($0) }
+            }
+
             let boost = computeBoost(
                 for: candidate,
                 sources: sources,
-                fixedAlphanumericTerms: fixedAlphanumericTerms
+                fixedAlphanumericTerms: fixedAlphanumericTerms,
+                partialTokens: effectiveTokens,
+                allowPartialMatch: !isNonPrimaryFallbackFlags[index]
             )
             if boost > 0 {
                 anyBoostApplied = true
@@ -228,10 +272,43 @@ public struct ContextRerankingConverter: ContextAwareConverter, Sendable {
 
     // MARK: - スコア計算
 
+    /// 実質的な比較対象候補（非フォールバックかつ内容語トークンを1個以上持つ候補）が 2 件以上ある場合、
+    /// 全実質候補の積集合となる共通トークン集合を返す。
+    private func computeSharedContentTokens(
+        candidateTokens: [[String]],
+        isNonPrimaryFallbackFlags: [Bool]
+    ) -> Set<String> {
+        var intersection: Set<String>?
+        var substantiveCount = 0
+
+        for (tokens, isNonPrimaryFallback) in zip(candidateTokens, isNonPrimaryFallbackFlags) {
+            guard !isNonPrimaryFallback, !tokens.isEmpty else {
+                continue
+            }
+            substantiveCount += 1
+            let tokenSet = Set(tokens)
+            if let current = intersection {
+                intersection = current.intersection(tokenSet)
+                if intersection?.isEmpty == true {
+                    return []
+                }
+            } else {
+                intersection = tokenSet
+            }
+        }
+
+        guard substantiveCount >= 2, let result = intersection else {
+            return []
+        }
+        return result
+    }
+
     private func computeBoost(
         for candidate: ConversionCandidate,
         sources: [ContextSource],
-        fixedAlphanumericTerms: Set<String>
+        fixedAlphanumericTerms: Set<String>,
+        partialTokens: [String],
+        allowPartialMatch: Bool
     ) -> Double {
         let text = candidate.text
         guard !text.isEmpty, configuration.maxBoost > 0 else {
@@ -239,7 +316,6 @@ public struct ContextRerankingConverter: ContextAwareConverter, Sendable {
         }
 
         let canMatchFullText = !fixedAlphanumericTerms.contains(text) && isEligibleTerm(text)
-        var cachedTokens: [String]?
         var totalBoost = 0.0
 
         for source in sources {
@@ -248,29 +324,23 @@ public struct ContextRerankingConverter: ContextAwareConverter, Sendable {
                 continue
             }
 
-            let tokens: [String]
-            if let existing = cachedTokens {
-                tokens = existing
-            } else {
-                let extracted = extractContentTokens(from: text, excluding: fixedAlphanumericTerms)
-                cachedTokens = extracted
-                tokens = extracted
-            }
-
-            guard !tokens.isEmpty else {
+            guard allowPartialMatch, !partialTokens.isEmpty else {
                 continue
             }
 
             var weightedMatchedCharacters = 0.0
-            for token in tokens {
+            for token in partialTokens {
                 if let proximityFactor = findProximityFactor(of: token, in: source) {
                     weightedMatchedCharacters += Double(token.count) * proximityFactor
                 }
             }
 
             if weightedMatchedCharacters > 0 {
-                let coverage = min(1.0, weightedMatchedCharacters / Double(max(1, text.count)))
-                totalBoost += source.weight * configuration.partialMatchDiscount * coverage
+                let denominator = weightedMatchedCharacters + configuration.partialMatchSaturationLength
+                let saturationFactor = denominator > 0
+                    ? (weightedMatchedCharacters / denominator)
+                    : 0.0
+                totalBoost += source.weight * configuration.partialMatchDiscount * saturationFactor
             }
         }
 
@@ -286,6 +356,7 @@ public struct ContextRerankingConverter: ContextAwareConverter, Sendable {
 
         let needsLeadingAsciiBoundary = term.unicodeScalars.first.map(Self.isAsciiAlphanumeric) ?? false
         let needsTrailingAsciiBoundary = term.unicodeScalars.last.map(Self.isAsciiAlphanumeric) ?? false
+        let needsShortKatakanaBoundary = Self.isShortKatakanaTerm(term)
 
         let searchBackwards = (source.proximity == .preferEnd)
         let options: String.CompareOptions = searchBackwards ? [.literal, .backwards] : .literal
@@ -296,12 +367,16 @@ public struct ContextRerankingConverter: ContextAwareConverter, Sendable {
                 return nil
             }
 
-            if satisfiesAsciiBoundaries(
+            let asciiOK = satisfiesAsciiBoundaries(
                 matchRange,
                 in: source.text,
                 needsLeading: needsLeadingAsciiBoundary,
                 needsTrailing: needsTrailingAsciiBoundary
-            ) {
+            )
+            let katakanaOK = !needsShortKatakanaBoundary
+                || satisfiesKatakanaBoundaries(matchRange, in: source.text)
+
+            if asciiOK && katakanaOK {
                 return proximityFactor(for: matchRange, in: source)
             }
 
@@ -321,6 +396,43 @@ public struct ContextRerankingConverter: ContextAwareConverter, Sendable {
         }
 
         return nil
+    }
+
+    private static func isShortKatakanaTerm(_ term: String) -> Bool {
+        guard term.count <= 2 else {
+            return false
+        }
+        var hasKatakana = false
+        for scalar in term.unicodeScalars {
+            if isKatakana(scalar) {
+                hasKatakana = true
+            } else if !isProlongedSoundMark(scalar) {
+                return false
+            }
+        }
+        return hasKatakana
+    }
+
+    private func satisfiesKatakanaBoundaries(
+        _ range: Range<String.Index>,
+        in text: String
+    ) -> Bool {
+        if range.lowerBound > text.startIndex {
+            let previousIndex = text.index(before: range.lowerBound)
+            if let scalar = text[previousIndex].unicodeScalars.last,
+               Self.isKatakana(scalar) || Self.isProlongedSoundMark(scalar) {
+                return false
+            }
+        }
+
+        if range.upperBound < text.endIndex {
+            if let scalar = text[range.upperBound].unicodeScalars.first,
+               Self.isKatakana(scalar) || Self.isProlongedSoundMark(scalar) {
+                return false
+            }
+        }
+
+        return true
     }
 
     private func satisfiesAsciiBoundaries(

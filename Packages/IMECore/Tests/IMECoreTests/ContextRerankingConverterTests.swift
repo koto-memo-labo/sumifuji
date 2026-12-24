@@ -366,4 +366,179 @@ struct ContextRerankingConverterTests {
             #expect(!texts.contains("新しいり"), "部分候補「新しいり」が混入してはいけない（実測: \(texts)）")
         }
     }
+
+    // MARK: - 10. 長文での部分一致改善・文長バイアス解消・共通語頭打ち対策・誤爆ガード
+
+    @Test("長文変換でも文長による希釈で埋もれず文脈一致トークンを持つ下位候補が昇格する")
+    func promotesMatchingCandidateInLongSentenceWithoutLengthDilution() {
+        // wt089 相当の 30 文字級長文（1位と3位で「アメリカ」等の共通語があり、3位にのみ「ケール」が独立語として出現）
+        let reading = "こらーどけいけーるは、あふりかからどれいとともにあめりかにわたった。"
+        let base = MockConverter(
+            texts: [
+                "コラードケイケールは、アフリカから奴隷と共にアメリカに渡った。",
+                "コラード渓ケールは、アフリカから奴隷と共にアメリカに渡った。",
+                "コラード系ケールは、アフリカから奴隷とともにアメリカに渡った。",
+                "コラードケイケールハ、アフリカカラドレイトトモニアメリカニワタッタ。",
+                reading,
+            ],
+            reading: reading
+        )
+        let reranker = ContextRerankingConverter(base: base)
+        let context = InputContext(
+            windowTitle: "ケール",
+            precedingText: "スーパーフードとして注目され、ケールチップスなどの人気の食材として使われている。",
+            followingText: "アメリカ南部の家庭菜園では冬の定番野菜であり、貴重な栄養源になった。"
+        )
+
+        let result = reranker.convert(reading: reading, context: context)
+        // 共通語（アフリカ・奴隷・アメリカ）に頭打ちされず、ケール一致を持つ候補が1位へ昇格する。
+        #expect(result.first?.text == "コラード渓ケールは、アフリカから奴隷と共にアメリカに渡った。"
+            || result.first?.text == "コラード系ケールは、アフリカから奴隷とともにアメリカに渡った。")
+        #expect(result.first?.text != "コラードケイケールは、アフリカから奴隷と共にアメリカに渡った。")
+
+        // 2位候補にのみ直前既出の2文字語が含まれる長文でも1位へ昇格する。
+        let longReading = "きじのごじだつじをかくにんして、さいしゅうてきなこうせいをかんりょうする。"
+        let longBase = MockConverter(
+            texts: [
+                "記事の誤字脱字を確認して、最終的な構成を完了する。",
+                "記事の誤字脱字を確認して、最終的な校正を完了する。",
+            ],
+            reading: longReading
+        )
+        let longResult = ContextRerankingConverter(base: longBase).convert(
+            reading: longReading,
+            context: InputContext(precedingText: "担当者が丁寧に校正を進めてきた。")
+        )
+        #expect(longResult.first?.text == "記事の誤字脱字を確認して、最終的な校正を完了する。")
+    }
+
+    @Test("共通の文脈語に一致する候補間では差分語の文字数差による文長バイアスが発生しない")
+    func hasZeroSentenceLengthBiasWhenMatchedTokensAreIdentical() {
+        // wp020 相当: 「市川準」(10文字) vs 「市川ジュン」(12文字) で共通語「漫画家」のみ文脈一致。
+        // 順位ペナルティを 0 にしても文字数の短い候補が長い候補を逆転しない（完全に同スコア＝元順序維持）。
+        let reading = "つまはまんがかのいちかわじゅん。"
+        let base = MockConverter(
+            texts: [
+                "妻は漫画家の市川ジュン。",
+                "妻は漫画家の市川準。",
+            ],
+            reading: reading
+        )
+        let zeroPenaltyReranker = ContextRerankingConverter(
+            base: base,
+            configuration: ContextRerankingConfiguration(rankPenaltyStep: 0.0)
+        )
+        let context = InputContext(
+            windowTitle: "柴田昌弘",
+            precedingText: "柴田昌弘は、日本の元漫画家。",
+            followingText: "2015年より大学教員。"
+        )
+        let result = zeroPenaltyReranker.convert(reading: reading, context: context)
+        #expect(result.map(\.text) == ["妻は漫画家の市川ジュン。", "妻は漫画家の市川準。"])
+
+        // 順序を入れ替えても同様に元順序が厳密維持される（双方ともブースト差 0.0）。
+        let reversedBase = MockConverter(
+            texts: [
+                "妻は漫画家の市川準。",
+                "妻は漫画家の市川ジュン。",
+            ],
+            reading: reading
+        )
+        let reversedResult = ContextRerankingConverter(
+            base: reversedBase,
+            configuration: ContextRerankingConfiguration(rankPenaltyStep: 0.0)
+        ).convert(reading: reading, context: context)
+        #expect(reversedResult.map(\.text) == ["妻は漫画家の市川準。", "妻は漫画家の市川ジュン。"])
+    }
+
+    @Test("多数の共通語が文脈に一致しても maxBoost で頭打ちせず差分トークンの優位性が維持される")
+    func preventsSharedTokensFromSaturatingMaxBoostAndMaskingDiffToken() {
+        let reading = "とうきょうだいがくのけんきゅうしつでさいしんのこうせいをけんとうする。"
+        let base = MockConverter(
+            texts: [
+                "東京大学の研究室で最新の構成を検討する。",
+                "東京大学の研究室で最新の校正を検討する。",
+            ],
+            reading: reading
+        )
+        let reranker = ContextRerankingConverter(base: base)
+        // 共通語（東京大学・研究室・最新・検討）が3ソースすべてに大量出現しても、
+        // 差分語「校正」の一致が maxBoost=3.6 に潰されず 2 位候補が 1 位へ昇格する。
+        let heavySharedContext = InputContext(
+            windowTitle: "東京大学 研究室 最新 検討 資料",
+            precedingText: "東京大学の研究室で最新手法を検討し、原稿の校正を依頼した。",
+            followingText: "東京大学の研究室における最新検討事項のまとめ。"
+        )
+
+        let result = reranker.convert(reading: reading, context: heavySharedContext)
+        #expect(result.first?.text == "東京大学の研究室で最新の校正を検討する。")
+    }
+
+    @Test("2文字以下の短いカタカナ断片は文脈中の長いカタカナ語に部分一致して誤昇格しない")
+    func preventsShortKatakanaFragmentFromMatchingInsideLongerKatakanaWord() {
+        // wt062 相当: 3位誤変換「メル擦る」の2文字カタカナ「メル」が「メルコスール」に誤一致しないこと。
+        let reading = "めるこすーる、めるこするは、みなみあめりかのぼうえきけんをさすめいしょうである。"
+        let base = MockConverter(
+            texts: [
+                "メルコスール、メルコスルは、南アメリカの貿易圏を指す名称である。",
+                "メルコスール、メル擦るは、南アメリカの貿易権を指す名称である。",
+            ],
+            reading: reading
+        )
+        let reranker = ContextRerankingConverter(base: base)
+        let context = InputContext(
+            windowTitle: "メルコスール",
+            precedingText: "メルコスールは南米の関税同盟であり、加盟国間で貿易を行う。"
+        )
+
+        let result = reranker.convert(reading: reading, context: context)
+        #expect(result.first?.text == "メルコスール、メルコスルは、南アメリカの貿易圏を指す名称である。")
+    }
+
+    @Test("読点を含む文で自動付与の全文カタカナ候補が部分一致ブーストにより1位実質候補を逆転しない")
+    func preventsNonPrimaryFullKatakanaCandidateWithCommaFromPromotingOverPrimary() {
+        // ケース1: 実質候補間で「ケール」が sharedTokens 除外されても、3位の全文カタカナ候補が逆転しない。
+        let reading1 = "けーる、おいしい。"
+        let fullKatakana1 = CharacterTransformer.toFullWidthKatakana(reading1) // "ケール、オイシイ。"
+        let base1 = MockConverter(
+            texts: [
+                "ケール、美味しい。",
+                "ケール、おいしい。",
+                fullKatakana1,
+                reading1,
+            ],
+            reading: reading1
+        )
+        let reranker1 = ContextRerankingConverter(base: base1)
+        let context1 = InputContext(
+            windowTitle: "ケール",
+            precedingText: "新鮮なケールを使った料理はとてもオイシイと評判だ。"
+        )
+        let result1 = reranker1.convert(reading: reading1, context: context1)
+        #expect(result1.first?.text == "ケール、美味しい。")
+
+        // ケース2: 1位実質候補に該当カタカナ語が含まれず、2位の自動付与全文カタカナ候補だけ読点区切りで一致しても逆転しない。
+        let base2 = MockConverter(
+            texts: [
+                "毛得る、美味しい。",
+                fullKatakana1,
+                reading1,
+            ],
+            reading: reading1
+        )
+        let result2 = ContextRerankingConverter(base: base2).convert(reading: reading1, context: context1)
+        #expect(result2.first?.text == "毛得る、美味しい。")
+
+        // ケース3: 単語のカタカナ変換（全文一致）は従来通り正常に1位へ昇格する。
+        let wordReading = "りふぁくたりんぐ"
+        let wordBase = MockConverter(
+            texts: [wordReading, "リファクタリング"],
+            reading: wordReading
+        )
+        let wordResult = ContextRerankingConverter(base: wordBase).convert(
+            reading: wordReading,
+            context: InputContext(precedingText: "新しいリファクタリング方針を決めた。")
+        )
+        #expect(wordResult.first?.text == "リファクタリング")
+    }
 }
