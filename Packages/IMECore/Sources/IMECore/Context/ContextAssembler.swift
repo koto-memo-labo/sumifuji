@@ -311,7 +311,8 @@ public enum ContextAssembler {
             windowTitle: windowTitle,
             precedingText: precedingText,
             followingText: followingText,
-            isSecureField: false
+            isSecureField: false,
+            isHistoryFallback: usedHistoryFallback
         )
 
         let metrics = ContextCollectionMetrics(

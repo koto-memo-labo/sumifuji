@@ -102,7 +102,8 @@ final class RuntimeServices: @unchecked Sendable {
         if let existing = converter {
             return existing
         }
-        let created: any ContextAwareConverter = AzooKeyConverter(preloadDictionary: true)
+        let baseConverter = AzooKeyConverter(preloadDictionary: true)
+        let created: any ContextAwareConverter = ContextRerankingConverter(base: baseConverter)
         converter = created
         return created
     }

@@ -15,6 +15,8 @@ public struct InputContext: Equatable, Hashable, Sendable {
     public let followingText: String?
     /// 機密入力欄（パスワード欄や SecureEventInput 有効時）かどうか。
     public let isSecureField: Bool
+    /// `precedingText` が Accessibility ではなく確定履歴バッファ（フォールバック）由来かどうか。
+    public let isHistoryFallback: Bool
 
     /// 文脈情報なしの空コンテキスト。
     public static let empty = InputContext()
@@ -28,7 +30,8 @@ public struct InputContext: Equatable, Hashable, Sendable {
         windowTitle: String? = nil,
         precedingText: String? = nil,
         followingText: String? = nil,
-        isSecureField: Bool = false
+        isSecureField: Bool = false,
+        isHistoryFallback: Bool = false
     ) {
         self.appName = appName
         self.bundleIdentifier = bundleIdentifier
@@ -39,10 +42,12 @@ public struct InputContext: Equatable, Hashable, Sendable {
             self.windowTitle = nil
             self.precedingText = nil
             self.followingText = nil
+            self.isHistoryFallback = false
         } else {
             self.windowTitle = windowTitle
             self.precedingText = precedingText
             self.followingText = followingText
+            self.isHistoryFallback = isHistoryFallback
         }
     }
 }

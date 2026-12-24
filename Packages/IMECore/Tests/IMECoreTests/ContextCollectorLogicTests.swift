@@ -172,6 +172,7 @@ struct ContextCollectorLogicTests {
         #expect(result.context.precedingText == "プロンプト")
         #expect(result.context.followingText == "入力中")
         #expect(result.context.isSecureField == false)
+        #expect(result.context.isHistoryFallback == false)
 
         #expect(result.metrics.textFetchStatus == .extracted)
         #expect(result.metrics.usedHistoryFallback == false)
@@ -227,6 +228,7 @@ struct ContextCollectorLogicTests {
         #expect(result.context.precedingText == "直近で確定したテキスト")
         #expect(result.context.followingText == nil)
         #expect(result.context.isSecureField == false)
+        #expect(result.context.isHistoryFallback == true)
 
         #expect(result.metrics.isAccessibilityTrusted == false)
         #expect(result.metrics.textFetchStatus == .permissionDenied)
@@ -260,6 +262,7 @@ struct ContextCollectorLogicTests {
             #expect(result.context.windowTitle == "Canvas App")
             #expect(result.context.precedingText == "履歴フォールバック")
             #expect(result.context.followingText == nil)
+            #expect(result.context.isHistoryFallback == true)
             #expect(result.metrics.textFetchStatus == expectedStatus)
             #expect(result.metrics.usedHistoryFallback == true)
             #expect(result.metrics.precedingTextLength == "履歴フォールバック".count)
