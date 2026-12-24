@@ -1,4 +1,4 @@
-// swift-tools-version: 5.10
+// swift-tools-version: 6.1
 import PackageDescription
 
 let package = Package(
@@ -7,7 +7,12 @@ let package = Package(
         .macOS(.v14)
     ],
     dependencies: [
-        .package(path: "../Packages/IMECore"),
+        .package(
+            path: "../Packages/IMECore",
+            traits: [
+                .trait(name: "Zenzai"),
+            ]
+        ),
     ],
     targets: [
         .executableTarget(
@@ -16,6 +21,9 @@ let package = Package(
                 .product(name: "IMECore", package: "IMECore"),
             ],
             path: "Sources",
+            swiftSettings: [
+                .interoperabilityMode(.Cxx),
+            ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("ApplicationServices"),
@@ -23,5 +31,6 @@ let package = Package(
                 .linkedFramework("Carbon"),
             ]
         ),
-    ]
+    ],
+    swiftLanguageModes: [.v5]
 )

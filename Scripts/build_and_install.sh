@@ -228,11 +228,24 @@ if [[ ${#COPIED_BUNDLES[@]} -eq 0 ]]; then
     exit 1
 fi
 
-# PackageFrameworks 配下の動的フレームワークを同梱
+# ビルド出力直下（swiftbuild）および PackageFrameworks 配下の動的フレームワークを同梱
+COPIED_FRAMEWORKS=()
+for fw in "${BIN_DIR}/"*.framework; do
+    if [[ -d "${fw}" ]]; then
+        fw_base="$(basename "${fw}")"
+        ditto "${fw}" "${FRAMEWORKS_DIR}/${fw_base}"
+        COPIED_FRAMEWORKS+=("${fw_base}")
+    fi
+done
+
 if [[ -d "${BIN_DIR}/PackageFrameworks" ]]; then
     for fw in "${BIN_DIR}/PackageFrameworks/"*.framework; do
         if [[ -d "${fw}" ]]; then
-            ditto "${fw}" "${FRAMEWORKS_DIR}/$(basename "${fw}")"
+            fw_base="$(basename "${fw}")"
+            if [[ ! -d "${FRAMEWORKS_DIR}/${fw_base}" ]]; then
+                ditto "${fw}" "${FRAMEWORKS_DIR}/${fw_base}"
+                COPIED_FRAMEWORKS+=("${fw_base}")
+            fi
         fi
     done
 fi
@@ -249,6 +262,11 @@ if echo "${LINKED_DEPS}" | grep -q "@rpath/ZenzBackend.framework"; then
             exit 1
         fi
         ditto "${ZENZ_FW}" "${FRAMEWORKS_DIR}/ZenzBackend.framework"
+        COPIED_FRAMEWORKS+=("ZenzBackend.framework")
+    fi
+    if [[ ! -f "${FRAMEWORKS_DIR}/ZenzBackend.framework/Versions/A/ZenzBackend" ]]; then
+        echo "エラー: ZenzBackend.framework の実体バイナリが同梱されていません。" >&2
+        exit 1
     fi
 fi
 
@@ -256,6 +274,7 @@ while IFS= read -r dylib_name; do
     [[ -z "${dylib_name}" ]] && continue
     if [[ -f "${BIN_DIR}/${dylib_name}" && ! -f "${FRAMEWORKS_DIR}/${dylib_name}" ]]; then
         cp "${BIN_DIR}/${dylib_name}" "${FRAMEWORKS_DIR}/${dylib_name}"
+        COPIED_FRAMEWORKS+=("${dylib_name}")
     fi
 done < <(echo "${LINKED_DEPS}" | awk '/@rpath\/[^ ]+\.dylib/ { sub(/^@rpath\//, "", $1); print $1 }')
 
@@ -265,7 +284,15 @@ if [[ -z "$(ls -A "${FRAMEWORKS_DIR}")" ]]; then
 fi
 
 # LC_RPATH に @executable_path/../Frameworks が含まれることを保証
-if ! otool -l "${MACOS_DIR}/${APP_NAME}" | grep -q "@executable_path/../Frameworks"; then
+has_frameworks_rpath() {
+    local binary="$1"
+    otool -l "${binary}" | awk '
+        /cmd LC_RPATH/ { in_rpath = 1; next }
+        in_rpath && $1 == "path" { print $2; in_rpath = 0 }
+    ' | grep -Fxq "@executable_path/../Frameworks"
+}
+
+if ! has_frameworks_rpath "${MACOS_DIR}/${APP_NAME}"; then
     install_name_tool -add_rpath "@executable_path/../Frameworks" "${MACOS_DIR}/${APP_NAME}"
 fi
 
@@ -273,7 +300,31 @@ echo "==> コード署名を適用中 (${SIGN_LABEL})..."
 if [[ -n "${SIGN_FALLBACK_NOTICE}" ]]; then
     echo "    案内: ${SIGN_FALLBACK_NOTICE}"
 fi
-codesign --force --deep --sign "${SIGN_IDENTITY}" --timestamp=none --entitlements "${ENTITLEMENTS_SRC}" "${STAGING_APP}"
+
+# 内側（Contents/Frameworks 配下の dylib / framework）をアプリ用 entitlements なしで先に署名する
+if [[ -d "${FRAMEWORKS_DIR}" ]]; then
+    for dylib in "${FRAMEWORKS_DIR}/"*.dylib; do
+        if [[ -f "${dylib}" ]]; then
+            codesign --force --sign "${SIGN_IDENTITY}" --timestamp=none "${dylib}"
+        fi
+    done
+    for fw in "${FRAMEWORKS_DIR}/"*.framework; do
+        if [[ -d "${fw}" ]]; then
+            codesign --force --sign "${SIGN_IDENTITY}" --timestamp=none "${fw}"
+        fi
+    done
+fi
+
+# 外側（KotoType.app 本体）を --deep なしで署名し、内側への entitlements 誤付与を防ぐ
+codesign --force --sign "${SIGN_IDENTITY}" --timestamp=none --entitlements "${ENTITLEMENTS_SRC}" "${STAGING_APP}"
+
+if [[ -d "${FRAMEWORKS_DIR}" ]]; then
+    for fw in "${FRAMEWORKS_DIR}/"*.framework; do
+        if [[ -d "${fw}" ]]; then
+            codesign --verify --strict "${fw}"
+        fi
+    done
+fi
 codesign --verify --deep --strict "${STAGING_APP}"
 
 # Carbon / TextInputSources API を扱うインライン Swift ヘルパー
@@ -600,7 +651,65 @@ echo "==> ${INSTALL_APP} へ配置中（インプレース同期）..."
 mkdir -p "${INSTALL_APP}"
 rm -rf "${INSTALL_STAGING_DIR}"
 rsync -a --delete "${STAGING_APP}/" "${INSTALL_APP}/"
+
+# 配置後の署名・動的リンク（@rpath）健全性を検証
+INSTALLED_EXECUTABLE="${INSTALL_APP}/Contents/MacOS/${APP_NAME}"
+INSTALLED_FRAMEWORKS_DIR="${INSTALL_APP}/Contents/Frameworks"
+
+if [[ -d "${INSTALLED_FRAMEWORKS_DIR}" ]]; then
+    for fw in "${INSTALLED_FRAMEWORKS_DIR}/"*.framework; do
+        if [[ -d "${fw}" ]]; then
+            codesign --verify --strict "${fw}"
+        fi
+    done
+fi
 codesign --verify --deep --strict "${INSTALL_APP}"
+
+if ! has_frameworks_rpath "${INSTALLED_EXECUTABLE}"; then
+    echo "エラー: 配置済みバイナリの LC_RPATH に @executable_path/../Frameworks が含まれていません。" >&2
+    exit 1
+fi
+
+INSTALLED_RPATH_DIRS="$(otool -l "${INSTALLED_EXECUTABLE}" | awk '
+    /cmd LC_RPATH/ { in_rpath = 1; next }
+    in_rpath && $1 == "path" { print $2; in_rpath = 0 }
+')"
+
+INSTALLED_RPATH_DEPS="$(otool -L "${INSTALLED_EXECUTABLE}" | awk '/@rpath\// { sub(/^@rpath\//, "", $1); print $1 }')"
+while IFS= read -r rel_dep; do
+    [[ -z "${rel_dep}" ]] && continue
+    if [[ -e "${INSTALLED_FRAMEWORKS_DIR}/${rel_dep}" ]]; then
+        continue
+    fi
+    # `/usr/lib/swift` 等のシステム LC_RPATH で解決される Swift 標準互換ライブラリ（libswift*.dylib）を許容
+    resolved_via_system_rpath=0
+    while IFS= read -r rpath_dir; do
+        [[ -z "${rpath_dir}" ]] && continue
+        case "${rpath_dir}" in
+            /usr/lib/*|/System/Library/*)
+                # dyld shared cache 上のシステムライブラリは実体のないシンボリックリンクとして存在するため -L も許容する
+                if [[ -e "${rpath_dir}/${rel_dep}" || -L "${rpath_dir}/${rel_dep}" ]]; then
+                    resolved_via_system_rpath=1
+                    break
+                fi
+                ;;
+        esac
+    done <<< "${INSTALLED_RPATH_DIRS}"
+    if [[ ${resolved_via_system_rpath} -eq 0 ]]; then
+        echo "エラー: 実行バイナリの @rpath 依存が解決できません: @rpath/${rel_dep}" >&2
+        exit 1
+    fi
+done <<< "${INSTALLED_RPATH_DEPS}"
+
+if ! echo "${INSTALLED_RPATH_DEPS}" | grep -q "^ZenzBackend.framework/"; then
+    echo "エラー: KotoType バイナリに @rpath/ZenzBackend.framework がリンクされていません。" >&2
+    exit 1
+fi
+if [[ ! -f "${INSTALLED_FRAMEWORKS_DIR}/ZenzBackend.framework/Versions/A/ZenzBackend" ]]; then
+    echo "エラー: 配置先に ZenzBackend.framework が同梱されていません。" >&2
+    exit 1
+fi
+ZENZ_LINK_STATUS="OK (@rpath/ZenzBackend.framework → Contents/Frameworks/ZenzBackend.framework)"
 
 DESIGNATED_REQ_RAW="$(codesign -dr - "${INSTALL_APP}" 2>&1 || true)"
 DESIGNATED_REQ_LINE="$(printf '%s\n' "${DESIGNATED_REQ_RAW}" | awk '/^designated =>/ { print; exit }')"
@@ -648,8 +757,16 @@ echo "  同梱リソースバンドル:"
 for b in "${COPIED_BUNDLES[@]}"; do
     echo "    - ${b}"
 done
+if [[ ${#COPIED_FRAMEWORKS[@]} -gt 0 ]]; then
+    echo "  同梱フレームワーク/ライブラリ:"
+    for fw in "${COPIED_FRAMEWORKS[@]}"; do
+        echo "    - ${fw}"
+    done
+fi
+echo "  動的リンク検証: ${ZENZ_LINK_STATUS}"
+echo "  LC_RPATH 検証: OK (@executable_path/../Frameworks)"
 echo "  署名方式: ${SIGN_LABEL}"
-echo "  署名検証: OK (codesign --verify --deep --strict)"
+echo "  署名検証: OK (codesign --verify --strict [Frameworks] + --deep --strict [.app])"
 echo "  Designated Requirement: ${DESIGNATED_REQ_LINE}"
 echo "  TCC 安定性: ${CDHASH_STATUS}"
 if [[ -n "${SIGN_FALLBACK_NOTICE}" ]]; then

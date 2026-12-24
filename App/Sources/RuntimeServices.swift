@@ -18,7 +18,8 @@ final class RuntimeServices: @unchecked Sendable {
 
     private init() {}
 
-    /// 起動直後にバックグラウンドで変換エンジンとデフォルト辞書を事前初期化する。
+    /// 起動直後にバックグラウンドで変換エンジン・デフォルト辞書を事前初期化し、
+    /// ローカルに GGUF モデルが存在する場合は別キューで Zenzai の非同期プリウォームを開始する。
     func preloadConverter() {
         converterQueue.async { [self] in
             _ = self.resolveConverterOnQueue()
@@ -102,8 +103,11 @@ final class RuntimeServices: @unchecked Sendable {
         if let existing = converter {
             return existing
         }
-        let baseConverter = AzooKeyConverter(preloadDictionary: true)
-        let created: any ContextAwareConverter = ContextRerankingConverter(base: baseConverter)
+        // プリウォーム完了前の変換要求を待たせないよう軽量リランカー単体で即座に立ち上げ、
+        // ローカルモデルが存在する場合は別キューで非同期に Hybrid（Zenzai）へ昇格する。
+        let coordinator = WarmupPromotingConverter.makeDefaultHybrid(preloadDictionary: true)
+        coordinator.startWarmup()
+        let created: any ContextAwareConverter = coordinator
         converter = created
         return created
     }

@@ -71,6 +71,42 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
         converter.purgeZenzaiMemoizationCache()
     }
 
+    /// Zenzai のモデル読み込みおよび初回推論（Metal シェーダ初期化含む）を事前完了させる。
+    /// - Returns: モデルのロードと初回推論に成功し Zenzai が利用可能になった場合は `true`、
+    ///   Trait 未有効・モデル未配置・破損ファイル等でフォールバックされた場合は `false`。
+    @discardableResult
+    public func warmUpZenzai() -> Bool {
+        guard ZenzaiBackendAvailability.isCompiled,
+              let configuredURL = zenzaiConfiguration?.modelURL,
+              ZenzaiModelLocator.isReadableModelFile(at: configuredURL) else {
+            return false
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard !isZenzaiDisabledByRuntimeFailure else {
+            return false
+        }
+
+        let requestOptions = buildRequestOptions(
+            for: .empty,
+            isDisabledByRuntimeFailure: false
+        )
+        guard requestOptions.zenzaiMode != .off else {
+            return false
+        }
+
+        _ = executeConversionLocked(reading: "きょう", options: requestOptions)
+        let loadedSuccessfully = (converter.zenzStatus == "load \(configuredURL.absoluteString)")
+        if !loadedSuccessfully {
+            isZenzaiDisabledByRuntimeFailure = true
+        }
+        // ダミー推論のメモ化キャッシュを清掃し、実変換へ影響を残さない。
+        converter.purgeZenzaiMemoizationCache()
+        return loadedSuccessfully
+    }
+
     public func convert(
         segments: [CompositionSegment],
         context: InputContext = .empty
