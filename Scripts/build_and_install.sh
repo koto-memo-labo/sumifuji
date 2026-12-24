@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# KotoType.app を SwiftPM でビルド・バンドル組み立て・アドホック署名し、
+# KotoType.app を SwiftPM でビルド・バンドル組み立て・コード署名し、
 # ~/Library/Input Methods/KotoType.app へ配置して再起動するスクリプト。
+#
+# コード署名の解決優先順位:
+#   1. 環境変数 KOTOTYPE_CODESIGN_IDENTITY（明示指定・未検出時はエラー終了、"-" で明示アドホック）
+#   2. キーチェーン上のデフォルト証明書 "KotoType Local Dev" の自動検出
+#   3. 未検出時は従来のアドホック署名 ("-") へフォールバック
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -13,8 +18,12 @@ INFO_PLIST_SRC="${APP_DIR}/Resources/Info.plist"
 ENTITLEMENTS_SRC="${APP_DIR}/Resources/KotoType.entitlements"
 INSTALL_DIR="${HOME}/Library/Input Methods"
 INSTALL_APP="${INSTALL_DIR}/${BUNDLE_NAME}"
+INSTALL_STAGING_DIR="${INSTALL_DIR}/.${APP_NAME}.staging"
+DEFAULT_CODESIGN_IDENTITY="KotoType Local Dev"
 
 CONFIGURATION="release"
+FORCE_REGISTER=0
+NO_RELOAD=0
 
 for arg in "$@"; do
     case "${arg}" in
@@ -24,17 +33,145 @@ for arg in "$@"; do
         --release)
             CONFIGURATION="release"
             ;;
+        --register)
+            FORCE_REGISTER=1
+            ;;
+        --no-reload)
+            NO_RELOAD=1
+            ;;
         -h|--help)
-            echo "使い方: $0 [--release | --debug]"
+            echo "使い方: $0 [--release | --debug] [--register] [--no-reload]"
+            echo ""
+            echo "オプション:"
+            echo "  --release    Release 構成でビルド（デフォルト）"
+            echo "  --debug      Debug 構成でビルド"
+            echo "  --register   既存登録がある場合も lsregister / TISRegisterInputSource を強制再実行"
+            echo "  --no-reload  配置後の入力ソース自動リロード（TISSelectInputSource）をスキップ"
+            echo ""
+            echo "環境変数:"
+            echo "  KOTOTYPE_CODESIGN_IDENTITY  使用するコード署名証明書名または SHA-1 ハッシュ（\"-\" でアドホック署名）"
+            echo "                              未指定時は \"${DEFAULT_CODESIGN_IDENTITY}\" を自動検出し、なければアドホック署名へフォールバック"
             exit 0
             ;;
         *)
             echo "不明なオプションです: ${arg}" >&2
-            echo "使い方: $0 [--release | --debug]" >&2
+            echo "使い方: $0 [--release | --debug] [--register] [--no-reload]" >&2
             exit 1
             ;;
     esac
 done
+
+# キーチェーンの有効なコード署名証明書一覧から、証明書名の完全一致または SHA-1 ハッシュ一致を抽出する。
+# 出力形式: "<40桁SHA-1>\t<証明書名>"（1件1行）
+match_codesign_identities() {
+    local target="$1"
+    local identities_raw="$2"
+    TARGET_IDENTITY="${target}" awk '
+        /^[[:space:]]*[0-9]+\)[[:space:]]+[0-9A-Fa-f]{40}[[:space:]]+"/ {
+            hash = toupper($2)
+            name = $0
+            sub(/^[^"]*"/, "", name)
+            sub(/"[^"]*$/, "", name)
+            target = ENVIRON["TARGET_IDENTITY"]
+            if (name == target || hash == toupper(target)) {
+                print hash "\t" name
+            }
+        }
+    ' <<< "${identities_raw}"
+}
+
+resolve_codesign_identity() {
+    local requested="${KOTOTYPE_CODESIGN_IDENTITY:-}"
+
+    # 明示的に "-" が指定された場合はキーチェーン参照を省略してアドホック署名を行う。
+    if [[ "${requested}" == "-" ]]; then
+        SIGN_IDENTITY="-"
+        SIGN_MODE="adhoc"
+        SIGN_LABEL="アドホック署名 (-) [KOTOTYPE_CODESIGN_IDENTITY で明示指定]"
+        SIGN_FALLBACK_NOTICE=""
+        return 0
+    fi
+
+    local identities_raw=""
+    local find_status=0
+    identities_raw="$(security find-identity -v -p codesigning 2>&1)" || find_status=$?
+
+    if [[ ${find_status} -ne 0 ]]; then
+        if [[ -n "${requested}" ]]; then
+            echo "エラー: コード署名証明書の検索（security find-identity）に失敗しました。" >&2
+            echo "${identities_raw}" >&2
+            exit 1
+        fi
+        SIGN_IDENTITY="-"
+        SIGN_MODE="adhoc"
+        SIGN_LABEL="アドホック署名 (-)"
+        SIGN_FALLBACK_NOTICE="キーチェーン参照に失敗したためアドホック署名へフォールバックしました。キーチェーンアクセスでローカルのコード署名証明書 \"${DEFAULT_CODESIGN_IDENTITY}\" を作成すると再ビルド後もアクセシビリティ権限（TCC）が維持されます。"
+        return 0
+    fi
+
+    local search_target=""
+    local is_explicit=0
+    if [[ -n "${requested}" ]]; then
+        search_target="${requested}"
+        is_explicit=1
+    else
+        search_target="${DEFAULT_CODESIGN_IDENTITY}"
+        is_explicit=0
+    fi
+
+    local matched_output=""
+    matched_output="$(match_codesign_identities "${search_target}" "${identities_raw}")"
+
+    local matched_hashes=()
+    local matched_names=()
+    while IFS=$'\t' read -r hash name; do
+        [[ -z "${hash}" ]] && continue
+        matched_hashes+=("${hash}")
+        matched_names+=("${name}")
+    done <<< "${matched_output}"
+
+    local match_count=${#matched_hashes[@]}
+
+    if [[ ${match_count} -eq 1 ]]; then
+        SIGN_IDENTITY="${matched_hashes[0]}"
+        SIGN_MODE="fixed"
+        if [[ ${is_explicit} -eq 1 ]]; then
+            SIGN_LABEL="固定証明書 (\"${matched_names[0]}\", ${matched_hashes[0]}) [環境変数指定]"
+        else
+            SIGN_LABEL="固定証明書 (\"${matched_names[0]}\", ${matched_hashes[0]}) [自動検出]"
+        fi
+        SIGN_FALLBACK_NOTICE=""
+        return 0
+    fi
+
+    if [[ ${match_count} -gt 1 ]]; then
+        echo "エラー: コード署名証明書 \"${search_target}\" がキーチェーンに ${match_count} 件重複しています。" >&2
+        echo "重複証明書を整理するか、以下のいずれかの SHA-1 ハッシュを KOTOTYPE_CODESIGN_IDENTITY に指定してください:" >&2
+        local i=0
+        while [[ ${i} -lt ${match_count} ]]; do
+            echo "  - ${matched_hashes[${i}]} \"${matched_names[${i}]}\"" >&2
+            i=$((i + 1))
+        done
+        exit 1
+    fi
+
+    if [[ ${is_explicit} -eq 1 ]]; then
+        echo "エラー: 指定されたコード署名証明書 \"${requested}\" がキーチェーンに見つかりません。" >&2
+        echo "有効な証明書一覧は \`security find-identity -v -p codesigning\` で確認できます。" >&2
+        exit 1
+    fi
+
+    SIGN_IDENTITY="-"
+    SIGN_MODE="adhoc"
+    SIGN_LABEL="アドホック署名 (-) [フォールバック]"
+    SIGN_FALLBACK_NOTICE="ローカル証明書 \"${DEFAULT_CODESIGN_IDENTITY}\" が見つからないためアドホック署名を使用します。キーチェーンアクセスで \"${DEFAULT_CODESIGN_IDENTITY}\"（コード署名用）を作成すると、再ビルド後もアクセシビリティ権限（TCC）が維持されます。"
+}
+
+SIGN_IDENTITY=""
+SIGN_MODE=""
+SIGN_LABEL=""
+SIGN_FALLBACK_NOTICE=""
+resolve_codesign_identity
 
 echo "==> KotoType をビルド中 (${CONFIGURATION}, swiftbuild)..."
 swift build \
@@ -132,69 +269,377 @@ if ! otool -l "${MACOS_DIR}/${APP_NAME}" | grep -q "@executable_path/../Framewor
     install_name_tool -add_rpath "@executable_path/../Frameworks" "${MACOS_DIR}/${APP_NAME}"
 fi
 
-echo "==> アドホック署名を適用中..."
-codesign --force --deep --sign - --entitlements "${ENTITLEMENTS_SRC}" "${STAGING_APP}"
+echo "==> コード署名を適用中 (${SIGN_LABEL})..."
+if [[ -n "${SIGN_FALLBACK_NOTICE}" ]]; then
+    echo "    案内: ${SIGN_FALLBACK_NOTICE}"
+fi
+codesign --force --deep --sign "${SIGN_IDENTITY}" --timestamp=none --entitlements "${ENTITLEMENTS_SRC}" "${STAGING_APP}"
 codesign --verify --deep --strict "${STAGING_APP}"
 
-echo "==> ${INSTALL_APP} へ配置中..."
-mkdir -p "${INSTALL_DIR}"
-rm -rf "${INSTALL_APP}"
-ditto "${STAGING_APP}" "${INSTALL_APP}"
-codesign --verify --deep --strict "${INSTALL_APP}"
-
-echo "==> macOS へ入力ソースを登録中..."
-LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-if [[ -x "${LSREGISTER}" ]]; then
-    "${LSREGISTER}" -f "${INSTALL_APP}"
-fi
-
-REGISTER_OUTPUT="$(swift - "${INSTALL_APP}" <<'EOF'
+# Carbon / TextInputSources API を扱うインライン Swift ヘルパー
+# サブコマンド:
+#   prepare <bundle_id>
+#   sync <app_path> <force_register:0|1> <lsregister_path>
+#   reload <bundle_id> <previous_source_id> <was_kototype:true|false>
+run_tis_helper() {
+    swift - "$@" <<'EOF'
 import Carbon
 import Foundation
 
-guard CommandLine.arguments.count >= 2 else {
-    fputs("エラー: バンドルパスが指定されていません。\n", stderr)
+func readProperty(_ source: TISInputSource, _ key: CFString) -> Any? {
+    guard let ptr = TISGetInputSourceProperty(source, key) else { return nil }
+    return Unmanaged<AnyObject>.fromOpaque(ptr).takeUnretainedValue()
+}
+
+func sourceID(of source: TISInputSource) -> String {
+    (readProperty(source, kTISPropertyInputSourceID) as? String) ?? ""
+}
+
+func isBoolProperty(_ source: TISInputSource, _ key: CFString) -> Bool {
+    if let flag = readProperty(source, key) as? Bool {
+        return flag
+    }
+    if let number = readProperty(source, key) as? NSNumber {
+        return number.boolValue
+    }
+    return false
+}
+
+func isKotoTypeSourceID(_ id: String, bundleID: String) -> Bool {
+    !bundleID.isEmpty && (id == bundleID || id.hasPrefix(bundleID + "."))
+}
+
+func allInputSources() -> [TISInputSource] {
+    (TISCreateInputSourceList(nil, true)?.takeRetainedValue() as? [TISInputSource]) ?? []
+}
+
+func kotoTypeSources(bundleID: String) -> [TISInputSource] {
+    let matched = allInputSources().filter { isKotoTypeSourceID(sourceID(of: $0), bundleID: bundleID) }
+    // 親入力メソッド（bundleID）を先頭、その後に子入力モード（bundleID.*）の順に並べる。
+    return matched.sorted { lhs, rhs in
+        let lID = sourceID(of: lhs)
+        let rID = sourceID(of: rhs)
+        if lID == bundleID && rID != bundleID { return true }
+        if rID == bundleID && lID != bundleID { return false }
+        return lID < rID
+    }
+}
+
+func pumpRunLoop(seconds: TimeInterval) {
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: seconds))
+}
+
+func findFallbackEscapeSource(excluding bundleID: String) -> TISInputSource? {
+    let preferredIDs = [
+        "com.apple.keylayout.ABC",
+        "com.apple.keylayout.US",
+    ]
+    let candidates = allInputSources().filter { source in
+        let id = sourceID(of: source)
+        guard !id.isEmpty, !isKotoTypeSourceID(id, bundleID: bundleID) else { return false }
+        let category = (readProperty(source, kTISPropertyInputSourceCategory) as? String) ?? ""
+        return category == (kTISCategoryKeyboardInputSource as String)
+            && isBoolProperty(source, kTISPropertyInputSourceIsEnabled)
+            && isBoolProperty(source, kTISPropertyInputSourceIsSelectCapable)
+    }
+
+    for preferred in preferredIDs {
+        if let found = candidates.first(where: { sourceID(of: $0) == preferred }) {
+            return found
+        }
+    }
+
+    if let ascii = TISCopyCurrentASCIICapableKeyboardInputSource()?.takeRetainedValue() {
+        let id = sourceID(of: ascii)
+        if !id.isEmpty,
+           !isKotoTypeSourceID(id, bundleID: bundleID),
+           isBoolProperty(ascii, kTISPropertyInputSourceIsSelectCapable) {
+            return ascii
+        }
+    }
+
+    return candidates.first
+}
+
+let args = Array(CommandLine.arguments.dropFirst())
+guard let command = args.first else {
+    fputs("エラー: TIS ヘルパーのサブコマンドが指定されていません。\n", stderr)
     exit(1)
 }
 
-let appURL = URL(fileURLWithPath: CommandLine.arguments[1])
-let status = TISRegisterInputSource(appURL as CFURL)
-if status != noErr {
-    fputs("警告: TISRegisterInputSource がエラーを返しました (OSStatus=\(status))\n", stderr)
-}
+switch command {
+case "prepare":
+    let bundleID = args.count > 1 ? args[1] : ""
+    var previousID = ""
+    if let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() {
+        previousID = sourceID(of: current)
+    }
+    let wasKotoType = isKotoTypeSourceID(previousID, bundleID: bundleID)
+    var switchedAway = false
+    var fallbackID = ""
+    var warning = ""
 
-let bundleID = Bundle(url: appURL)?.bundleIdentifier ?? ""
-var registeredEntries: [String] = []
-
-if !bundleID.isEmpty,
-   let list = TISCreateInputSourceList(nil, true)?.takeRetainedValue() as? [TISInputSource] {
-    for source in list {
-        func readProperty(_ key: CFString) -> Any? {
-            guard let ptr = TISGetInputSourceProperty(source, key) else { return nil }
-            return Unmanaged<AnyObject>.fromOpaque(ptr).takeUnretainedValue()
-        }
-        let sourceID = readProperty(kTISPropertyInputSourceID) as? String ?? ""
-        if sourceID == bundleID || sourceID.hasPrefix(bundleID + ".") {
-            let name = readProperty(kTISPropertyLocalizedName) as? String ?? ""
-            let languages = readProperty(kTISPropertyInputSourceLanguages) as? [String] ?? []
-            registeredEntries.append("\(sourceID) (\(name), langs=\(languages.joined(separator: ",")))")
+    if wasKotoType {
+        if let fallback = findFallbackEscapeSource(excluding: bundleID) {
+            fallbackID = sourceID(of: fallback)
+            let status = TISSelectInputSource(fallback)
+            if status == noErr {
+                switchedAway = true
+                pumpRunLoop(seconds: 0.25)
+            } else {
+                warning = "一時退避に失敗しました (OSStatus=\(status))"
+            }
+        } else {
+            warning = "一時退避用の別入力ソースが見つかりませんでした"
         }
     }
-}
 
-if registeredEntries.isEmpty {
-    print("TIS 認識状況: 未検出（初回はログアウト／再ログインが必要な場合があります）")
-} else {
-    print("TIS 認識状況: 登録済み (\(registeredEntries.count)件)")
-    for entry in registeredEntries {
-        print("    - \(entry)")
+    print("PREVIOUS_SOURCE_ID=\(previousID)")
+    print("WAS_KOTOTYPE=\(wasKotoType ? "true" : "false")")
+    print("SWITCHED_AWAY=\(switchedAway ? "true" : "false")")
+    print("FALLBACK_SOURCE_ID=\(fallbackID)")
+    print("PREPARE_WARNING=\(warning)")
+
+case "sync":
+    guard args.count >= 4 else {
+        fputs("エラー: sync の引数が不足しています。\n", stderr)
+        exit(1)
     }
+    let appPath = args[1]
+    let forceRegister = (args[2] == "1")
+    let lsregisterPath = args[3]
+    let appURL = URL(fileURLWithPath: appPath)
+    let bundleID = Bundle(url: appURL)?.bundleIdentifier ?? ""
+
+    var sources = kotoTypeSources(bundleID: bundleID)
+    let needsRegister = forceRegister || sources.isEmpty
+    var registerAction = "既存登録を維持（TISRegisterInputSource スキップ）"
+
+    if needsRegister {
+        if FileManager.default.isExecutableFile(atPath: lsregisterPath) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: lsregisterPath)
+            process.arguments = ["-f", appPath]
+            try? process.run()
+            process.waitUntilExit()
+        }
+
+        let regStatus = TISRegisterInputSource(appURL as CFURL)
+        if regStatus != noErr {
+            fputs("警告: TISRegisterInputSource がエラーを返しました (OSStatus=\(regStatus))\n", stderr)
+        }
+        pumpRunLoop(seconds: 0.25)
+        sources = kotoTypeSources(bundleID: bundleID)
+        registerAction = forceRegister
+            ? "--register 指定により再登録を実行"
+            : "未登録のため初回登録を実行"
+    }
+
+    // 親バンドル → 子モードの順で、無効なエントリがあれば明示的に有効化する。
+    var enabledCount = 0
+    for source in sources {
+        let id = sourceID(of: source)
+        let enableCapable = isBoolProperty(source, kTISPropertyInputSourceIsEnableCapable)
+        let isEnabled = isBoolProperty(source, kTISPropertyInputSourceIsEnabled)
+        if enableCapable && !isEnabled {
+            let status = TISEnableInputSource(source)
+            if status == noErr {
+                enabledCount += 1
+            } else {
+                fputs("警告: TISEnableInputSource(\(id)) がエラーを返しました (OSStatus=\(status))\n", stderr)
+            }
+        }
+    }
+
+    if enabledCount > 0 {
+        pumpRunLoop(seconds: 0.2)
+        sources = kotoTypeSources(bundleID: bundleID)
+    }
+
+    if sources.isEmpty {
+        print("TIS 認識状況: 未検出（\(registerAction)／初回はログアウト・再ログインが必要な場合があります）")
+    } else {
+        let enableNote = enabledCount > 0 ? "／\(enabledCount)件を明示的に有効化" : ""
+        print("TIS 認識状況: 登録済み (\(sources.count)件, \(registerAction)\(enableNote))")
+        for source in sources {
+            let id = sourceID(of: source)
+            let name = (readProperty(source, kTISPropertyLocalizedName) as? String) ?? ""
+            let langs = (readProperty(source, kTISPropertyInputSourceLanguages) as? [String]) ?? []
+            let enabled = isBoolProperty(source, kTISPropertyInputSourceIsEnabled)
+            let selected = isBoolProperty(source, kTISPropertyInputSourceIsSelected)
+            print("    - \(id) (\(name), langs=\(langs.joined(separator: ",")), enabled=\(enabled), selected=\(selected))")
+        }
+    }
+
+case "reload":
+    guard args.count >= 4 else {
+        fputs("エラー: reload の引数が不足しています。\n", stderr)
+        exit(1)
+    }
+    let bundleID = args[1]
+    let previousID = args[2]
+    let wasKotoType = (args[3] == "true")
+
+    let sources = kotoTypeSources(bundleID: bundleID)
+    let selectableMode = sources.first(where: {
+        let id = sourceID(of: $0)
+        return id.hasPrefix(bundleID + ".")
+            && isBoolProperty($0, kTISPropertyInputSourceIsSelectCapable)
+            && isBoolProperty($0, kTISPropertyInputSourceIsEnabled)
+    }) ?? sources.first(where: {
+        isBoolProperty($0, kTISPropertyInputSourceIsSelectCapable)
+            && isBoolProperty($0, kTISPropertyInputSourceIsEnabled)
+    })
+
+    guard let targetMode = selectableMode else {
+        print("自動リロード: スキップ（選択可能な有効 KotoType モードが見つかりません。メニューバーから手動で KotoType を選択してください）")
+        exit(0)
+    }
+
+    pumpRunLoop(seconds: 0.3)
+    let selectStatus = TISSelectInputSource(targetMode)
+    if selectStatus != noErr {
+        print("自動リロード: 未完了 (OSStatus=\(selectStatus))。メニューバーから別入力ソースへ切り替えた後、KotoType を選び直してください。")
+        exit(0)
+    }
+
+    // 新しい KotoType プロセスが起動・接続確立するまで短時間待機する。
+    pumpRunLoop(seconds: 0.5)
+
+    if !wasKotoType && !previousID.isEmpty && !isKotoTypeSourceID(previousID, bundleID: bundleID) {
+        if let previousSource = allInputSources().first(where: {
+            sourceID(of: $0) == previousID
+                && isBoolProperty($0, kTISPropertyInputSourceIsEnabled)
+                && isBoolProperty($0, kTISPropertyInputSourceIsSelectCapable)
+        }) {
+            let restoreStatus = TISSelectInputSource(previousSource)
+            pumpRunLoop(seconds: 0.2)
+            if restoreStatus == noErr {
+                print("自動リロード: OK（\(sourceID(of: targetMode)) を再読込後に元の入力ソース \"\(previousID)\" へ復元）")
+            } else {
+                print("自動リロード: KotoType へ切替済み（元の入力ソース \"\(previousID)\" への復元に失敗: OSStatus=\(restoreStatus)）")
+            }
+        } else {
+            print("自動リロード: OK（\(sourceID(of: targetMode)) を再読込）")
+        }
+    } else {
+        print("自動リロード: OK（\(sourceID(of: targetMode)) へ復帰）")
+    }
+
+default:
+    fputs("エラー: 不明な TIS ヘルパーサブコマンドです: \(command)\n", stderr)
+    exit(1)
 }
 EOF
-)"
+}
 
-echo "==> 既存の KotoType プロセスを再起動中..."
-killall "${APP_NAME}" 2>/dev/null || true
+stop_kototype_process() {
+    if ! pgrep -x "${APP_NAME}" >/dev/null 2>&1; then
+        echo "    既存の ${APP_NAME} プロセスは起動していません。"
+        return 0
+    fi
+
+    killall "${APP_NAME}" 2>/dev/null || true
+
+    local waited=0
+    while [[ ${waited} -lt 30 ]]; do
+        if ! pgrep -x "${APP_NAME}" >/dev/null 2>&1; then
+            echo "    既存の ${APP_NAME} プロセスを停止しました。"
+            return 0
+        fi
+        sleep 0.1
+        waited=$((waited + 1))
+    done
+
+    killall -9 "${APP_NAME}" 2>/dev/null || true
+    waited=0
+    while [[ ${waited} -lt 10 ]]; do
+        if ! pgrep -x "${APP_NAME}" >/dev/null 2>&1; then
+            echo "    既存の ${APP_NAME} プロセスを強制停止しました。"
+            return 0
+        fi
+        sleep 0.1
+        waited=$((waited + 1))
+    done
+
+    echo "    警告: 既存の ${APP_NAME} プロセスの終了を確認できませんでした。" >&2
+}
+
+BUNDLE_ID="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "${STAGING_APP}/Contents/Info.plist" 2>/dev/null || echo "io.github.koto-memo-labo.inputmethod.KotoType")"
+
+PREVIOUS_SOURCE_ID=""
+WAS_KOTOTYPE="false"
+SWITCHED_AWAY="false"
+FALLBACK_SOURCE_ID=""
+PREPARE_WARNING=""
+
+if [[ ${NO_RELOAD} -eq 0 ]]; then
+    echo "==> 配置前に入力ソース状態を確認・退避中..."
+    PREPARE_OUTPUT="$(run_tis_helper prepare "${BUNDLE_ID}" 2>/dev/null || true)"
+    while IFS='=' read -r key value; do
+        case "${key}" in
+            PREVIOUS_SOURCE_ID) PREVIOUS_SOURCE_ID="${value}" ;;
+            WAS_KOTOTYPE) WAS_KOTOTYPE="${value}" ;;
+            SWITCHED_AWAY) SWITCHED_AWAY="${value}" ;;
+            FALLBACK_SOURCE_ID) FALLBACK_SOURCE_ID="${value}" ;;
+            PREPARE_WARNING) PREPARE_WARNING="${value}" ;;
+        esac
+    done <<< "${PREPARE_OUTPUT}"
+
+    if [[ "${SWITCHED_AWAY}" == "true" ]]; then
+        echo "    KotoType が選択中のため一時的に \"${FALLBACK_SOURCE_ID}\" へ退避しました。"
+    elif [[ -n "${PREPARE_WARNING}" ]]; then
+        echo "    警告: ${PREPARE_WARNING}"
+    fi
+fi
+
+echo "==> 配置前に既存の ${APP_NAME} プロセスを停止中..."
+stop_kototype_process
+
+echo "==> ${INSTALL_APP} へ配置中（インプレース同期）..."
+mkdir -p "${INSTALL_APP}"
+rm -rf "${INSTALL_STAGING_DIR}"
+rsync -a --delete "${STAGING_APP}/" "${INSTALL_APP}/"
+codesign --verify --deep --strict "${INSTALL_APP}"
+
+DESIGNATED_REQ_RAW="$(codesign -dr - "${INSTALL_APP}" 2>&1 || true)"
+DESIGNATED_REQ_LINE="$(printf '%s\n' "${DESIGNATED_REQ_RAW}" | awk '/^designated =>/ { print; exit }')"
+if [[ -z "${DESIGNATED_REQ_LINE}" ]]; then
+    DESIGNATED_REQ_LINE="(取得不可)"
+fi
+
+if [[ "${DESIGNATED_REQ_LINE}" == *"cdhash"* ]]; then
+    CDHASH_STATUS="CDHash 依存（再ビルドで TCC 権限が失効する可能性あり）"
+else
+    CDHASH_STATUS="CDHash 非依存（再ビルド後も TCC 権限を維持可能）"
+fi
+
+echo "==> macOS 入力ソース（TIS）の登録・有効化を確認中..."
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+REGISTER_OUTPUT="$(run_tis_helper sync "${INSTALL_APP}" "${FORCE_REGISTER}" "${LSREGISTER}")"
+
+RELOAD_OUTPUT="自動リロード: スキップ（--no-reload 指定）"
+if [[ ${NO_RELOAD} -eq 0 ]]; then
+    echo "==> 入力ソースを自動リロード中..."
+    RELOAD_OUTPUT="$(run_tis_helper reload "${BUNDLE_ID}" "${PREVIOUS_SOURCE_ID}" "${WAS_KOTOTYPE}" || echo "自動リロード: スキップ（手動で KotoType を選択してください）")"
+fi
+
+NEW_PIDS=""
+WAIT_PROC=0
+while [[ ${WAIT_PROC} -lt 10 ]]; do
+    NEW_PIDS="$(pgrep -x "${APP_NAME}" 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$//' || true)"
+    if [[ -n "${NEW_PIDS}" ]]; then
+        break
+    fi
+    sleep 0.1
+    WAIT_PROC=$((WAIT_PROC + 1))
+done
+
+if [[ -n "${NEW_PIDS}" ]]; then
+    PROCESS_STATUS="起動済み (PID: ${NEW_PIDS})"
+else
+    PROCESS_STATUS="未起動（次に KotoType を選択したタイミングで自動起動します）"
+fi
 
 echo ""
 echo "完了しました:"
@@ -203,5 +648,13 @@ echo "  同梱リソースバンドル:"
 for b in "${COPIED_BUNDLES[@]}"; do
     echo "    - ${b}"
 done
-echo "  署名検証: OK"
+echo "  署名方式: ${SIGN_LABEL}"
+echo "  署名検証: OK (codesign --verify --deep --strict)"
+echo "  Designated Requirement: ${DESIGNATED_REQ_LINE}"
+echo "  TCC 安定性: ${CDHASH_STATUS}"
+if [[ -n "${SIGN_FALLBACK_NOTICE}" ]]; then
+    echo "  案内: ${SIGN_FALLBACK_NOTICE}"
+fi
 echo "  ${REGISTER_OUTPUT}"
+echo "  ${RELOAD_OUTPUT}"
+echo "  プロセス稼働: ${PROCESS_STATUS}"
