@@ -340,4 +340,30 @@ struct ContextRerankingConverterTests {
         )
         #expect(okuriganaResult.first?.text == "効く")
     }
+
+    // MARK: - 9. 実 AzooKeyConverter 連携での部分候補ブースト防止
+
+    @Test("実変換器＋リランカー構成で文脈に先頭語が出現しても部分候補が第1候補にならない")
+    func doesNotPromotePartialCandidateWithRealAzooKeyConverter() {
+        let realBase = AzooKeyConverter()
+        let reranker = ContextRerankingConverter(base: realBase)
+        let reading = "あたらしいりふぁくたりんぐ"
+
+        let contexts: [InputContext] = [
+            InputContext(precedingText: "新しい機能の設計と実装を進める。"),
+            InputContext(followingText: "について新しい方針を確認する。"),
+            InputContext(windowTitle: "新しいメモ - テキストエディット"),
+            InputContext(precedingText: "新しい", isHistoryFallback: true),
+            InputContext(precedingText: "新しい設計でリファクタリングを行う。"),
+        ]
+
+        for context in contexts {
+            let result = reranker.convert(reading: reading, context: context)
+            let texts = result.map(\.text)
+
+            #expect(texts.first == "新しいリファクタリング", "文脈ありでも全読み候補が1位を維持すべき（実測: \(texts)）")
+            #expect(!texts.contains("新しい"), "部分候補「新しい」が混入してはいけない（実測: \(texts)）")
+            #expect(!texts.contains("新しいり"), "部分候補「新しいり」が混入してはいけない（実測: \(texts)）")
+        }
+    }
 }

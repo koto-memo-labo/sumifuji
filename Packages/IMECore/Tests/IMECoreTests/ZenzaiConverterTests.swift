@@ -430,5 +430,100 @@ struct ZenzaiConverterTests {
         let plainMixed = Self.plainConverter.convert(segments: mixedSegments, context: .empty)
         let zenzaiMixedSecure = zenzaiConverter.convert(segments: mixedSegments, context: .secure)
         #expect(zenzaiMixedSecure == plainMixed)
+
+        // 機密入力欄でも部分候補が混入せず全読み候補が維持される。
+        let longReading = "あたらしいりふぁくたりんぐ"
+        let plainLong = Self.plainConverter.convert(reading: longReading, context: .empty)
+        let zenzaiLongSecure = zenzaiConverter.convert(reading: longReading, context: .secure)
+        let hybridLongSecure = hybridConverter.convert(reading: longReading, context: .secure)
+        #expect(zenzaiLongSecure == plainLong)
+        #expect(hybridLongSecure == plainLong)
+        #expect(hybridLongSecure.first?.text == "新しいリファクタリング")
+        #expect(!hybridLongSecure.map(\.text).contains("新しい"))
+    }
+
+    @Test("破損 GGUF フォールバック時でも あたらしいりふぁくたりんぐ に部分候補が混入しない")
+    func excludesPartialCandidatesAfterCorruptModelFallback() throws {
+        let corruptURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("corrupt-partial-check-\(UUID().uuidString).gguf")
+        try Data("NOT_A_VALID_GGUF_FILE".utf8).write(to: corruptURL)
+        defer { try? FileManager.default.removeItem(at: corruptURL) }
+
+        let zenzaiConverter = AzooKeyConverter(
+            zenzaiConfiguration: ZenzaiConfiguration(modelURL: corruptURL)
+        )
+        let hybridConverter = ContextRerankingConverter(base: zenzaiConverter)
+
+        let reading = "あたらしいりふぁくたりんぐ"
+        let context = InputContext(
+            windowTitle: "新しいメモ",
+            precedingText: "新しい設計について確認する。"
+        )
+        let candidates = hybridConverter.convert(reading: reading, context: context)
+        let texts = candidates.map(\.text)
+
+        #expect(texts.first == "新しいリファクタリング")
+        #expect(!texts.contains("新しい"))
+        #expect(!texts.contains("新しいり"))
+        #expect(texts.contains(reading))
+    }
+
+    @Test(
+        "実 Zenzai および Hybrid 構成で文脈に先頭語が出現しても あたらしいりふぁくたりんぐ の後半が欠落しない",
+        .enabled(if: ZenzaiBenchmarkTests.canRunRealZenzaiBenchmark)
+    )
+    func excludesPartialCandidatesWithRealZenzaiAndHybrid() throws {
+        let modelURL = try #require(ZenzaiModelLocator.resolveModelURL())
+        let config = ZenzaiConfiguration(modelURL: modelURL)
+        let zenzaiConverter = AzooKeyConverter(preloadDictionary: true, zenzaiConfiguration: config)
+        let hybridConverter = ContextRerankingConverter(base: zenzaiConverter)
+
+        #expect(zenzaiConverter.warmUpZenzai() == true)
+        #expect(!zenzaiConverter.isZenzaiDisabledForFallback)
+
+        let reading = "あたらしいりふぁくたりんぐ"
+        let contexts: [InputContext] = [
+            .empty,
+            InputContext(precedingText: "新しい機能の設計と実装を進める。"),
+            InputContext(followingText: "について新しい方針を確認する。"),
+            InputContext(windowTitle: "新しいメモ - テキストエディット"),
+            InputContext(precedingText: "新しい", isHistoryFallback: true),
+            InputContext(precedingText: "新しい設計でリファクタリングを行う。"),
+            .secure,
+        ]
+
+        let forbiddenPartials = ["新しい", "新しいり", "あたらしい", "新し"]
+
+        for context in contexts {
+            zenzaiConverter.purgeZenzaiMemoizationCache()
+            let zenzaiCandidates = zenzaiConverter.convert(reading: reading, context: context)
+            let zenzaiTexts = zenzaiCandidates.map(\.text)
+            #expect(!zenzaiTexts.isEmpty)
+            #expect(zenzaiTexts.contains(reading))
+            for partial in forbiddenPartials {
+                #expect(!zenzaiTexts.contains(partial), "実 Zenzai で部分候補「\(partial)」が混入してはいけない（候補: \(zenzaiTexts)）")
+            }
+            if let top = zenzaiTexts.first {
+                #expect(
+                    top.contains("リファクタリング") || top.contains("りふぁくたりんぐ"),
+                    "実 Zenzai の第1候補で後半が欠落してはいけない（実測: \(top)）"
+                )
+            }
+
+            zenzaiConverter.purgeZenzaiMemoizationCache()
+            let hybridCandidates = hybridConverter.convert(reading: reading, context: context)
+            let hybridTexts = hybridCandidates.map(\.text)
+            #expect(!hybridTexts.isEmpty)
+            #expect(hybridTexts.contains(reading))
+            for partial in forbiddenPartials {
+                #expect(!hybridTexts.contains(partial), "実 Hybrid で部分候補「\(partial)」が混入してはいけない（候補: \(hybridTexts)）")
+            }
+            if let top = hybridTexts.first {
+                #expect(
+                    top.contains("リファクタリング") || top.contains("りふぁくたりんぐ"),
+                    "実 Hybrid の第1候補で後半が欠落してはいけない（実測: \(top)）"
+                )
+            }
+        }
     }
 }

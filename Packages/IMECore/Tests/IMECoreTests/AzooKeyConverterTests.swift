@@ -1,3 +1,4 @@
+import KanaKanjiConverterModuleWithDefaultDictionary
 import Testing
 @testable import IMECore
 
@@ -110,5 +111,227 @@ struct AzooKeyConverterTests {
         }
         #expect(committed.contains("GitHub"))
         #expect(sm.state == .idle)
+    }
+
+    // MARK: - 部分候補除外・後半欠落防止・フォールバック
+
+    @Test("あたらしいりふぁくたりんぐの変換で部分候補が混入せず全読み候補が返る")
+    func excludesPartialCandidatesForRefactoringReading() {
+        let reading = "あたらしいりふぁくたりんぐ"
+        let candidates = Self.converter.convert(reading: reading, context: .empty)
+        let texts = candidates.map(\.text)
+
+        #expect(!candidates.isEmpty)
+        #expect(candidates.allSatisfy { $0.reading == reading })
+        #expect(texts.first == "新しいリファクタリング")
+
+        // 先頭文節のみの部分候補が一切混入しないこと
+        let forbiddenPartials = ["新しい", "新しいり", "あたらしい", "新し位", "新し医", "新らしい", "新し"]
+        for partial in forbiddenPartials {
+            #expect(!texts.contains(partial), "部分候補「\(partial)」が混入してはいけない（候補: \(texts)）")
+        }
+
+        // 部分候補に押し出されず全角カタカナおよび元の読みも含まれること
+        #expect(texts.contains("アタラシイリファクタリング"))
+        #expect(texts.contains(reading))
+        #expect(Set(texts).count == texts.count)
+    }
+
+    @Test("辞書語＋カタカナ語・未知語・長文・句読点混在でも部分候補が混入しない")
+    func excludesPartialCandidatesAcrossCompoundAndLongReadings() {
+        let cases: [(reading: String, forbiddenPartials: [String])] = [
+            ("あたらしいぷろぐらみんぐ", ["新しい", "あたらしい", "新し"]),
+            ("あたらしいでぷろいめんと", ["新しい", "あたらしい", "新し"]),
+            ("あたらしいぞんびーずんば", ["新しい", "あたらしい", "新し"]),
+            ("あたらしいりふぁくたりんぐをじっそうしてからてすとをかく", ["新しい", "あたらしい", "新し"]),
+            ("あたらしい、りふぁくたりんぐ。", ["新しい、", "新しい", "あたらしい、", "あたらしい"]),
+        ]
+
+        for item in cases {
+            let candidates = Self.converter.convert(reading: item.reading, context: .empty)
+            let texts = candidates.map(\.text)
+
+            #expect(!candidates.isEmpty)
+            #expect(candidates.allSatisfy { $0.reading == item.reading })
+            #expect(texts.contains(item.reading))
+            for partial in item.forbiddenPartials {
+                #expect(!texts.contains(partial), "[\(item.reading)] 部分候補「\(partial)」が混入してはいけない（候補: \(texts)）")
+            }
+        }
+    }
+
+    @Test("かな・英字混在および1文字・小書き・長音・特殊変換でも整合性が保たれる")
+    func preservesMixedSegmentsSingleCharsAndSpecialCandidates() {
+        // かな・英字混在で後続が長めカタカナ語でも後半欠落しない
+        let mixedSegments: [CompositionSegment] = [
+            .kana("あたらしい"),
+            .alphanumeric("GitHub"),
+            .kana("りふぁくたりんぐ"),
+        ]
+        let mixedCandidates = Self.converter.convert(segments: mixedSegments, context: .empty)
+        let mixedTexts = mixedCandidates.map(\.text)
+        #expect(!mixedCandidates.isEmpty)
+        #expect(mixedCandidates.allSatisfy { $0.text.contains("GitHub") })
+        #expect(mixedTexts.contains { $0.contains("新しい") && $0.contains("GitHub") && $0.contains("リファクタリング") })
+        #expect(!mixedTexts.contains { $0.hasSuffix("GitHubリファ") || $0.hasSuffix("GitHubり") })
+
+        // 1文字・小書き・長音
+        for single in ["あ", "ん", "っ", "ー", "ぁ"] {
+            let candidates = Self.converter.convert(reading: single, context: .empty)
+            #expect(!candidates.isEmpty)
+            #expect(candidates.map(\.text).contains(single))
+        }
+
+        // 特殊変換候補（時刻・カンマ区切り数値）が保持される
+        let timeTexts = Self.converter.convert(reading: "1230", context: .empty).map(\.text)
+        #expect(timeTexts.contains("12:30"))
+        #expect(!timeTexts.contains("1"))
+
+        let numberTexts = Self.converter.convert(reading: "10000", context: .empty).map(\.text)
+        #expect(numberTexts.contains("10,000"))
+        #expect(!numberTexts.contains("1"))
+    }
+
+    @Test("InputStateMachine 経由で あたらしいりふぁくたりんぐ を変換・確定しても後半が欠落しない")
+    func commitsFullTextViaInputStateMachineWithoutDroppingSuffix() {
+        var sm = InputStateMachine()
+        sm.typeCharacters("atarashiirifakutaringu")
+
+        let spaceAction = sm.handle(KeyEvent(key: .space))
+        guard case .handled(let effects) = spaceAction,
+              case .requestConversion(let requestedSegments) = effects.first else {
+            Issue.record("Space で requestConversion が発行されるべき")
+            return
+        }
+
+        let candidates = Self.converter.convert(segments: requestedSegments, context: .empty)
+        _ = sm.applyCandidates(candidates)
+
+        let enterAction = sm.handle(KeyEvent(key: .enter))
+        guard case .handled(let commitEffects) = enterAction,
+              case .commitText(let committed) = commitEffects.first else {
+            Issue.record("Enter で commitText が発行されるべき")
+            return
+        }
+
+        #expect(committed == "新しいリファクタリング")
+        #expect(sm.state == .idle)
+    }
+
+    @Test("consumesEntireInput が direct・roman2kana・composite・負値・過大値を安全かつ厳密に判定する")
+    func validatesConsumesEntireInputAcrossComposingCountVariants() {
+        // direct 入力（input.count == convertTarget.count == 13）
+        var directText = ComposingText()
+        directText.insertAtCursorPosition("あたらしいりふぁくたりんぐ", inputStyle: .direct)
+
+        #expect(AzooKeyConverter.consumesEntireInput(.inputCount(13), for: directText))
+        #expect(AzooKeyConverter.consumesEntireInput(.surfaceCount(13), for: directText))
+        #expect(
+            AzooKeyConverter.consumesEntireInput(
+                .composite(lhs: .composite(lhs: .inputCount(0), rhs: .surfaceCount(5)), rhs: .surfaceCount(8)),
+                for: directText
+            )
+        )
+        #expect(!AzooKeyConverter.consumesEntireInput(.surfaceCount(5), for: directText))
+        #expect(!AzooKeyConverter.consumesEntireInput(.inputCount(12), for: directText))
+        #expect(!AzooKeyConverter.consumesEntireInput(.inputCount(14), for: directText))
+        #expect(!AzooKeyConverter.consumesEntireInput(.surfaceCount(14), for: directText))
+        #expect(!AzooKeyConverter.consumesEntireInput(.inputCount(-1), for: directText))
+        #expect(!AzooKeyConverter.consumesEntireInput(.surfaceCount(-5), for: directText))
+        #expect(!AzooKeyConverter.consumesEntireInput(.composite(lhs: .surfaceCount(13), rhs: .surfaceCount(-1)), for: directText))
+        #expect(!AzooKeyConverter.consumesEntireInput(.composite(lhs: .inputCount(Int.max), rhs: .inputCount(1)), for: directText))
+
+        // 空の ComposingText
+        let emptyText = ComposingText()
+        #expect(!AzooKeyConverter.consumesEntireInput(.inputCount(0), for: emptyText))
+        #expect(!AzooKeyConverter.consumesEntireInput(.surfaceCount(0), for: emptyText))
+
+        // 非 direct（roman2kana: input.count=4 "kyou", convertTarget.count=3 "きょう"）の一般経路
+        var romanText = ComposingText()
+        romanText.insertAtCursorPosition("kyou", inputStyle: .roman2kana)
+        #expect(romanText.input.count == 4)
+        #expect(romanText.convertTarget.count == 3)
+
+        #expect(AzooKeyConverter.consumesEntireInput(.inputCount(4), for: romanText))
+        #expect(AzooKeyConverter.consumesEntireInput(.surfaceCount(3), for: romanText))
+        #expect(
+            AzooKeyConverter.consumesEntireInput(
+                .composite(lhs: .surfaceCount(2), rhs: .surfaceCount(1)),
+                for: romanText
+            )
+        )
+        #expect(!AzooKeyConverter.consumesEntireInput(.inputCount(3), for: romanText))
+        #expect(!AzooKeyConverter.consumesEntireInput(.surfaceCount(2), for: romanText))
+        #expect(!AzooKeyConverter.consumesEntireInput(.inputCount(5), for: romanText))
+        #expect(!AzooKeyConverter.consumesEntireInput(.surfaceCount(4), for: romanText))
+        #expect(!AzooKeyConverter.consumesEntireInput(.inputCount(-1), for: romanText))
+        #expect(!AzooKeyConverter.consumesEntireInput(.surfaceCount(-1), for: romanText))
+    }
+
+    @Test("全読み候補が0件または部分候補のみの場合は元の読み・全角カタカナへ安全にフォールバックする")
+    func fallsBackSafelyWhenEngineProducesNoFullInputCandidates() {
+        let reading = "あたらしいりふぁくたりんぐ"
+        var composingText = ComposingText()
+        composingText.insertAtCursorPosition(reading, inputStyle: .direct)
+
+        let partialOnly: [Candidate] = [
+            Candidate(text: "新しい", value: -10, composingCount: .surfaceCount(5), lastMid: 0, data: []),
+            Candidate(text: "新しいり", value: -12, composingCount: .surfaceCount(6), lastMid: 0, data: []),
+            Candidate(text: "非入力候補", value: -1, composingCount: .surfaceCount(13), lastMid: 0, data: [], inputable: false),
+            Candidate(text: "", value: -1, composingCount: .surfaceCount(13), lastMid: 0, data: []),
+        ]
+
+        // 部分候補・非入力候補・空候補のみでも後半が欠落せず安全フォールバックする
+        let fallbackFromPartial = AzooKeyConverter.extractFullInputCandidateTexts(
+            from: partialOnly,
+            for: composingText,
+            fallbackReading: reading,
+            maxCount: 10
+        )
+        #expect(fallbackFromPartial == [reading, "アタラシイリファクタリング"])
+
+        // 空配列でも同様
+        let fallbackFromEmpty = AzooKeyConverter.extractFullInputCandidateTexts(
+            from: [],
+            for: composingText,
+            fallbackReading: reading,
+            maxCount: 10
+        )
+        #expect(fallbackFromEmpty == [reading, "アタラシイリファクタリング"])
+
+        // maxCount == 1 でも元の読みを 1 件返す
+        let fallbackSingle = AzooKeyConverter.extractFullInputCandidateTexts(
+            from: partialOnly,
+            for: composingText,
+            fallbackReading: reading,
+            maxCount: 1
+        )
+        #expect(fallbackSingle == [reading])
+
+        // 既にカタカナや記号のみの読みでは重複させず元の読みのみ返す
+        var katakanaText = ComposingText()
+        katakanaText.insertAtCursorPosition("リファクタリング", inputStyle: .direct)
+        let katakanaFallback = AzooKeyConverter.extractFullInputCandidateTexts(
+            from: [],
+            for: katakanaText,
+            fallbackReading: "リファクタリング",
+            maxCount: 10
+        )
+        #expect(katakanaFallback == ["リファクタリング"])
+
+        // 全読み候補が混在する場合は部分候補のみ除外して元順位・重複排除・maxCount を維持する
+        let mixed: [Candidate] = [
+            Candidate(text: "新しい", value: -5, composingCount: .surfaceCount(5), lastMid: 0, data: []),
+            Candidate(text: "新しいリファクタリング", value: -10, composingCount: .surfaceCount(13), lastMid: 0, data: []),
+            Candidate(text: "新しいリファクタリング", value: -11, composingCount: .inputCount(13), lastMid: 0, data: []),
+            Candidate(text: "アタラシイリファクタリング", value: -14, composingCount: .inputCount(13), lastMid: 0, data: []),
+        ]
+        let filtered = AzooKeyConverter.extractFullInputCandidateTexts(
+            from: mixed,
+            for: composingText,
+            fallbackReading: reading,
+            maxCount: 10
+        )
+        #expect(filtered == ["新しいリファクタリング", "アタラシイリファクタリング"])
     }
 }

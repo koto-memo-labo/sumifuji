@@ -344,6 +344,130 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
         )
     }
 
+    internal static func consumedCharacterCount(of composingCount: ComposingCount) -> Int? {
+        switch composingCount {
+        case .inputCount(let count), .surfaceCount(let count):
+            guard count >= 0 else {
+                return nil
+            }
+            return count
+        case .composite(let lhs, let rhs):
+            guard let leftCount = consumedCharacterCount(of: lhs),
+                  let rightCount = consumedCharacterCount(of: rhs) else {
+                return nil
+            }
+            let (sum, overflow) = leftCount.addingReportingOverflow(rightCount)
+            return overflow ? nil : sum
+        }
+    }
+
+    /// 候補が `composingText` の入力読み全体を過不足なく消費しているかを判定する。
+    internal static func consumesEntireInput(
+        _ composingCount: ComposingCount,
+        for composingText: ComposingText
+    ) -> Bool {
+        guard !composingText.isEmpty else {
+            return false
+        }
+
+        let targetCount = composingText.convertTarget.count
+        let isIdentityDirectInput = composingText.input.count == targetCount
+            && composingText.input.allSatisfy { element in
+                guard element.inputStyle == .direct else {
+                    return false
+                }
+                if case .character = element.piece {
+                    return true
+                }
+                return false
+            }
+
+        if isIdentityDirectInput {
+            return consumedCharacterCount(of: composingCount) == targetCount
+        }
+
+        var remaining = composingText
+        guard applyComposingCountSafely(composingCount, to: &remaining) else {
+            return false
+        }
+        return remaining.isEmpty && remaining.input.isEmpty
+    }
+
+    /// 変換結果から入力読み全体を消費する候補テキストのみを元順位のまま抽出する。
+    /// 全読みカバー候補が 1 件も存在しない場合は、後半欠落を防ぐため元の読みおよび全角カタカナへ安全にフォールバックする。
+    internal static func extractFullInputCandidateTexts(
+        from candidates: [Candidate],
+        for composingText: ComposingText,
+        fallbackReading: String,
+        maxCount: Int
+    ) -> [String] {
+        let clampedMaxCount = max(1, maxCount)
+        var texts: [String] = []
+        var seen = Set<String>()
+
+        for candidate in candidates {
+            guard candidate.inputable,
+                  consumesEntireInput(candidate.composingCount, for: composingText) else {
+                continue
+            }
+            let text = candidate.text
+            guard !text.isEmpty, seen.insert(text).inserted else {
+                continue
+            }
+            texts.append(text)
+            if texts.count >= clampedMaxCount {
+                break
+            }
+        }
+
+        if texts.isEmpty {
+            return fallbackFullTexts(for: fallbackReading, maxCount: clampedMaxCount)
+        }
+        return texts
+    }
+
+    internal static func fallbackFullTexts(for reading: String, maxCount: Int) -> [String] {
+        guard !reading.isEmpty else {
+            return []
+        }
+        let clampedMaxCount = max(1, maxCount)
+        var results: [String] = [reading]
+        if clampedMaxCount > 1 {
+            let katakana = CharacterTransformer.toFullWidthKatakana(reading)
+            if !katakana.isEmpty && katakana != reading {
+                results.append(katakana)
+            }
+        }
+        return results
+    }
+
+    private static func applyComposingCountSafely(
+        _ composingCount: ComposingCount,
+        to remaining: inout ComposingText
+    ) -> Bool {
+        switch composingCount {
+        case .inputCount(let count):
+            guard count >= 0, count <= remaining.input.count else {
+                return false
+            }
+            if count > 0 {
+                remaining.prefixComplete(composingCount: .inputCount(count))
+            }
+            return true
+        case .surfaceCount(let count):
+            guard count >= 0, count <= remaining.convertTarget.count else {
+                return false
+            }
+            if count > 0 {
+                remaining.prefixComplete(composingCount: .surfaceCount(count))
+            }
+            return true
+        case .composite(let lhs, let rhs):
+            return applyComposingCountSafely(lhs, to: &remaining)
+                && applyComposingCountSafely(rhs, to: &remaining)
+        }
+    }
+
     private func convertKanaTexts(_ reading: String, context: InputContext) -> [String] {
         guard !reading.isEmpty else {
             return []
@@ -358,7 +482,7 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
         )
         let requestedZenzai = (requestOptions.zenzaiMode != .off)
 
-        var result = executeConversionLocked(reading: reading, options: requestOptions)
+        var execution = executeConversionLocked(reading: reading, options: requestOptions)
 
         // 破損モデル等で Zenzai ロードに失敗した場合は通常変換へ完全フォールバックする。
         // AzooKeyKanaKanjiConverter の `processResult` は `zenzaiMode.enabled == true` のまま
@@ -367,38 +491,27 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
            let configuredURL = zenzaiConfiguration?.modelURL,
            converter.zenzStatus != "load \(configuredURL.absoluteString)" {
             isZenzaiDisabledByRuntimeFailure = true
-            result = executeConversionLocked(reading: reading, options: baseOptions)
+            execution = executeConversionLocked(reading: reading, options: baseOptions)
         }
 
-        var texts: [String] = []
-        var seen = Set<String>()
-        for candidate in result.mainResults {
-            let text = candidate.text
-            guard !text.isEmpty, seen.insert(text).inserted else {
-                continue
-            }
-            texts.append(text)
-            if texts.count >= maxCandidateCount {
-                break
-            }
-        }
-
-        if texts.isEmpty {
-            return [reading]
-        }
-        return texts
+        return Self.extractFullInputCandidateTexts(
+            from: execution.result.mainResults,
+            for: execution.composingText,
+            fallbackReading: reading,
+            maxCount: maxCandidateCount
+        )
     }
 
     private func executeConversionLocked(
         reading: String,
         options: ConvertRequestOptions
-    ) -> ConversionResult {
+    ) -> (result: ConversionResult, composingText: ComposingText) {
         converter.stopComposition()
         var composingText = ComposingText()
         composingText.insertAtCursorPosition(reading, inputStyle: .direct)
         let result = converter.requestCandidates(composingText, options: options)
         converter.stopComposition()
-        return result
+        return (result, composingText)
     }
 
     private func buildCandidateList(
