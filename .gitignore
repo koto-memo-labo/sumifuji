@@ -28,5 +28,6 @@ local_data/
 
 # 評価用一時出力・外部由来／大容量データセット
 Scripts/eval/*.txt
+Scripts/eval/*_metrics.json
 Scripts/eval/outputs/
 Scripts/eval/eval_dataset_*.json

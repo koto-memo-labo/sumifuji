@@ -69,10 +69,79 @@ enum EvalExportMode: String, CaseIterable, Equatable, Hashable, Sendable {
     }
 }
 
+/// 評価エクスポート時に環境変数で上書き可能な Zenzai 推論パラメータ。
+/// 本番既定値（`ZenzaiConfiguration`）自体は変更せず、評価経路のみで利用する。
+struct EvalZenzaiOverrides: Equatable, Hashable, Sendable {
+    static let defaultRequestRichCandidates = false
+    static let defaultInferenceLimit = 3
+    static let `default` = EvalZenzaiOverrides(
+        requestRichCandidates: defaultRequestRichCandidates,
+        inferenceLimit: defaultInferenceLimit
+    )
+
+    let requestRichCandidates: Bool
+    let inferenceLimit: Int
+}
+
+/// 実質変換候補数（全読み消費フィルタ後かつ全文カタカナ・ひらがな除外後）の分布集計。
+struct EvalSubstantiveCandidateDistribution: Codable, Equatable, Sendable {
+    let zero: Int
+    let exactlyOne: Int
+    let twoToThree: Int
+    let fourOrMore: Int
+    let mean: Double
+    let max: Int
+
+    var total: Int { zero + exactlyOne + twoToThree + fourOrMore }
+}
+
+/// ウォームアップ除外後の定常変換レイテンシ統計（ミリ秒）。
+struct EvalLatencyMetrics: Codable, Equatable, Sendable {
+    let warmupSkippedCount: Int
+    let steadySampleCount: Int
+    let meanMs: Double
+    let p50Ms: Double
+    let p95Ms: Double
+    let maxMs: Double
+}
+
+/// 1 モード（`plain` / `reranker` / `zenzai` / `hybrid`）の評価集計メトリクス。
+/// 本文・タイトル・読み・期待値・候補文字列・個別ケース ID は一切保持しない。
+struct EvalModeMetrics: Codable, Equatable, Sendable {
+    let mode: String
+    let totalCases: Int
+    let top1CorrectCount: Int
+    let top1ExactMatchRate: Double
+    let incorrectCount: Int
+    let rescuableInRank2PlusCount: Int
+    let rescuableRateAmongIncorrect: Double
+    let oracleCorrectCount: Int
+    let oracleRecall: Double
+    let substantiveCandidateCount: EvalSubstantiveCandidateDistribution
+    let latencyMs: EvalLatencyMetrics
+}
+
+/// エクスポート実行全体の軽量メトリクスレポート（集計値のみ）。
+struct EvalMetricsReport: Codable, Equatable, Sendable {
+    let datasetCaseCount: Int
+    let zenzaiRichCandidates: Bool
+    let zenzaiInferenceLimit: Int
+    let zenzaiIsCPUOnly: Bool
+    let modes: [EvalModeMetrics]
+}
+
+/// 1 モード実行結果（書き出し用 1 行 1 問配列 + 集計メトリクス）。
+struct EvalModeRunResult: Equatable, Sendable {
+    let lines: [String]
+    let metrics: EvalModeMetrics
+}
+
 /// 評価エクスポート処理で発生するエラー。
 enum EvalDatasetExportError: Error, Equatable, CustomStringConvertible, Sendable {
     case invalidModeSpecification(String)
     case invalidOutputPrefix(String)
+    case invalidRichCandidatesSpecification(String)
+    case invalidInferenceLimitSpecification(String)
     case unsafeDefaultOutputOverwrite(datasetPath: String, outputDirectoryPath: String)
     case zenzaiUnavailableForRequestedModes(
         modes: [EvalExportMode],
@@ -89,6 +158,10 @@ enum EvalDatasetExportError: Error, Equatable, CustomStringConvertible, Sendable
             return "KOTOTYPE_EVAL_MODES の指定が不正です: \"\(raw)\"（all または plain,reranker,zenzai,hybrid のカンマ区切りを指定してください）"
         case .invalidOutputPrefix(let raw):
             return "KOTOTYPE_EVAL_OUTPUT_PREFIX の指定が不正です: \"\(raw)\"（パス区切り文字や '..' は指定できません。出力先ディレクトリ変更には KOTOTYPE_EVAL_OUTPUT_DIR を使用してください）"
+        case .invalidRichCandidatesSpecification(let raw):
+            return "KOTOTYPE_EVAL_RICH_CANDIDATES の指定が不正です: \"\(raw)\"（1 / true / 0 / false を指定してください）"
+        case .invalidInferenceLimitSpecification(let raw):
+            return "KOTOTYPE_EVAL_INFERENCE_LIMIT の指定が不正です: \"\(raw)\"（1 以上の正の整数を指定してください）"
         case .unsafeDefaultOutputOverwrite(let datasetPath, let outputDirectoryPath):
             return "既定以外のデータセット（\(datasetPath)）に対して出力先が既定の \(outputDirectoryPath) のままです。既存の 36 問出力を上書きしないよう KOTOTYPE_EVAL_OUTPUT_PREFIX または KOTOTYPE_EVAL_OUTPUT_DIR を指定してください。"
         case .zenzaiUnavailableForRequestedModes(let modes, let isCompiled, let hasModel):
@@ -112,6 +185,9 @@ enum EvalDatasetExporter {
     static let datasetPathEnvKey = "KOTOTYPE_EVAL_DATASET_PATH"
     static let outputDirEnvKey = "KOTOTYPE_EVAL_OUTPUT_DIR"
     static let outputPrefixEnvKey = "KOTOTYPE_EVAL_OUTPUT_PREFIX"
+    static let richCandidatesEnvKey = "KOTOTYPE_EVAL_RICH_CANDIDATES"
+    static let inferenceLimitEnvKey = "KOTOTYPE_EVAL_INFERENCE_LIMIT"
+    static let defaultLatencyWarmupSkipCount = 3
 
     /// このテストファイルの位置（`Packages/IMECore/Tests/IMECoreTests/...`）からリポジトリルートを解決する。
     static func repositoryRootURL(filePath: StaticString = #filePath) -> URL {
@@ -311,6 +387,42 @@ enum EvalDatasetExporter {
         return resolved
     }
 
+    /// 環境変数から評価専用の Zenzai 推論オーバーライド設定を解決する。
+    /// - `KOTOTYPE_EVAL_RICH_CANDIDATES`: `1` / `true` → `true`、`0` / `false` → `false`、未指定時は `false`。
+    /// - `KOTOTYPE_EVAL_INFERENCE_LIMIT`: 正の整数指定で上書き、未指定時は `3`。
+    static func resolveZenzaiOverrides(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> EvalZenzaiOverrides {
+        let requestRichCandidates: Bool
+        if let rawRich = nonEmptyTrimmed(environment[richCandidatesEnvKey]) {
+            switch rawRich.lowercased() {
+            case "1", "true":
+                requestRichCandidates = true
+            case "0", "false":
+                requestRichCandidates = false
+            default:
+                throw EvalDatasetExportError.invalidRichCandidatesSpecification(rawRich)
+            }
+        } else {
+            requestRichCandidates = EvalZenzaiOverrides.defaultRequestRichCandidates
+        }
+
+        let inferenceLimit: Int
+        if let rawLimit = nonEmptyTrimmed(environment[inferenceLimitEnvKey]) {
+            guard let parsed = Int(rawLimit), parsed >= 1 else {
+                throw EvalDatasetExportError.invalidInferenceLimitSpecification(rawLimit)
+            }
+            inferenceLimit = parsed
+        } else {
+            inferenceLimit = EvalZenzaiOverrides.defaultInferenceLimit
+        }
+
+        return EvalZenzaiOverrides(
+            requestRichCandidates: requestRichCandidates,
+            inferenceLimit: inferenceLimit
+        )
+    }
+
     /// 評価データセット JSON を読み込んでデコードする。
     static func loadDataset(from url: URL) throws -> [EvalDatasetEntry] {
         let data = try Data(contentsOf: url)
@@ -326,22 +438,311 @@ enum EvalDatasetExporter {
         return stripLineBreaks(fallback)
     }
 
-    /// データセット全問を指定変換器で順次変換し、第 1 候補テキストの配列を生成する。
+    /// `score_ime.py` の既定採点条件と同様に、末尾の連続する句点 `。` を無視する正規化を行う。
+    static func normalizeTrailingPeriod(_ text: String) -> String {
+        var normalized = text
+        while normalized.hasSuffix("。") {
+            normalized.removeLast()
+        }
+        return normalized
+    }
+
+    /// 全読み消費フィルタ後の候補テキストが「未変換読み・全文ひらがな・全文カタカナ」の非実質候補か判定する。
+    static func isNonSubstantiveKanaCandidate(_ text: String, reading: String) -> Bool {
+        guard !text.isEmpty else {
+            return true
+        }
+        if text == reading
+            || text == CharacterTransformer.toHiragana(reading)
+            || text == CharacterTransformer.toFullWidthKatakana(reading) {
+            return true
+        }
+
+        var hasHiragana = false
+        var hasKatakana = false
+        for scalar in text.unicodeScalars {
+            if isHiraganaScalar(scalar) {
+                hasHiragana = true
+            } else if isKatakanaScalar(scalar) {
+                hasKatakana = true
+            } else if isKanaNeutralScalar(scalar) {
+                continue
+            } else {
+                return false
+            }
+        }
+        return (hasHiragana && !hasKatakana) || (hasKatakana && !hasHiragana)
+    }
+
+    /// 候補配列から重複および全文カタカナ・ひらがな候補を除いた「実質変換候補数」を算出する。
+    static func countSubstantiveCandidates(
+        _ candidates: [ConversionCandidate],
+        reading: String
+    ) -> Int {
+        var seen = Set<String>()
+        var count = 0
+        for candidate in candidates {
+            let text = candidate.text
+            guard !text.isEmpty, seen.insert(text).inserted else {
+                continue
+            }
+            if !isNonSubstantiveKanaCandidate(text, reading: reading) {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    /// レイテンシ計測配列（ミリ秒）から先頭ウォームアップ件数を除いた定常統計を算出する。
+    static func computeLatencyMetrics(
+        samplesMs: [Double],
+        warmupSkipCount: Int = defaultLatencyWarmupSkipCount
+    ) -> EvalLatencyMetrics {
+        let clampedRequestedSkip = max(0, warmupSkipCount)
+        let effectiveSkip = samplesMs.count > clampedRequestedSkip ? clampedRequestedSkip : 0
+        let steady = Array(samplesMs.dropFirst(effectiveSkip))
+        guard !steady.isEmpty else {
+            return EvalLatencyMetrics(
+                warmupSkippedCount: effectiveSkip,
+                steadySampleCount: 0,
+                meanMs: 0,
+                p50Ms: 0,
+                p95Ms: 0,
+                maxMs: 0
+            )
+        }
+
+        let sorted = steady.sorted()
+        let meanMs = sorted.reduce(0.0, +) / Double(sorted.count)
+        let p50Ms = percentile(0.50, ofSorted: sorted)
+        let p95Ms = percentile(0.95, ofSorted: sorted)
+        let maxMs = sorted.last ?? 0.0
+
+        return EvalLatencyMetrics(
+            warmupSkippedCount: effectiveSkip,
+            steadySampleCount: sorted.count,
+            meanMs: meanMs,
+            p50Ms: p50Ms,
+            p95Ms: p95Ms,
+            maxMs: maxMs
+        )
+    }
+
+    /// データセット全問を指定変換器で順次変換し、第 1 候補テキストの配列を生成する（後方互換 API）。
     static func generatePredictionLines(
         entries: [EvalDatasetEntry],
         converter: any ContextAwareConverter,
         beforeEachEntry: (() -> Void)? = nil
     ) -> [String] {
-        entries.map { entry in
+        evaluateMode(
+            mode: .plain,
+            entries: entries,
+            converter: converter,
+            beforeEachEntry: beforeEachEntry
+        ).lines
+    }
+
+    /// データセット全問を指定変換器で順次変換し、第 1 候補行配列と集計メトリクスを同時に生成する。
+    static func evaluateMode(
+        mode: EvalExportMode,
+        entries: [EvalDatasetEntry],
+        converter: any ContextAwareConverter,
+        warmupSkipCount: Int = defaultLatencyWarmupSkipCount,
+        beforeEachEntry: (() -> Void)? = nil
+    ) -> EvalModeRunResult {
+        var lines: [String] = []
+        lines.reserveCapacity(entries.count)
+        var latenciesMs: [Double] = []
+        latenciesMs.reserveCapacity(entries.count)
+
+        var top1CorrectCount = 0
+        var rescuableInRank2PlusCount = 0
+        var countZero = 0
+        var countOne = 0
+        var countTwoToThree = 0
+        var countFourOrMore = 0
+        var substantiveTotal = 0
+        var substantiveMax = 0
+
+        let clock = ContinuousClock()
+
+        for entry in entries {
             beforeEachEntry?()
             let context = entry.makeInputContext()
+
+            let start = clock.now
             let candidates = converter.convert(
                 segments: [.kana(entry.reading)],
                 context: context
             )
+            let elapsed = start.duration(to: clock.now)
+            latenciesMs.append(durationMilliseconds(elapsed))
+
             let primaryText = candidates.first?.text ?? entry.reading
-            return sanitizeSingleLine(primaryText, fallback: entry.reading)
+            let sanitizedPrimary = sanitizeSingleLine(primaryText, fallback: entry.reading)
+            lines.append(sanitizedPrimary)
+
+            let substantiveCount = countSubstantiveCandidates(candidates, reading: entry.reading)
+            substantiveTotal += substantiveCount
+            if substantiveCount > substantiveMax {
+                substantiveMax = substantiveCount
+            }
+            switch substantiveCount {
+            case 0:
+                countZero += 1
+            case 1:
+                countOne += 1
+            case 2...3:
+                countTwoToThree += 1
+            default:
+                countFourOrMore += 1
+            }
+
+            let normalizedExpected = normalizeTrailingPeriod(
+                sanitizeSingleLine(entry.expected, fallback: entry.expected)
+            )
+            let candidateTexts: [String]
+            if candidates.isEmpty {
+                candidateTexts = [sanitizedPrimary]
+            } else {
+                candidateTexts = candidates.map {
+                    sanitizeSingleLine($0.text, fallback: entry.reading)
+                }
+            }
+            let normalizedCandidates = candidateTexts.map(normalizeTrailingPeriod)
+
+            if normalizedCandidates.first == normalizedExpected {
+                top1CorrectCount += 1
+            } else if normalizedCandidates.dropFirst().contains(normalizedExpected) {
+                rescuableInRank2PlusCount += 1
+            }
         }
+
+        let totalCases = entries.count
+        let incorrectCount = totalCases - top1CorrectCount
+        let oracleCorrectCount = top1CorrectCount + rescuableInRank2PlusCount
+        let top1Rate = totalCases > 0 ? Double(top1CorrectCount) / Double(totalCases) : 0.0
+        let oracleRecall = totalCases > 0 ? Double(oracleCorrectCount) / Double(totalCases) : 0.0
+        let rescuableRate = incorrectCount > 0
+            ? Double(rescuableInRank2PlusCount) / Double(incorrectCount)
+            : 0.0
+        let substantiveMean = totalCases > 0
+            ? Double(substantiveTotal) / Double(totalCases)
+            : 0.0
+
+        let metrics = EvalModeMetrics(
+            mode: mode.rawValue,
+            totalCases: totalCases,
+            top1CorrectCount: top1CorrectCount,
+            top1ExactMatchRate: top1Rate,
+            incorrectCount: incorrectCount,
+            rescuableInRank2PlusCount: rescuableInRank2PlusCount,
+            rescuableRateAmongIncorrect: rescuableRate,
+            oracleCorrectCount: oracleCorrectCount,
+            oracleRecall: oracleRecall,
+            substantiveCandidateCount: EvalSubstantiveCandidateDistribution(
+                zero: countZero,
+                exactlyOne: countOne,
+                twoToThree: countTwoToThree,
+                fourOrMore: countFourOrMore,
+                mean: substantiveMean,
+                max: substantiveMax
+            ),
+            latencyMs: computeLatencyMetrics(
+                samplesMs: latenciesMs,
+                warmupSkipCount: warmupSkipCount
+            )
+        )
+
+        return EvalModeRunResult(lines: lines, metrics: metrics)
+    }
+
+    /// 出力プレフィックスに応じたメトリクス JSON ファイル名を返す。
+    static func metricsFileName(prefix: String?) -> String {
+        guard let normalizedPrefix = normalizeOutputPrefix(prefix) else {
+            return "kototype_metrics.json"
+        }
+        return "\(normalizedPrefix)metrics.json"
+    }
+
+    /// 軽量メトリクスレポートを JSON として出力ディレクトリへ原子的に書き出す（集計値のみ）。
+    @discardableResult
+    static func writeMetricsReport(
+        _ report: EvalMetricsReport,
+        prefix: String?,
+        outputDirectoryURL: URL,
+        fileManager: FileManager = .default
+    ) throws -> URL {
+        try fileManager.createDirectory(at: outputDirectoryURL, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(report)
+        let fileURL = outputDirectoryURL
+            .appendingPathComponent(metricsFileName(prefix: prefix), isDirectory: false)
+            .standardizedFileURL
+        try data.write(to: fileURL, options: .atomic)
+        return fileURL
+    }
+
+    /// テスト標準出力用のメトリクスサマリー文字列を生成する（本文・タイトル文字列は含まない）。
+    static func formatMetricsSummary(_ report: EvalMetricsReport) -> String {
+        var lines: [String] = []
+        lines.append("=== Eval Export Metrics Summary ===")
+        lines.append(
+            "Cases: \(report.datasetCaseCount) | "
+                + "requestRichCandidates=\(report.zenzaiRichCandidates) | "
+                + "inferenceLimit=\(report.zenzaiInferenceLimit) | "
+                + "zenzaiCPUOnly=\(report.zenzaiIsCPUOnly)"
+        )
+        lines.append(
+            "| Mode | Top-1 | Oracle Recall | Rank2+ Rescue (of Wrong) | "
+                + "Substantive Cands (0 / 1 / 2-3 / 4+, mean) | "
+                + "Steady Latency ms (skip/n: mean / p50 / p95 / max) |"
+        )
+        lines.append("|---|---:|---:|---:|---:|---:|")
+
+        for item in report.modes {
+            let top1Text = String(
+                format: "%d/%d (%.1f%%)",
+                item.top1CorrectCount,
+                item.totalCases,
+                item.top1ExactMatchRate * 100.0
+            )
+            let oracleText = String(
+                format: "%d/%d (%.1f%%)",
+                item.oracleCorrectCount,
+                item.totalCases,
+                item.oracleRecall * 100.0
+            )
+            let rescueText = String(
+                format: "%d/%d (%.1f%%)",
+                item.rescuableInRank2PlusCount,
+                item.incorrectCount,
+                item.rescuableRateAmongIncorrect * 100.0
+            )
+            let dist = item.substantiveCandidateCount
+            let candText = String(
+                format: "%d / %d / %d / %d (%.2f)",
+                dist.zero,
+                dist.exactlyOne,
+                dist.twoToThree,
+                dist.fourOrMore,
+                dist.mean
+            )
+            let lat = item.latencyMs
+            let latText = String(
+                format: "%d/%d: %.2f / %.2f / %.2f / %.2f",
+                lat.warmupSkippedCount,
+                lat.steadySampleCount,
+                lat.meanMs,
+                lat.p50Ms,
+                lat.p95Ms,
+                lat.maxMs
+            )
+            lines.append("| \(item.mode) | \(top1Text) | \(oracleText) | \(rescueText) | \(candText) | \(latText) |")
+        }
+
+        return lines.joined(separator: "\n")
     }
 
     /// 行配列を UTF-8 / LF・末尾改行 1 つの出力テキストへ整形し、行数整合性を検証する。
@@ -389,6 +790,44 @@ enum EvalDatasetExporter {
             .replacingOccurrences(of: "\r\n", with: "")
             .replacingOccurrences(of: "\n", with: "")
             .replacingOccurrences(of: "\r", with: "")
+    }
+
+    private static func durationMilliseconds(_ duration: Duration) -> Double {
+        let components = duration.components
+        return Double(components.seconds) * 1_000.0
+            + Double(components.attoseconds) / 1_000_000_000_000_000.0
+    }
+
+    private static func percentile(_ p: Double, ofSorted sorted: [Double]) -> Double {
+        guard !sorted.isEmpty else {
+            return 0.0
+        }
+        let rawIndex = Int(ceil(p * Double(sorted.count))) - 1
+        let clampedIndex = min(max(0, rawIndex), sorted.count - 1)
+        return sorted[clampedIndex]
+    }
+
+    private static func isHiraganaScalar(_ scalar: UnicodeScalar) -> Bool {
+        let v = scalar.value
+        return (0x3041...0x3096).contains(v) || v == 0x309D || v == 0x309E
+    }
+
+    private static func isKatakanaScalar(_ scalar: UnicodeScalar) -> Bool {
+        let v = scalar.value
+        return (0x30A1...0x30FA).contains(v)
+            || (0x31F0...0x31FF).contains(v)
+            || (0xFF66...0xFF9F).contains(v)
+            || v == 0x30FD
+            || v == 0x30FE
+    }
+
+    private static func isKanaNeutralScalar(_ scalar: UnicodeScalar) -> Bool {
+        let v = scalar.value
+        if v == 0x30FC || v == 0xFF70 {
+            return true
+        }
+        return CharacterSet.punctuationCharacters.contains(scalar)
+            || CharacterSet.whitespacesAndNewlines.contains(scalar)
     }
 }
 
@@ -730,6 +1169,258 @@ struct EvalDatasetExportTests {
         #expect(try String(contentsOf: writtenURLs[1], encoding: .utf8) == "漢字1\n改行なし候補\nよみ3\n")
     }
 
+    @Test("KOTOTYPE_EVAL_RICH_CANDIDATES と KOTOTYPE_EVAL_INFERENCE_LIMIT の解決・バリデーションが仕様どおり動作する")
+    func resolvesZenzaiOverridesSafely() throws {
+        // 未指定・空白は本番既定値と同じ（false, 3）。
+        #expect(try EvalDatasetExporter.resolveZenzaiOverrides(environment: [:]) == .default)
+        #expect(try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
+            EvalDatasetExporter.richCandidatesEnvKey: "   ",
+            EvalDatasetExporter.inferenceLimitEnvKey: "",
+        ]) == EvalZenzaiOverrides(requestRichCandidates: false, inferenceLimit: 3))
+
+        // 有効な真偽値・正整数表現をすべて正しく受理する。
+        #expect(try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
+            EvalDatasetExporter.richCandidatesEnvKey: "1",
+            EvalDatasetExporter.inferenceLimitEnvKey: "5",
+        ]) == EvalZenzaiOverrides(requestRichCandidates: true, inferenceLimit: 5))
+
+        #expect(try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
+            EvalDatasetExporter.richCandidatesEnvKey: " TRUE ",
+            EvalDatasetExporter.inferenceLimitEnvKey: " 1 ",
+        ]) == EvalZenzaiOverrides(requestRichCandidates: true, inferenceLimit: 1))
+
+        #expect(try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
+            EvalDatasetExporter.richCandidatesEnvKey: "false",
+            EvalDatasetExporter.inferenceLimitEnvKey: "8",
+        ]) == EvalZenzaiOverrides(requestRichCandidates: false, inferenceLimit: 8))
+
+        #expect(try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
+            EvalDatasetExporter.richCandidatesEnvKey: "0",
+        ]) == EvalZenzaiOverrides(requestRichCandidates: false, inferenceLimit: 3))
+
+        // 不正値は実験条件ミスを防ぐため明示的エラーを投げる。
+        #expect(throws: EvalDatasetExportError.invalidRichCandidatesSpecification("yes")) {
+            _ = try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
+                EvalDatasetExporter.richCandidatesEnvKey: "yes",
+            ])
+        }
+        #expect(throws: EvalDatasetExportError.invalidRichCandidatesSpecification("2")) {
+            _ = try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
+                EvalDatasetExporter.richCandidatesEnvKey: "2",
+            ])
+        }
+        #expect(throws: EvalDatasetExportError.invalidInferenceLimitSpecification("0")) {
+            _ = try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
+                EvalDatasetExporter.inferenceLimitEnvKey: "0",
+            ])
+        }
+        #expect(throws: EvalDatasetExportError.invalidInferenceLimitSpecification("-3")) {
+            _ = try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
+                EvalDatasetExporter.inferenceLimitEnvKey: "-3",
+            ])
+        }
+        #expect(throws: EvalDatasetExportError.invalidInferenceLimitSpecification("abc")) {
+            _ = try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
+                EvalDatasetExporter.inferenceLimitEnvKey: "abc",
+            ])
+        }
+        #expect(throws: EvalDatasetExportError.invalidInferenceLimitSpecification("3.5")) {
+            _ = try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
+                EvalDatasetExporter.inferenceLimitEnvKey: "3.5",
+            ])
+        }
+    }
+
+    @Test("実質変換候補数分布・Oracle Recall（末尾句点無視）・定常レイテンシ集計・JSON出力が正確に動作し本文を含まない")
+    func aggregatesEvaluationMetricsWithoutLeakingText() throws {
+        final class StaticStubConverter: ContextAwareConverter, @unchecked Sendable {
+            private let responses: [String: [ConversionCandidate]]
+
+            init(responses: [String: [ConversionCandidate]]) {
+                self.responses = responses
+            }
+
+            func convert(segments: [CompositionSegment], context: InputContext) -> [ConversionCandidate] {
+                responses[segments.joinedText] ?? []
+            }
+        }
+
+        let secretTitle = "極秘プロジェクト計画書"
+        let secretPreceding = "秘密の直前コンテキスト"
+        let entries = [
+            // 1. Top-1 正解（末尾の「。」差を無視して一致）、実質候補 1 件（読み・全文カタカナ除外）
+            EvalDatasetEntry(
+                id: "m1",
+                category: "no_context",
+                preceding: secretPreceding,
+                following: "",
+                title: secretTitle,
+                reading: "こうせいする。",
+                expected: "校正する。",
+                note: ""
+            ),
+            // 2. Top-1 不正解だが第 2 候補に expected（末尾「。」無視）あり → Oracle Rescue、実質候補 2 件
+            EvalDatasetEntry(
+                id: "m2",
+                category: "preceding_context",
+                preceding: secretPreceding,
+                following: "",
+                title: secretTitle,
+                reading: "きかい",
+                expected: "機械。",
+                note: ""
+            ),
+            // 3. 不正解かつ候補に expected なし、実質候補 4 件（重複は 1 件カウント）
+            EvalDatasetEntry(
+                id: "m3",
+                category: "title_or_following_context",
+                preceding: "",
+                following: "秘密の直後文脈",
+                title: secretTitle,
+                reading: "せいさく",
+                expected: "製作",
+                note: ""
+            ),
+            // 4. 全候補が全文カタカナ・ひらがなのみ → 実質候補 0 件（バグ自体は Top-1 正解）
+            EvalDatasetEntry(
+                id: "m4",
+                category: "title_or_following_context",
+                preceding: "",
+                following: "",
+                title: secretTitle,
+                reading: "バグ",
+                expected: "バグ",
+                note: ""
+            ),
+            // 5. ひらがな＋カタカナ混在候補（「リファクタリングする」）は実質候補としてカウントされる
+            EvalDatasetEntry(
+                id: "m5",
+                category: "no_context",
+                preceding: "",
+                following: "",
+                title: "",
+                reading: "りふぁくたりんぐする",
+                expected: "リファクタリングする",
+                note: ""
+            ),
+        ]
+
+        let stub = StaticStubConverter(responses: [
+            "こうせいする。": [
+                ConversionCandidate(text: "校正する", reading: "こうせいする。"),
+                ConversionCandidate(text: "こうせいする。", reading: "こうせいする。"),
+                ConversionCandidate(text: "コウセイスル。", reading: "こうせいする。"),
+            ],
+            "きかい": [
+                ConversionCandidate(text: "機会", reading: "きかい"),
+                ConversionCandidate(text: "機械", reading: "きかい"),
+                ConversionCandidate(text: "キカイ", reading: "きかい"),
+                ConversionCandidate(text: "きかい", reading: "きかい"),
+            ],
+            "せいさく": [
+                ConversionCandidate(text: "政策", reading: "せいさく"),
+                ConversionCandidate(text: "制作", reading: "せいさく"),
+                ConversionCandidate(text: "制策", reading: "せいさく"),
+                ConversionCandidate(text: "生策", reading: "せいさく"),
+                ConversionCandidate(text: "政策", reading: "せいさく"), // 重複は無視
+                ConversionCandidate(text: "セイサク", reading: "せいさく"),
+            ],
+            "バグ": [
+                ConversionCandidate(text: "バグ", reading: "バグ"),
+                ConversionCandidate(text: "ばぐ", reading: "バグ"),
+            ],
+            "りふぁくたりんぐする": [
+                ConversionCandidate(text: "リファクタリングする", reading: "りふぁくたりんぐする"),
+                ConversionCandidate(text: "リファクタリングスル", reading: "りふぁくたりんぐする"),
+                ConversionCandidate(text: "りふぁくたりんぐする", reading: "りふぁくたりんぐする"),
+            ],
+        ])
+
+        let result = EvalDatasetExporter.evaluateMode(
+            mode: .zenzai,
+            entries: entries,
+            converter: stub,
+            warmupSkipCount: 3
+        )
+
+        #expect(result.lines == ["校正する", "機会", "政策", "バグ", "リファクタリングする"])
+        let m = result.metrics
+        #expect(m.mode == "zenzai")
+        #expect(m.totalCases == 5)
+        #expect(m.top1CorrectCount == 3) // m1, m4, m5
+        #expect(m.incorrectCount == 2)   // m2, m3
+        #expect(m.rescuableInRank2PlusCount == 1) // m2 のみ
+        #expect(m.oracleCorrectCount == 4) // 3 + 1
+        #expect(abs(m.oracleRecall - 0.8) < 1e-9)
+        #expect(abs(m.rescuableRateAmongIncorrect - 0.5) < 1e-9)
+
+        // 実質候補数分布: m4=0件, m1=1件, m5=1件, m2=2件, m3=4件
+        #expect(m.substantiveCandidateCount.zero == 1)
+        #expect(m.substantiveCandidateCount.exactlyOne == 2)
+        #expect(m.substantiveCandidateCount.twoToThree == 1)
+        #expect(m.substantiveCandidateCount.fourOrMore == 1)
+        #expect(m.substantiveCandidateCount.total == entries.count)
+        #expect(m.substantiveCandidateCount.max == 4)
+        #expect(abs(m.substantiveCandidateCount.mean - 1.6) < 1e-9)
+
+        // 5 件中先頭 3 件をウォームアップ除外 → 定常サンプルは 2 件。
+        #expect(m.latencyMs.warmupSkippedCount == 3)
+        #expect(m.latencyMs.steadySampleCount == 2)
+        #expect(m.latencyMs.meanMs >= 0)
+        #expect(m.latencyMs.maxMs >= m.latencyMs.p95Ms)
+
+        // レイテンシ統計の厳密計算（先頭 3 件のスパイクを除外した 10, 20, 30, 40, 50）。
+        let latency = EvalDatasetExporter.computeLatencyMetrics(
+            samplesMs: [500.0, 400.0, 300.0, 50.0, 10.0, 30.0, 40.0, 20.0],
+            warmupSkipCount: 3
+        )
+        #expect(latency.warmupSkippedCount == 3)
+        #expect(latency.steadySampleCount == 5)
+        #expect(abs(latency.meanMs - 30.0) < 1e-9)
+        #expect(abs(latency.p50Ms - 30.0) < 1e-9)
+        #expect(abs(latency.p95Ms - 50.0) < 1e-9)
+        #expect(abs(latency.maxMs - 50.0) < 1e-9)
+
+        // 3 件以下ではゼロ除算せず全件集計される。
+        let smallLatency = EvalDatasetExporter.computeLatencyMetrics(
+            samplesMs: [12.0, 24.0],
+            warmupSkipCount: 3
+        )
+        #expect(smallLatency.warmupSkippedCount == 0)
+        #expect(smallLatency.steadySampleCount == 2)
+        #expect(abs(smallLatency.meanMs - 18.0) < 1e-9)
+
+        // 軽量 JSON 出力とサマリー出力に本文・タイトル・読み・期待値が一切含まれないこと。
+        let report = EvalMetricsReport(
+            datasetCaseCount: entries.count,
+            zenzaiRichCandidates: true,
+            zenzaiInferenceLimit: 5,
+            zenzaiIsCPUOnly: false,
+            modes: [m]
+        )
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kototype-eval-metrics-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let metricsURL = try EvalDatasetExporter.writeMetricsReport(
+            report,
+            prefix: "step2a",
+            outputDirectoryURL: tempDir
+        )
+        #expect(metricsURL.lastPathComponent == "step2a_metrics.json")
+        #expect(EvalDatasetExporter.metricsFileName(prefix: nil) == "kototype_metrics.json")
+
+        let jsonString = try String(contentsOf: metricsURL, encoding: .utf8)
+        let decoded = try JSONDecoder().decode(EvalMetricsReport.self, from: Data(jsonString.utf8))
+        #expect(decoded == report)
+
+        let summary = EvalDatasetExporter.formatMetricsSummary(report)
+        for forbidden in [secretTitle, secretPreceding, "秘密の直後文脈", "校正する", "リファクタリング", "m1"] {
+            #expect(!jsonString.contains(forbidden), "メトリクス JSON に本文・タイトル等を含んではいけない: \(forbidden)")
+            #expect(!summary.contains(forbidden), "メトリクスサマリーに本文・タイトル等を含んではいけない: \(forbidden)")
+        }
+    }
+
     @Test("実辞書 Plain 変換で eval_dataset.json 全 36 問が非空・単一行で変換できる（ファイル書き出しなし）")
     func dryRunsAllDatasetEntriesWithPlainConverter() throws {
         let entries = try EvalDatasetExporter.loadDataset(
@@ -770,6 +1461,7 @@ struct EvalDatasetExportTests {
 
         let isZenzaiCompiled = ZenzaiBackendAvailability.isCompiled
         let resolvedModelURL = ZenzaiModelLocator.resolveModelURL(environment: environment)
+        let zenzaiOverrides = try EvalDatasetExporter.resolveZenzaiOverrides(environment: environment)
         let modes = try EvalDatasetExporter.resolveModes(
             rawValue: environment[EvalDatasetExporter.modesEnvKey],
             isZenzaiCompiled: isZenzaiCompiled,
@@ -790,7 +1482,11 @@ struct EvalDatasetExportTests {
         let hybridConverter: ContextRerankingConverter?
         if needsZenzaiBase {
             let modelURL = try #require(resolvedModelURL)
-            let zenzaiConfig = ZenzaiConfiguration(modelURL: modelURL)
+            let zenzaiConfig = ZenzaiConfiguration(
+                modelURL: modelURL,
+                inferenceLimit: zenzaiOverrides.inferenceLimit,
+                requestRichCandidates: zenzaiOverrides.requestRichCandidates
+            )
             let createdZenzai = AzooKeyConverter(
                 preloadDictionary: true,
                 zenzaiConfiguration: zenzaiConfig
@@ -805,24 +1501,30 @@ struct EvalDatasetExportTests {
             hybridConverter = nil
         }
 
+        var collectedMetrics: [EvalModeMetrics] = []
+        collectedMetrics.reserveCapacity(modes.count)
+
         for mode in modes {
-            let lines: [String]
+            let runResult: EvalModeRunResult
             switch mode {
             case .plain:
                 let converter = try #require(plainConverter)
-                lines = EvalDatasetExporter.generatePredictionLines(
+                runResult = EvalDatasetExporter.evaluateMode(
+                    mode: mode,
                     entries: entries,
                     converter: converter
                 )
             case .reranker:
                 let converter = try #require(rerankerConverter)
-                lines = EvalDatasetExporter.generatePredictionLines(
+                runResult = EvalDatasetExporter.evaluateMode(
+                    mode: mode,
                     entries: entries,
                     converter: converter
                 )
             case .zenzai:
                 let converter = try #require(zenzaiConverter)
-                lines = EvalDatasetExporter.generatePredictionLines(
+                runResult = EvalDatasetExporter.evaluateMode(
+                    mode: mode,
                     entries: entries,
                     converter: converter,
                     beforeEachEntry: { converter.purgeZenzaiMemoizationCache() }
@@ -833,7 +1535,8 @@ struct EvalDatasetExportTests {
             case .hybrid:
                 let baseZenzai = try #require(zenzaiConverter)
                 let converter = try #require(hybridConverter)
-                lines = EvalDatasetExporter.generatePredictionLines(
+                runResult = EvalDatasetExporter.evaluateMode(
+                    mode: mode,
                     entries: entries,
                     converter: converter,
                     beforeEachEntry: { baseZenzai.purgeZenzaiMemoizationCache() }
@@ -843,8 +1546,10 @@ struct EvalDatasetExportTests {
                 }
             }
 
+            collectedMetrics.append(runResult.metrics)
+
             let formattedText = try EvalDatasetExporter.formatPredictionText(
-                lines: lines,
+                lines: runResult.lines,
                 expectedCount: entries.count,
                 mode: mode
             )
@@ -863,5 +1568,19 @@ struct EvalDatasetExportTests {
                 )
             }
         }
+
+        let report = EvalMetricsReport(
+            datasetCaseCount: entries.count,
+            zenzaiRichCandidates: zenzaiOverrides.requestRichCandidates,
+            zenzaiInferenceLimit: zenzaiOverrides.inferenceLimit,
+            zenzaiIsCPUOnly: ZenzaiBackendAvailability.isCPUOnly,
+            modes: collectedMetrics
+        )
+        _ = try EvalDatasetExporter.writeMetricsReport(
+            report,
+            prefix: outputPrefix,
+            outputDirectoryURL: outputDirURL
+        )
+        print(EvalDatasetExporter.formatMetricsSummary(report))
     }
 }
