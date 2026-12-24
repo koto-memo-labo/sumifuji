@@ -74,13 +74,26 @@ enum EvalExportMode: String, CaseIterable, Equatable, Hashable, Sendable {
 struct EvalZenzaiOverrides: Equatable, Hashable, Sendable {
     static let defaultRequestRichCandidates = false
     static let defaultInferenceLimit = 3
+    static let defaultEnableRightSideContext = false
     static let `default` = EvalZenzaiOverrides(
         requestRichCandidates: defaultRequestRichCandidates,
-        inferenceLimit: defaultInferenceLimit
+        inferenceLimit: defaultInferenceLimit,
+        enableRightSideContext: defaultEnableRightSideContext
     )
 
     let requestRichCandidates: Bool
     let inferenceLimit: Int
+    let enableRightSideContext: Bool
+
+    init(
+        requestRichCandidates: Bool = defaultRequestRichCandidates,
+        inferenceLimit: Int = defaultInferenceLimit,
+        enableRightSideContext: Bool = defaultEnableRightSideContext
+    ) {
+        self.requestRichCandidates = requestRichCandidates
+        self.inferenceLimit = inferenceLimit
+        self.enableRightSideContext = enableRightSideContext
+    }
 }
 
 /// 実質変換候補数（全読み消費フィルタ後かつ全文カタカナ・ひらがな除外後）の分布集計。
@@ -122,10 +135,13 @@ struct EvalModeMetrics: Codable, Equatable, Sendable {
 }
 
 /// エクスポート実行全体の軽量メトリクスレポート（集計値のみ）。
+/// モデルはファイル名（basename）のみを保持し、フルパスやホームディレクトリ等の個人パスは一切含めない。
 struct EvalMetricsReport: Codable, Equatable, Sendable {
     let datasetCaseCount: Int
+    let zenzaiModelFileName: String?
     let zenzaiRichCandidates: Bool
     let zenzaiInferenceLimit: Int
+    let zenzaiRightSideContext: Bool
     let zenzaiIsCPUOnly: Bool
     let modes: [EvalModeMetrics]
 }
@@ -142,6 +158,8 @@ enum EvalDatasetExportError: Error, Equatable, CustomStringConvertible, Sendable
     case invalidOutputPrefix(String)
     case invalidRichCandidatesSpecification(String)
     case invalidInferenceLimitSpecification(String)
+    case invalidRightContextSpecification(String)
+    case invalidModelPath(String)
     case unsafeDefaultOutputOverwrite(datasetPath: String, outputDirectoryPath: String)
     case zenzaiUnavailableForRequestedModes(
         modes: [EvalExportMode],
@@ -162,6 +180,10 @@ enum EvalDatasetExportError: Error, Equatable, CustomStringConvertible, Sendable
             return "KOTOTYPE_EVAL_RICH_CANDIDATES の指定が不正です: \"\(raw)\"（1 / true / 0 / false を指定してください）"
         case .invalidInferenceLimitSpecification(let raw):
             return "KOTOTYPE_EVAL_INFERENCE_LIMIT の指定が不正です: \"\(raw)\"（1 以上の正の整数を指定してください）"
+        case .invalidRightContextSpecification(let raw):
+            return "KOTOTYPE_EVAL_RIGHT_CONTEXT の指定が不正です: \"\(raw)\"（1 / true / 0 / false を指定してください）"
+        case .invalidModelPath(let raw):
+            return "指定された GGUF モデルパスが存在しないか読み取りできません: \"\(raw)\""
         case .unsafeDefaultOutputOverwrite(let datasetPath, let outputDirectoryPath):
             return "既定以外のデータセット（\(datasetPath)）に対して出力先が既定の \(outputDirectoryPath) のままです。既存の 36 問出力を上書きしないよう KOTOTYPE_EVAL_OUTPUT_PREFIX または KOTOTYPE_EVAL_OUTPUT_DIR を指定してください。"
         case .zenzaiUnavailableForRequestedModes(let modes, let isCompiled, let hasModel):
@@ -187,6 +209,8 @@ enum EvalDatasetExporter {
     static let outputPrefixEnvKey = "KOTOTYPE_EVAL_OUTPUT_PREFIX"
     static let richCandidatesEnvKey = "KOTOTYPE_EVAL_RICH_CANDIDATES"
     static let inferenceLimitEnvKey = "KOTOTYPE_EVAL_INFERENCE_LIMIT"
+    static let rightContextEnvKey = "KOTOTYPE_EVAL_RIGHT_CONTEXT"
+    static let modelPathEnvKey = "KOTOTYPE_EVAL_MODEL_PATH"
     static let defaultLatencyWarmupSkipCount = 3
 
     /// このテストファイルの位置（`Packages/IMECore/Tests/IMECoreTests/...`）からリポジトリルートを解決する。
@@ -390,6 +414,7 @@ enum EvalDatasetExporter {
     /// 環境変数から評価専用の Zenzai 推論オーバーライド設定を解決する。
     /// - `KOTOTYPE_EVAL_RICH_CANDIDATES`: `1` / `true` → `true`、`0` / `false` → `false`、未指定時は `false`。
     /// - `KOTOTYPE_EVAL_INFERENCE_LIMIT`: 正の整数指定で上書き、未指定時は `3`。
+    /// - `KOTOTYPE_EVAL_RIGHT_CONTEXT`: `1` / `true` → `true`、`0` / `false` → `false`、未指定時は `false`。
     static func resolveZenzaiOverrides(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> EvalZenzaiOverrides {
@@ -417,9 +442,55 @@ enum EvalDatasetExporter {
             inferenceLimit = EvalZenzaiOverrides.defaultInferenceLimit
         }
 
+        let enableRightSideContext: Bool
+        if let rawRightContext = nonEmptyTrimmed(environment[rightContextEnvKey]) {
+            switch rawRightContext.lowercased() {
+            case "1", "true":
+                enableRightSideContext = true
+            case "0", "false":
+                enableRightSideContext = false
+            default:
+                throw EvalDatasetExportError.invalidRightContextSpecification(rawRightContext)
+            }
+        } else {
+            enableRightSideContext = EvalZenzaiOverrides.defaultEnableRightSideContext
+        }
+
         return EvalZenzaiOverrides(
             requestRichCandidates: requestRichCandidates,
-            inferenceLimit: inferenceLimit
+            inferenceLimit: inferenceLimit,
+            enableRightSideContext: enableRightSideContext
+        )
+    }
+
+    /// 評価用の GGUF モデル URL を解決する。
+    /// 優先順位: `KOTOTYPE_EVAL_MODEL_PATH` → `KOTOTYPE_ZENZAI_MODEL_PATH` → 既定探索（`ZenzaiModelLocator`）。
+    /// 環境変数で明示指定されたパスが存在しない・読み取り不可の場合は、静かにフォールバックせず明確なエラーを送出する。
+    static func resolveModelURL(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        filePath: StaticString = #filePath,
+        fileManager: FileManager = .default
+    ) throws -> URL? {
+        let explicitRaw = nonEmptyTrimmed(environment[modelPathEnvKey])
+            ?? nonEmptyTrimmed(environment[ZenzaiModelLocator.environmentVariableName])
+
+        if let explicitRaw {
+            let candidateURL = resolvePathURL(
+                explicitRaw,
+                isDirectory: false,
+                preferExistingInRepositoryRoot: true,
+                filePath: filePath,
+                fileManager: fileManager
+            )
+            guard ZenzaiModelLocator.isReadableModelFile(at: candidateURL, fileManager: fileManager) else {
+                throw EvalDatasetExportError.invalidModelPath(explicitRaw)
+            }
+            return candidateURL.standardizedFileURL
+        }
+
+        return ZenzaiModelLocator.resolveModelURL(
+            environment: environment,
+            fileManager: fileManager
         )
     }
 
@@ -684,14 +755,16 @@ enum EvalDatasetExporter {
         return fileURL
     }
 
-    /// テスト標準出力用のメトリクスサマリー文字列を生成する（本文・タイトル文字列は含まない）。
+    /// テスト標準出力用のメトリクスサマリー文字列を生成する（本文・タイトル・個人パスは含まない）。
     static func formatMetricsSummary(_ report: EvalMetricsReport) -> String {
         var lines: [String] = []
         lines.append("=== Eval Export Metrics Summary ===")
         lines.append(
             "Cases: \(report.datasetCaseCount) | "
+                + "model=\(report.zenzaiModelFileName ?? "none") | "
                 + "requestRichCandidates=\(report.zenzaiRichCandidates) | "
                 + "inferenceLimit=\(report.zenzaiInferenceLimit) | "
+                + "enableRightSideContext=\(report.zenzaiRightSideContext) | "
                 + "zenzaiCPUOnly=\(report.zenzaiIsCPUOnly)"
         )
         lines.append(
@@ -1169,34 +1242,59 @@ struct EvalDatasetExportTests {
         #expect(try String(contentsOf: writtenURLs[1], encoding: .utf8) == "漢字1\n改行なし候補\nよみ3\n")
     }
 
-    @Test("KOTOTYPE_EVAL_RICH_CANDIDATES と KOTOTYPE_EVAL_INFERENCE_LIMIT の解決・バリデーションが仕様どおり動作する")
+    @Test("KOTOTYPE_EVAL_RICH_CANDIDATES / INFERENCE_LIMIT / RIGHT_CONTEXT の解決・バリデーションが仕様どおり動作する")
     func resolvesZenzaiOverridesSafely() throws {
-        // 未指定・空白は本番既定値と同じ（false, 3）。
+        // 未指定・空白は本番既定値と同じ（false, 3, false）。
         #expect(try EvalDatasetExporter.resolveZenzaiOverrides(environment: [:]) == .default)
         #expect(try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
             EvalDatasetExporter.richCandidatesEnvKey: "   ",
             EvalDatasetExporter.inferenceLimitEnvKey: "",
-        ]) == EvalZenzaiOverrides(requestRichCandidates: false, inferenceLimit: 3))
+            EvalDatasetExporter.rightContextEnvKey: " \t ",
+        ]) == EvalZenzaiOverrides(
+            requestRichCandidates: false,
+            inferenceLimit: 3,
+            enableRightSideContext: false
+        ))
 
         // 有効な真偽値・正整数表現をすべて正しく受理する。
         #expect(try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
             EvalDatasetExporter.richCandidatesEnvKey: "1",
             EvalDatasetExporter.inferenceLimitEnvKey: "5",
-        ]) == EvalZenzaiOverrides(requestRichCandidates: true, inferenceLimit: 5))
+            EvalDatasetExporter.rightContextEnvKey: "1",
+        ]) == EvalZenzaiOverrides(
+            requestRichCandidates: true,
+            inferenceLimit: 5,
+            enableRightSideContext: true
+        ))
 
         #expect(try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
             EvalDatasetExporter.richCandidatesEnvKey: " TRUE ",
             EvalDatasetExporter.inferenceLimitEnvKey: " 1 ",
-        ]) == EvalZenzaiOverrides(requestRichCandidates: true, inferenceLimit: 1))
+            EvalDatasetExporter.rightContextEnvKey: " True ",
+        ]) == EvalZenzaiOverrides(
+            requestRichCandidates: true,
+            inferenceLimit: 1,
+            enableRightSideContext: true
+        ))
 
         #expect(try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
             EvalDatasetExporter.richCandidatesEnvKey: "false",
             EvalDatasetExporter.inferenceLimitEnvKey: "8",
-        ]) == EvalZenzaiOverrides(requestRichCandidates: false, inferenceLimit: 8))
+            EvalDatasetExporter.rightContextEnvKey: "FALSE",
+        ]) == EvalZenzaiOverrides(
+            requestRichCandidates: false,
+            inferenceLimit: 8,
+            enableRightSideContext: false
+        ))
 
         #expect(try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
             EvalDatasetExporter.richCandidatesEnvKey: "0",
-        ]) == EvalZenzaiOverrides(requestRichCandidates: false, inferenceLimit: 3))
+            EvalDatasetExporter.rightContextEnvKey: "0",
+        ]) == EvalZenzaiOverrides(
+            requestRichCandidates: false,
+            inferenceLimit: 3,
+            enableRightSideContext: false
+        ))
 
         // 不正値は実験条件ミスを防ぐため明示的エラーを投げる。
         #expect(throws: EvalDatasetExportError.invalidRichCandidatesSpecification("yes")) {
@@ -1227,6 +1325,60 @@ struct EvalDatasetExportTests {
         #expect(throws: EvalDatasetExportError.invalidInferenceLimitSpecification("3.5")) {
             _ = try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
                 EvalDatasetExporter.inferenceLimitEnvKey: "3.5",
+            ])
+        }
+        #expect(throws: EvalDatasetExportError.invalidRightContextSpecification("yes")) {
+            _ = try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
+                EvalDatasetExporter.rightContextEnvKey: "yes",
+            ])
+        }
+        #expect(throws: EvalDatasetExportError.invalidRightContextSpecification("2")) {
+            _ = try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
+                EvalDatasetExporter.rightContextEnvKey: "2",
+            ])
+        }
+    }
+
+    @Test("KOTOTYPE_EVAL_MODEL_PATH の優先解決・存在チェック・不正パスエラーが仕様どおり動作する")
+    func resolvesModelPathOverrideAndRejectsMissingPaths() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kototype-eval-model-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let primaryModelURL = tempDir.appendingPathComponent("zenz-v3.2-small-Q5_K_M.gguf").standardizedFileURL
+        let fallbackModelURL = tempDir.appendingPathComponent("zenz-v3.1-small.gguf").standardizedFileURL
+        try Data("mock-v3.2".utf8).write(to: primaryModelURL)
+        try Data("mock-v3.1".utf8).write(to: fallbackModelURL)
+
+        // 1. KOTOTYPE_EVAL_MODEL_PATH が KOTOTYPE_ZENZAI_MODEL_PATH より優先される。
+        let resolvedEval = try EvalDatasetExporter.resolveModelURL(environment: [
+            EvalDatasetExporter.modelPathEnvKey: primaryModelURL.path,
+            ZenzaiModelLocator.environmentVariableName: fallbackModelURL.path,
+        ])
+        #expect(resolvedEval == primaryModelURL)
+
+        // 2. KOTOTYPE_EVAL_MODEL_PATH 未指定時は KOTOTYPE_ZENZAI_MODEL_PATH が使われる。
+        let resolvedZenzaiEnv = try EvalDatasetExporter.resolveModelURL(environment: [
+            ZenzaiModelLocator.environmentVariableName: fallbackModelURL.path,
+        ])
+        #expect(resolvedZenzaiEnv == fallbackModelURL)
+
+        // 3. 存在しないファイルやディレクトリ指定時は静かにフォールバックせず明示エラーとなる。
+        let missingPath = tempDir.appendingPathComponent("nonexistent.gguf").path
+        #expect(throws: EvalDatasetExportError.invalidModelPath(missingPath)) {
+            _ = try EvalDatasetExporter.resolveModelURL(environment: [
+                EvalDatasetExporter.modelPathEnvKey: missingPath,
+            ])
+        }
+        #expect(throws: EvalDatasetExportError.invalidModelPath(tempDir.path)) {
+            _ = try EvalDatasetExporter.resolveModelURL(environment: [
+                EvalDatasetExporter.modelPathEnvKey: tempDir.path,
+            ])
+        }
+        #expect(throws: EvalDatasetExportError.invalidModelPath(missingPath)) {
+            _ = try EvalDatasetExporter.resolveModelURL(environment: [
+                ZenzaiModelLocator.environmentVariableName: missingPath,
             ])
         }
     }
@@ -1390,11 +1542,16 @@ struct EvalDatasetExportTests {
         #expect(smallLatency.steadySampleCount == 2)
         #expect(abs(smallLatency.meanMs - 18.0) < 1e-9)
 
-        // 軽量 JSON 出力とサマリー出力に本文・タイトル・読み・期待値が一切含まれないこと。
+        // 軽量 JSON 出力とサマリー出力に本文・タイトル・読み・期待値・個人パスが一切含まれないこと。
+        let mockFullModelURL = URL(
+            fileURLWithPath: "/Users/secret-user/Library/Application Support/KotoType/Models/zenz-v3.2-small-Q5_K_M.gguf"
+        )
         let report = EvalMetricsReport(
             datasetCaseCount: entries.count,
+            zenzaiModelFileName: mockFullModelURL.lastPathComponent,
             zenzaiRichCandidates: true,
             zenzaiInferenceLimit: 5,
+            zenzaiRightSideContext: true,
             zenzaiIsCPUOnly: false,
             modes: [m]
         )
@@ -1413,11 +1570,25 @@ struct EvalDatasetExportTests {
         let jsonString = try String(contentsOf: metricsURL, encoding: .utf8)
         let decoded = try JSONDecoder().decode(EvalMetricsReport.self, from: Data(jsonString.utf8))
         #expect(decoded == report)
+        #expect(decoded.zenzaiModelFileName == "zenz-v3.2-small-Q5_K_M.gguf")
+        #expect(decoded.zenzaiRightSideContext == true)
 
         let summary = EvalDatasetExporter.formatMetricsSummary(report)
-        for forbidden in [secretTitle, secretPreceding, "秘密の直後文脈", "校正する", "リファクタリング", "m1"] {
-            #expect(!jsonString.contains(forbidden), "メトリクス JSON に本文・タイトル等を含んではいけない: \(forbidden)")
-            #expect(!summary.contains(forbidden), "メトリクスサマリーに本文・タイトル等を含んではいけない: \(forbidden)")
+        #expect(summary.contains("model=zenz-v3.2-small-Q5_K_M.gguf"))
+        #expect(summary.contains("enableRightSideContext=true"))
+        for forbidden in [
+            secretTitle,
+            secretPreceding,
+            "秘密の直後文脈",
+            "校正する",
+            "リファクタリング",
+            "m1",
+            "/Users/",
+            "secret-user",
+            "Application Support",
+        ] {
+            #expect(!jsonString.contains(forbidden), "メトリクス JSON に本文・タイトル・個人パス等を含んではいけない: \(forbidden)")
+            #expect(!summary.contains(forbidden), "メトリクスサマリーに本文・タイトル・個人パス等を含んではいけない: \(forbidden)")
         }
     }
 
@@ -1460,7 +1631,7 @@ struct EvalDatasetExportTests {
         #expect(!entries.isEmpty, "評価データセットが空です: \(datasetURL.path)")
 
         let isZenzaiCompiled = ZenzaiBackendAvailability.isCompiled
-        let resolvedModelURL = ZenzaiModelLocator.resolveModelURL(environment: environment)
+        let resolvedModelURL = try EvalDatasetExporter.resolveModelURL(environment: environment)
         let zenzaiOverrides = try EvalDatasetExporter.resolveZenzaiOverrides(environment: environment)
         let modes = try EvalDatasetExporter.resolveModes(
             rawValue: environment[EvalDatasetExporter.modesEnvKey],
@@ -1485,7 +1656,8 @@ struct EvalDatasetExportTests {
             let zenzaiConfig = ZenzaiConfiguration(
                 modelURL: modelURL,
                 inferenceLimit: zenzaiOverrides.inferenceLimit,
-                requestRichCandidates: zenzaiOverrides.requestRichCandidates
+                requestRichCandidates: zenzaiOverrides.requestRichCandidates,
+                enableRightSideContext: zenzaiOverrides.enableRightSideContext
             )
             let createdZenzai = AzooKeyConverter(
                 preloadDictionary: true,
@@ -1571,8 +1743,10 @@ struct EvalDatasetExportTests {
 
         let report = EvalMetricsReport(
             datasetCaseCount: entries.count,
+            zenzaiModelFileName: needsZenzaiBase ? resolvedModelURL?.lastPathComponent : nil,
             zenzaiRichCandidates: zenzaiOverrides.requestRichCandidates,
             zenzaiInferenceLimit: zenzaiOverrides.inferenceLimit,
+            zenzaiRightSideContext: zenzaiOverrides.enableRightSideContext,
             zenzaiIsCPUOnly: ZenzaiBackendAvailability.isCPUOnly,
             modes: collectedMetrics
         )
