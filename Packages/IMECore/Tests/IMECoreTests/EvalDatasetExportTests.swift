@@ -46,22 +46,34 @@ enum EvalExportMode: String, CaseIterable, Equatable, Hashable, Sendable {
     /// 書き出し先のファイル名一覧。
     /// 本番構成の `hybrid` は 4 構成比較用と他 IME 比較用の双方へ同一内容を出力する。
     var outputFileNames: [String] {
-        switch self {
-        case .plain:
-            return ["kototype_plain.txt"]
-        case .reranker:
-            return ["kototype_reranker.txt"]
-        case .zenzai:
-            return ["kototype_zenzai.txt"]
-        case .hybrid:
-            return ["kototype_hybrid.txt", "kototype.txt"]
+        outputFileNames(prefix: nil)
+    }
+
+    /// 出力ファイル名プレフィックスに応じた書き出し先ファイル名一覧。
+    /// - `prefix` 未指定時は従来の 36 問互換ファイル名を返す。
+    /// - `prefix` 指定時は `<normalizedPrefix><mode>.txt` のみを返し、既存の `kototype.txt` 等を上書きしない。
+    func outputFileNames(prefix: String?) -> [String] {
+        guard let normalizedPrefix = EvalDatasetExporter.normalizeOutputPrefix(prefix) else {
+            switch self {
+            case .plain:
+                return ["kototype_plain.txt"]
+            case .reranker:
+                return ["kototype_reranker.txt"]
+            case .zenzai:
+                return ["kototype_zenzai.txt"]
+            case .hybrid:
+                return ["kototype_hybrid.txt", "kototype.txt"]
+            }
         }
+        return ["\(normalizedPrefix)\(rawValue).txt"]
     }
 }
 
 /// 評価エクスポート処理で発生するエラー。
 enum EvalDatasetExportError: Error, Equatable, CustomStringConvertible, Sendable {
     case invalidModeSpecification(String)
+    case invalidOutputPrefix(String)
+    case unsafeDefaultOutputOverwrite(datasetPath: String, outputDirectoryPath: String)
     case zenzaiUnavailableForRequestedModes(
         modes: [EvalExportMode],
         isCompiled: Bool,
@@ -75,6 +87,10 @@ enum EvalDatasetExportError: Error, Equatable, CustomStringConvertible, Sendable
         switch self {
         case .invalidModeSpecification(let raw):
             return "KOTOTYPE_EVAL_MODES の指定が不正です: \"\(raw)\"（all または plain,reranker,zenzai,hybrid のカンマ区切りを指定してください）"
+        case .invalidOutputPrefix(let raw):
+            return "KOTOTYPE_EVAL_OUTPUT_PREFIX の指定が不正です: \"\(raw)\"（パス区切り文字や '..' は指定できません。出力先ディレクトリ変更には KOTOTYPE_EVAL_OUTPUT_DIR を使用してください）"
+        case .unsafeDefaultOutputOverwrite(let datasetPath, let outputDirectoryPath):
+            return "既定以外のデータセット（\(datasetPath)）に対して出力先が既定の \(outputDirectoryPath) のままです。既存の 36 問出力を上書きしないよう KOTOTYPE_EVAL_OUTPUT_PREFIX または KOTOTYPE_EVAL_OUTPUT_DIR を指定してください。"
         case .zenzaiUnavailableForRequestedModes(let modes, let isCompiled, let hasModel):
             let names = modes.map(\.rawValue).joined(separator: ",")
             return "Zenzai が必要なモード（\(names)）が指定されましたが実行できません（isCompiled=\(isCompiled), hasModel=\(hasModel)）。--traits Zenzai（または ZenzaiCPU）と GGUF モデル配置を確認してください。"
@@ -92,8 +108,10 @@ enum EvalDatasetExportError: Error, Equatable, CustomStringConvertible, Sendable
 enum EvalDatasetExporter {
     static let exportEnabledEnvKey = "KOTOTYPE_EXPORT_EVAL"
     static let modesEnvKey = "KOTOTYPE_EVAL_MODES"
+    static let datasetEnvKey = "KOTOTYPE_EVAL_DATASET"
     static let datasetPathEnvKey = "KOTOTYPE_EVAL_DATASET_PATH"
     static let outputDirEnvKey = "KOTOTYPE_EVAL_OUTPUT_DIR"
+    static let outputPrefixEnvKey = "KOTOTYPE_EVAL_OUTPUT_PREFIX"
 
     /// このテストファイルの位置（`Packages/IMECore/Tests/IMECoreTests/...`）からリポジトリルートを解決する。
     static func repositoryRootURL(filePath: StaticString = #filePath) -> URL {
@@ -129,27 +147,119 @@ enum EvalDatasetExporter {
     }
 
     /// 環境変数または既定パスからデータセット JSON の URL を解決する。
+    /// 優先順位: `KOTOTYPE_EVAL_DATASET` → `KOTOTYPE_EVAL_DATASET_PATH`（後方互換）→ 既定 `Scripts/eval/eval_dataset.json`。
     static func resolveDatasetURL(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        filePath: StaticString = #filePath
+        filePath: StaticString = #filePath,
+        fileManager: FileManager = .default
     ) -> URL {
-        if let raw = environment[datasetPathEnvKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !raw.isEmpty {
-            return URL(fileURLWithPath: raw).standardizedFileURL
+        let raw = nonEmptyTrimmed(environment[datasetEnvKey])
+            ?? nonEmptyTrimmed(environment[datasetPathEnvKey])
+        guard let raw else {
+            return defaultDatasetURL(filePath: filePath)
         }
-        return defaultDatasetURL(filePath: filePath)
+        return resolvePathURL(
+            raw,
+            isDirectory: false,
+            preferExistingInRepositoryRoot: true,
+            filePath: filePath,
+            fileManager: fileManager
+        )
     }
 
     /// 環境変数または既定パスから出力ディレクトリ URL を解決する。
     static func resolveOutputDirectoryURL(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        filePath: StaticString = #filePath
+        filePath: StaticString = #filePath,
+        fileManager: FileManager = .default
     ) -> URL {
-        if let raw = environment[outputDirEnvKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !raw.isEmpty {
-            return URL(fileURLWithPath: raw, isDirectory: true).standardizedFileURL
+        guard let raw = nonEmptyTrimmed(environment[outputDirEnvKey]) else {
+            return defaultEvalDirectoryURL(filePath: filePath)
         }
-        return defaultEvalDirectoryURL(filePath: filePath)
+        return resolvePathURL(
+            raw,
+            isDirectory: true,
+            preferExistingInRepositoryRoot: false,
+            filePath: filePath,
+            fileManager: fileManager
+        )
+    }
+
+    /// 環境変数 `KOTOTYPE_EVAL_OUTPUT_PREFIX` を検証・正規化して返す。
+    /// 未指定・空文字なら `nil`。パス区切り文字や `..` を含む場合はエラーを投げる。
+    static func resolveOutputPrefix(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> String? {
+        guard let raw = nonEmptyTrimmed(environment[outputPrefixEnvKey]) else {
+            return nil
+        }
+        if raw.contains("/") || raw.contains("\\") || raw.contains("..") {
+            throw EvalDatasetExportError.invalidOutputPrefix(raw)
+        }
+        return normalizeOutputPrefix(raw)
+    }
+
+    /// 出力ファイル名プレフィックスを正規化する（末尾が `_` または `-` でなければ `_` を付与）。
+    static func normalizeOutputPrefix(_ raw: String?) -> String? {
+        guard let trimmed = nonEmptyTrimmed(raw) else {
+            return nil
+        }
+        if trimmed.hasSuffix("_") || trimmed.hasSuffix("-") {
+            return trimmed
+        }
+        return "\(trimmed)_"
+    }
+
+    /// 既定以外のデータセット出力時に、既存の 36 問出力を上書きしないよう検証する。
+    static func validateOutputDestination(
+        datasetURL: URL,
+        outputDirectoryURL: URL,
+        outputPrefix: String?,
+        filePath: StaticString = #filePath
+    ) throws {
+        let isDefaultDataset = datasetURL.standardizedFileURL == defaultDatasetURL(filePath: filePath)
+        let isDefaultOutputDir = outputDirectoryURL.standardizedFileURL == defaultEvalDirectoryURL(filePath: filePath)
+        if !isDefaultDataset && isDefaultOutputDir && outputPrefix == nil {
+            throw EvalDatasetExportError.unsafeDefaultOutputOverwrite(
+                datasetPath: datasetURL.path,
+                outputDirectoryPath: outputDirectoryURL.path
+            )
+        }
+    }
+
+    private static func nonEmptyTrimmed(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func resolvePathURL(
+        _ raw: String,
+        isDirectory: Bool,
+        preferExistingInRepositoryRoot: Bool,
+        filePath: StaticString,
+        fileManager: FileManager
+    ) -> URL {
+        let expanded = (raw as NSString).expandingTildeInPath
+        if expanded.hasPrefix("/") {
+            return URL(fileURLWithPath: expanded, isDirectory: isDirectory).standardizedFileURL
+        }
+
+        let repoCandidate = repositoryRootURL(filePath: filePath)
+            .appendingPathComponent(expanded, isDirectory: isDirectory)
+            .standardizedFileURL
+        if preferExistingInRepositoryRoot {
+            if fileManager.fileExists(atPath: repoCandidate.path) {
+                return repoCandidate
+            }
+            let cwdCandidate = URL(fileURLWithPath: expanded, isDirectory: isDirectory).standardizedFileURL
+            if fileManager.fileExists(atPath: cwdCandidate.path) {
+                return cwdCandidate
+            }
+        }
+        return repoCandidate
     }
 
     /// `KOTOTYPE_EVAL_MODES` と実行環境（Trait / モデル有無）から実行対象モードを決定する。
@@ -414,6 +524,93 @@ struct EvalDatasetExportTests {
         }
     }
 
+    @Test("KOTOTYPE_EVAL_DATASET・出力プレフィックス・上書き防止ガードが仕様どおり動作する")
+    func resolvesDatasetPathPrefixAndGuardsDefaultOutputs() throws {
+        let repoRoot = EvalDatasetExporter.repositoryRootURL()
+        let defaultDataset = EvalDatasetExporter.defaultDatasetURL()
+        let defaultOutputDir = EvalDatasetExporter.defaultEvalDirectoryURL()
+
+        // 1. データセットパス解決：未指定 → デフォルト、KOTOTYPE_EVAL_DATASET 優先、旧キーフォールバック。
+        #expect(EvalDatasetExporter.resolveDatasetURL(environment: [:]) == defaultDataset)
+        #expect(
+            EvalDatasetExporter.resolveDatasetURL(environment: [
+                EvalDatasetExporter.datasetEnvKey: "Scripts/eval/custom.json",
+                EvalDatasetExporter.datasetPathEnvKey: "/tmp/ignored.json",
+            ]) == repoRoot.appendingPathComponent("Scripts/eval/custom.json").standardizedFileURL
+        )
+        #expect(
+            EvalDatasetExporter.resolveDatasetURL(environment: [
+                EvalDatasetExporter.datasetPathEnvKey: "/tmp/legacy_eval.json",
+            ]) == URL(fileURLWithPath: "/tmp/legacy_eval.json").standardizedFileURL
+        )
+
+        // 2. 出力ディレクトリ解決：未指定 → Scripts/eval、相対パス → リポジトリルート基準。
+        #expect(EvalDatasetExporter.resolveOutputDirectoryURL(environment: [:]) == defaultOutputDir)
+        #expect(
+            EvalDatasetExporter.resolveOutputDirectoryURL(environment: [
+                EvalDatasetExporter.outputDirEnvKey: "Scripts/eval/outputs",
+            ]) == repoRoot.appendingPathComponent("Scripts/eval/outputs", isDirectory: true).standardizedFileURL
+        )
+
+        // 3. 出力プレフィックスの正規化とファイル名生成（既存 36 問互換・プレフィックス指定時の非上書き）。
+        #expect(try EvalDatasetExporter.resolveOutputPrefix(environment: [:]) == nil)
+        #expect(try EvalDatasetExporter.resolveOutputPrefix(environment: [
+            EvalDatasetExporter.outputPrefixEnvKey: "wiki300",
+        ]) == "wiki300_")
+        #expect(try EvalDatasetExporter.resolveOutputPrefix(environment: [
+            EvalDatasetExporter.outputPrefixEnvKey: "wiki300_",
+        ]) == "wiki300_")
+        #expect(try EvalDatasetExporter.resolveOutputPrefix(environment: [
+            EvalDatasetExporter.outputPrefixEnvKey: "wiki300-",
+        ]) == "wiki300-")
+
+        #expect(EvalExportMode.hybrid.outputFileNames(prefix: nil) == ["kototype_hybrid.txt", "kototype.txt"])
+        #expect(EvalExportMode.zenzai.outputFileNames(prefix: "wiki300") == ["wiki300_zenzai.txt"])
+        #expect(EvalExportMode.hybrid.outputFileNames(prefix: "wiki300_") == ["wiki300_hybrid.txt"])
+
+        // 4. 不正プレフィックス（パス区切り文字や ..）はエラーになる。
+        #expect(throws: EvalDatasetExportError.invalidOutputPrefix("../evil")) {
+            _ = try EvalDatasetExporter.resolveOutputPrefix(environment: [
+                EvalDatasetExporter.outputPrefixEnvKey: "../evil",
+            ])
+        }
+        #expect(throws: EvalDatasetExportError.invalidOutputPrefix("sub/wiki300")) {
+            _ = try EvalDatasetExporter.resolveOutputPrefix(environment: [
+                EvalDatasetExporter.outputPrefixEnvKey: "sub/wiki300",
+            ])
+        }
+
+        // 5. 既定以外のデータセットで出力先ディレクトリ・プレフィックス両方未指定なら上書き防止エラーになる。
+        let customDataset = repoRoot.appendingPathComponent("Scripts/eval/eval_dataset_wiki_300.json").standardizedFileURL
+        #expect(throws: EvalDatasetExportError.unsafeDefaultOutputOverwrite(
+            datasetPath: customDataset.path,
+            outputDirectoryPath: defaultOutputDir.path
+        )) {
+            try EvalDatasetExporter.validateOutputDestination(
+                datasetURL: customDataset,
+                outputDirectoryURL: defaultOutputDir,
+                outputPrefix: nil
+            )
+        }
+
+        // プレフィックス指定・出力ディレクトリ変更・既定データセットのいずれかなら許可される。
+        try EvalDatasetExporter.validateOutputDestination(
+            datasetURL: customDataset,
+            outputDirectoryURL: defaultOutputDir,
+            outputPrefix: "wiki300_"
+        )
+        try EvalDatasetExporter.validateOutputDestination(
+            datasetURL: customDataset,
+            outputDirectoryURL: repoRoot.appendingPathComponent("Scripts/eval/outputs", isDirectory: true),
+            outputPrefix: nil
+        )
+        try EvalDatasetExporter.validateOutputDestination(
+            datasetURL: defaultDataset,
+            outputDirectoryURL: defaultOutputDir,
+            outputPrefix: nil
+        )
+    }
+
     @Test("変換・改行サニタイズ・キャッシュクリア・一時ディレクトリ書き出しが正確に動作する")
     func generatesSanitizedSingleLineOutputAndWritesAtomicallyToTempDirectory() throws {
         final class RecordingStubConverter: ContextAwareConverter, @unchecked Sendable {
@@ -494,7 +691,8 @@ struct EvalDatasetExportTests {
         #expect(stub.recordedCalls[2].context.isSecureField == false)
         #expect(stub.recordedCalls[2].context.isHistoryFallback == false)
 
-        // 一時ディレクトリへ hybrid 出力（kototype_hybrid.txt + kototype.txt）を検証する。
+        // 一時ディレクトリへ hybrid 出力（kototype_hybrid.txt + kototype.txt）と
+        // プレフィックス付き出力（wiki300_hybrid.txt のみ）の双方を検証する。
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("kototype-eval-export-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -519,6 +717,17 @@ struct EvalDatasetExportTests {
             #expect(readBackLines.count == entries.count + 1)
             #expect(readBackLines.last == "")
         }
+
+        // プレフィックス付き書き出しが既存の kototype_hybrid.txt / kototype.txt に影響しないことを確認する。
+        let prefixedURLs = try EvalDatasetExporter.writePredictionFiles(
+            text: "別データ1\n別データ2\n別データ3\n",
+            fileNames: EvalExportMode.hybrid.outputFileNames(prefix: "wiki300"),
+            outputDirectoryURL: tempDir
+        )
+        #expect(prefixedURLs.map(\.lastPathComponent) == ["wiki300_hybrid.txt"])
+        #expect(try String(contentsOf: prefixedURLs[0], encoding: .utf8) == "別データ1\n別データ2\n別データ3\n")
+        #expect(try String(contentsOf: writtenURLs[0], encoding: .utf8) == "漢字1\n改行なし候補\nよみ3\n")
+        #expect(try String(contentsOf: writtenURLs[1], encoding: .utf8) == "漢字1\n改行なし候補\nよみ3\n")
     }
 
     @Test("実辞書 Plain 変換で eval_dataset.json 全 36 問が非空・単一行で変換できる（ファイル書き出しなし）")
@@ -549,6 +758,12 @@ struct EvalDatasetExportTests {
         let environment = ProcessInfo.processInfo.environment
         let datasetURL = EvalDatasetExporter.resolveDatasetURL(environment: environment)
         let outputDirURL = EvalDatasetExporter.resolveOutputDirectoryURL(environment: environment)
+        let outputPrefix = try EvalDatasetExporter.resolveOutputPrefix(environment: environment)
+        try EvalDatasetExporter.validateOutputDestination(
+            datasetURL: datasetURL,
+            outputDirectoryURL: outputDirURL,
+            outputPrefix: outputPrefix
+        )
 
         let entries = try EvalDatasetExporter.loadDataset(from: datasetURL)
         #expect(!entries.isEmpty, "評価データセットが空です: \(datasetURL.path)")
@@ -635,7 +850,7 @@ struct EvalDatasetExportTests {
             )
             let writtenURLs = try EvalDatasetExporter.writePredictionFiles(
                 text: formattedText,
-                fileNames: mode.outputFileNames,
+                fileNames: mode.outputFileNames(prefix: outputPrefix),
                 outputDirectoryURL: outputDirURL
             )
 
