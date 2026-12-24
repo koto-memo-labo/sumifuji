@@ -2,26 +2,39 @@ import Foundation
 import KanaKanjiConverterModuleWithDefaultDictionary
 
 /// `AzooKeyKanaKanjiConverter`（デフォルト辞書付き）をラップする変換アダプタ。
-/// Phase 1 では `InputContext` を変換スコアへ反映せず、かな・英字混在区間の安全な分割変換を提供する。
+/// オプションで `ZenzaiConfiguration` を注入でき、モデル未配置や読み込み失敗時は通常の辞書変換へ安全にフォールバックする。
+/// 機密入力欄（`InputContext.isSecureField == true`）では Zenzai を完全にバイパスし、文脈を一切渡さない。
 public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable {
+    /// Zenzai 用トピック文字列の最大文字数（`ZenzPromptBuilder` の上限 25 文字と整合）。
+    internal static let maxTopicLength = 25
+
+    /// コンパイル時に Zenzai バックエンド（`Zenzai` / `ZenzaiCPU` Trait）が有効化されているか。
+    public static var isZenzaiBackendCompiled: Bool {
+        ZenzaiBackendAvailability.isCompiled
+    }
+
     private let converter: KanaKanjiConverter
-    private let options: ConvertRequestOptions
+    private let baseOptions: ConvertRequestOptions
+    private let zenzaiConfiguration: ZenzaiConfiguration?
     private let maxCandidateCount: Int
     private let lock = NSLock()
+    private var isZenzaiDisabledByRuntimeFailure = false
 
     public init(
         preloadDictionary: Bool = false,
-        maxCandidateCount: Int = 10
+        maxCandidateCount: Int = 10,
+        zenzaiConfiguration: ZenzaiConfiguration? = nil
     ) {
         let clampedCount = max(1, maxCandidateCount)
         self.maxCandidateCount = clampedCount
+        self.zenzaiConfiguration = zenzaiConfiguration
         self.converter = KanaKanjiConverter.withDefaultDictionary(
             preloadDictionary: preloadDictionary
         )
 
-        // Phase 1 では学習データをディスクへ書き出さず、メモリ完結の純粋辞書変換として構成する。
+        // 学習データをディスクへ書き出さず、メモリ完結の構成とする。
         let scratchDirectory = FileManager.default.temporaryDirectory
-        self.options = ConvertRequestOptions(
+        self.baseOptions = ConvertRequestOptions(
             N_best: clampedCount,
             requireJapanesePrediction: .disabled,
             requireEnglishPrediction: .disabled,
@@ -44,12 +57,24 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
         )
     }
 
+    /// 実行時のモデルロード失敗等によって Zenzai がフォールバック無効化されているか（診断・テスト用）。
+    internal var isZenzaiDisabledForFallback: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isZenzaiDisabledByRuntimeFailure
+    }
+
+    /// `KanaKanjiConverter` 内部の Zenzai メモ化キャッシュを明示的に破棄する（ベンチマーク実測用）。
+    internal func purgeZenzaiMemoizationCache() {
+        lock.lock()
+        defer { lock.unlock() }
+        converter.purgeZenzaiMemoizationCache()
+    }
+
     public func convert(
         segments: [CompositionSegment],
         context: InputContext = .empty
     ) -> [ConversionCandidate] {
-        _ = context
-
         let normalized = Self.normalizeSegments(segments)
         guard !normalized.isEmpty else {
             return []
@@ -72,12 +97,113 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
 
         // かな区間のみの場合は全体を一括変換する。
         if !hasAlphanumericSegment {
-            let texts = convertKanaTexts(fullReading)
+            let texts = convertKanaTexts(fullReading, context: context)
             return buildCandidateList(from: texts, fallbackReading: fullReading)
         }
 
         // かな・英字混在の場合は英字区間を固定保持し、かな区間ごとに分割変換して合成する。
-        return convertMixedSegments(normalized, fullReading: fullReading)
+        return convertMixedSegments(normalized, fullReading: fullReading, context: context)
+    }
+
+    // MARK: - Zenzai オプション構築（テストから直接検証可能な純粋ロジック）
+
+    internal static func resolveZenzaiMode(
+        configuration: ZenzaiConfiguration?,
+        context: InputContext,
+        isBackendCompiled: Bool = ZenzaiBackendAvailability.isCompiled,
+        isDisabledByRuntimeFailure: Bool = false,
+        fileExistsValidator: (URL) -> Bool = { ZenzaiModelLocator.isReadableModelFile(at: $0) }
+    ) -> ConvertRequestOptions.ZenzaiMode {
+        // 機密入力欄では最優先で Zenzai 文脈推論自体を完全にバイパスする。
+        guard !context.isSecureField else {
+            return .off
+        }
+
+        guard isBackendCompiled,
+              !isDisabledByRuntimeFailure,
+              let configuration,
+              fileExistsValidator(configuration.modelURL) else {
+            return .off
+        }
+
+        let leftSideContext = ContextTextExtractor.trimPreceding(
+            context.precedingText,
+            maxLength: configuration.maxLeftContextLength
+        )
+
+        let versionDependentMode: ConvertRequestOptions.ZenzaiVersionDependentMode
+        switch configuration.modelVersion {
+        case .v2:
+            versionDependentMode = .v2(
+                .init(
+                    profile: configuration.profile,
+                    leftSideContext: leftSideContext,
+                    maxLeftSideContextLength: configuration.maxLeftContextLength
+                )
+            )
+        case .v3:
+            let rightSideContext: String?
+            if configuration.enableRightSideContext && !context.isHistoryFallback {
+                rightSideContext = ContextTextExtractor.trimFollowing(
+                    context.followingText,
+                    maxLength: configuration.maxRightContextLength
+                )
+            } else {
+                rightSideContext = nil
+            }
+
+            let topic: String?
+            if configuration.enableWindowTitleAsTopic {
+                topic = ContextTextExtractor.trimWindowTitle(
+                    context.windowTitle,
+                    maxLength: maxTopicLength
+                )
+            } else {
+                topic = nil
+            }
+
+            versionDependentMode = .v3(
+                .init(
+                    profile: configuration.profile,
+                    topic: topic,
+                    style: configuration.style,
+                    preference: configuration.preference,
+                    leftSideContext: leftSideContext,
+                    rightSideContext: rightSideContext,
+                    maxLeftSideContextLength: configuration.maxLeftContextLength,
+                    maxRightSideContextLength: configuration.maxRightContextLength,
+                    enableAlignmentSeparator: configuration.enableAlignmentSeparator
+                )
+            )
+        }
+
+        return .on(
+            weight: configuration.modelURL,
+            inferenceLimit: configuration.inferenceLimit,
+            requestRichCandidates: configuration.requestRichCandidates,
+            personalizationMode: nil,
+            versionDependentMode: versionDependentMode
+        )
+    }
+
+    internal func makeRequestOptions(for context: InputContext) -> ConvertRequestOptions {
+        lock.lock()
+        let disabled = isZenzaiDisabledByRuntimeFailure
+        lock.unlock()
+        return buildRequestOptions(for: context, isDisabledByRuntimeFailure: disabled)
+    }
+
+    private func buildRequestOptions(
+        for context: InputContext,
+        isDisabledByRuntimeFailure: Bool
+    ) -> ConvertRequestOptions {
+        var options = baseOptions
+        options.zenzaiMode = Self.resolveZenzaiMode(
+            configuration: zenzaiConfiguration,
+            context: context,
+            isDisabledByRuntimeFailure: isDisabledByRuntimeFailure
+        )
+        return options
     }
 
     // MARK: - 内部変換処理
@@ -98,15 +224,28 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
 
     private func convertMixedSegments(
         _ segments: [CompositionSegment],
-        fullReading: String
+        fullReading: String,
+        context: InputContext
     ) -> [ConversionCandidate] {
+        var accumulatedPrefix = ""
         let resolvedSegments: [ResolvedSegment] = segments.map { segment in
             switch segment {
             case .alphanumeric(let text):
+                if !context.isSecureField {
+                    accumulatedPrefix += text
+                }
                 return .fixed(text)
             case .kana(let reading):
-                let candidates = convertKanaTexts(reading)
-                return .kanaCandidates(candidates.isEmpty ? [reading] : candidates)
+                let segmentContext = Self.segmentContext(
+                    baseContext: context,
+                    accumulatedPrefix: accumulatedPrefix
+                )
+                let candidates = convertKanaTexts(reading, context: segmentContext)
+                let resolved = candidates.isEmpty ? [reading] : candidates
+                if !context.isSecureField {
+                    accumulatedPrefix += resolved.first ?? reading
+                }
+                return .kanaCandidates(resolved)
             }
         }
 
@@ -147,7 +286,29 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
         return buildCandidateList(from: combinedTexts, fallbackReading: fullReading)
     }
 
-    private func convertKanaTexts(_ reading: String) -> [String] {
+    private static func segmentContext(
+        baseContext: InputContext,
+        accumulatedPrefix: String
+    ) -> InputContext {
+        if baseContext.isSecureField {
+            return .secure
+        }
+        guard !accumulatedPrefix.isEmpty else {
+            return baseContext
+        }
+        let mergedPreceding = (baseContext.precedingText ?? "") + accumulatedPrefix
+        return InputContext(
+            appName: baseContext.appName,
+            bundleIdentifier: baseContext.bundleIdentifier,
+            windowTitle: baseContext.windowTitle,
+            precedingText: mergedPreceding,
+            followingText: baseContext.followingText,
+            isSecureField: false,
+            isHistoryFallback: baseContext.isHistoryFallback
+        )
+    }
+
+    private func convertKanaTexts(_ reading: String, context: InputContext) -> [String] {
         guard !reading.isEmpty else {
             return []
         }
@@ -155,11 +316,23 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
         lock.lock()
         defer { lock.unlock() }
 
-        converter.stopComposition()
-        var composingText = ComposingText()
-        composingText.insertAtCursorPosition(reading, inputStyle: .direct)
-        let result = converter.requestCandidates(composingText, options: options)
-        converter.stopComposition()
+        let requestOptions = buildRequestOptions(
+            for: context,
+            isDisabledByRuntimeFailure: isZenzaiDisabledByRuntimeFailure
+        )
+        let requestedZenzai = (requestOptions.zenzaiMode != .off)
+
+        var result = executeConversionLocked(reading: reading, options: requestOptions)
+
+        // 破損モデル等で Zenzai ロードに失敗した場合は通常変換へ完全フォールバックする。
+        // AzooKeyKanaKanjiConverter の `processResult` は `zenzaiMode.enabled == true` のまま
+        // だと先頭5件のソートを省略するため、`.off` で再変換して通常候補順を保証する。
+        if requestedZenzai,
+           let configuredURL = zenzaiConfiguration?.modelURL,
+           converter.zenzStatus != "load \(configuredURL.absoluteString)" {
+            isZenzaiDisabledByRuntimeFailure = true
+            result = executeConversionLocked(reading: reading, options: baseOptions)
+        }
 
         var texts: [String] = []
         var seen = Set<String>()
@@ -178,6 +351,18 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
             return [reading]
         }
         return texts
+    }
+
+    private func executeConversionLocked(
+        reading: String,
+        options: ConvertRequestOptions
+    ) -> ConversionResult {
+        converter.stopComposition()
+        var composingText = ComposingText()
+        composingText.insertAtCursorPosition(reading, inputStyle: .direct)
+        let result = converter.requestCandidates(composingText, options: options)
+        converter.stopComposition()
+        return result
     }
 
     private func buildCandidateList(
