@@ -44,7 +44,7 @@ public struct ZenzaiConfiguration: Equatable, Hashable, Sendable {
     public let maxLeftContextLength: Int
     /// Zenzai へ渡す右文脈（カーソル直後テキスト）の最大文字数。
     public let maxRightContextLength: Int
-    /// `v3` モデルへ右文脈（`rightSideContext`）を渡すか（`zenz-v3.2` 以降向け）。
+    /// `v3` モデルへ右文脈（`rightSideContext`）を渡すか（`zenz-v3.2` 系では既定有効、非対応モデルでは安全弁として無効）。
     public let enableRightSideContext: Bool
     /// `v3` モデルの `topic` としてウィンドウタイトルを注入するか。
     public let enableWindowTitleAsTopic: Bool
@@ -57,6 +57,39 @@ public struct ZenzaiConfiguration: Equatable, Hashable, Sendable {
     /// `v3` の alignment separator を有効にするか。
     public let enableAlignmentSeparator: Bool
 
+    /// モデル URL のファイル名から右文脈（`rightSideContext`）対応モデル（`zenz-v3.2` 系）かを判定する。
+    /// 親ディレクトリ名は見ず、非対応モデル（`v3.1` / `v3.0` / `v2` / 未知のファイル名）は保守的に `false` を返す。
+    public static func supportsRightSideContext(for modelURL: URL) -> Bool {
+        let fileName = modelURL.lastPathComponent.lowercased()
+        let markers = ["zenz-v3.2", "zenz_v3.2"]
+        for marker in markers {
+            var searchStart = fileName.startIndex
+            while let range = fileName.range(of: marker, range: searchStart..<fileName.endIndex) {
+                let hasValidPrefix: Bool
+                if range.lowerBound == fileName.startIndex {
+                    hasValidPrefix = true
+                } else {
+                    let prevChar = fileName[fileName.index(before: range.lowerBound)]
+                    hasValidPrefix = (prevChar == "-" || prevChar == "_")
+                }
+
+                let hasValidSuffix: Bool
+                if range.upperBound == fileName.endIndex {
+                    hasValidSuffix = true
+                } else {
+                    let nextChar = fileName[range.upperBound]
+                    hasValidSuffix = !(nextChar >= "0" && nextChar <= "9")
+                }
+
+                if hasValidPrefix && hasValidSuffix {
+                    return true
+                }
+                searchStart = range.upperBound
+            }
+        }
+        return false
+    }
+
     public init(
         modelURL: URL,
         modelVersion: ZenzaiModelVersion = .v3,
@@ -64,20 +97,27 @@ public struct ZenzaiConfiguration: Equatable, Hashable, Sendable {
         requestRichCandidates: Bool = false,
         maxLeftContextLength: Int = 40,
         maxRightContextLength: Int = 40,
-        enableRightSideContext: Bool = false,
+        enableRightSideContext: Bool? = nil,
         enableWindowTitleAsTopic: Bool = true,
         profile: String? = nil,
         style: String? = nil,
         preference: String? = nil,
         enableAlignmentSeparator: Bool = false
     ) {
-        self.modelURL = modelURL.standardizedFileURL
+        let standardizedURL = modelURL.standardizedFileURL
+        self.modelURL = standardizedURL
         self.modelVersion = modelVersion
         self.inferenceLimit = max(1, inferenceLimit)
         self.requestRichCandidates = requestRichCandidates
         self.maxLeftContextLength = max(0, maxLeftContextLength)
         self.maxRightContextLength = max(0, maxRightContextLength)
-        self.enableRightSideContext = enableRightSideContext
+        switch modelVersion {
+        case .v2:
+            self.enableRightSideContext = false
+        case .v3:
+            self.enableRightSideContext = enableRightSideContext
+                ?? Self.supportsRightSideContext(for: standardizedURL)
+        }
         self.enableWindowTitleAsTopic = enableWindowTitleAsTopic
         self.profile = Self.normalizeOptionalCondition(profile)
         self.style = Self.normalizeOptionalCondition(style)
@@ -99,8 +139,15 @@ public struct ZenzaiConfiguration: Equatable, Hashable, Sendable {
 public enum ZenzaiModelLocator {
     /// モデルパスを明示指定する環境変数名。
     public static let environmentVariableName = "KOTOTYPE_ZENZAI_MODEL_PATH"
-    /// デフォルト探索ディレクトリ内の優先モデルファイル名。
-    public static let defaultModelFileName = "zenz-v3.1-small.gguf"
+    /// デフォルト探索ディレクトリ内の最優先モデルファイル名（`zenz-v3.2`）。
+    public static let defaultModelFileName = "zenz-v3.2-small-Q5_K_M.gguf"
+    /// 既存環境向け後方互換フォールバックモデルファイル名（`zenz-v3.1`）。
+    public static let fallbackModelFileName = "zenz-v3.1-small.gguf"
+    /// デフォルト探索ディレクトリ内で優先確認するモデルファイル名一覧。
+    public static let preferredModelFileNames: [String] = [
+        defaultModelFileName,
+        fallbackModelFileName,
+    ]
 
     /// デフォルトのローカルモデル配置ディレクトリ（`~/Library/Application Support/KotoType/Models`）。
     public static func defaultModelsDirectoryURL(
@@ -136,10 +183,11 @@ public enum ZenzaiModelLocator {
     /// 環境変数またはデフォルト配置ディレクトリから利用可能なローカル GGUF モデル URL を解決する。
     /// - Note:
     ///   1. 環境変数 `KOTOTYPE_ZENZAI_MODEL_PATH` が設定されている場合はそのパスのみを検証し、存在しなければ `nil` を返す（意図しない別モデルの誤読を防ぐ）。
-    ///   2. 環境変数が未設定または空の場合は `modelsDirectoryURL` 配下の `defaultFileName` を優先確認し、存在しなければ `allowDirectoryFallbackScan == true` のとき同ディレクトリ内の読み取り可能な `.gguf` ファイルを名前順で1件選択する。
+    ///   2. 環境変数が未設定または空の場合は `modelsDirectoryURL` 配下の `preferredFileNames`（既定：`zenz-v3.2-small-Q5_K_M.gguf` → `zenz-v3.1-small.gguf`）を先頭から優先確認する。
+    ///   3. いずれも存在しない場合、`allowDirectoryFallbackScan == true` のとき同ディレクトリ内の読み取り可能な `.gguf` ファイルを名前順で1件選択する。
     public static func resolveModelURL(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        defaultFileName: String = defaultModelFileName,
+        preferredFileNames: [String] = preferredModelFileNames,
         modelsDirectoryURL: URL? = nil,
         allowDirectoryFallbackScan: Bool = true,
         fileManager: FileManager = .default
@@ -156,9 +204,11 @@ public enum ZenzaiModelLocator {
         }
 
         let directoryURL = modelsDirectoryURL ?? defaultModelsDirectoryURL(homeDirectoryURL: homeURL)
-        let preferredURL = directoryURL.appendingPathComponent(defaultFileName, isDirectory: false).standardizedFileURL
-        if isReadableModelFile(at: preferredURL, fileManager: fileManager) {
-            return preferredURL
+        for fileName in preferredFileNames where !fileName.isEmpty {
+            let preferredURL = directoryURL.appendingPathComponent(fileName, isDirectory: false).standardizedFileURL
+            if isReadableModelFile(at: preferredURL, fileManager: fileManager) {
+                return preferredURL
+            }
         }
 
         guard allowDirectoryFallbackScan else {
@@ -179,6 +229,23 @@ public enum ZenzaiModelLocator {
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
 
         return ggufCandidates.first?.standardizedFileURL
+    }
+
+    /// 単一の優先ファイル名を指定してローカル GGUF モデル URL を解決する後方互換オーバーロード。
+    public static func resolveModelURL(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        defaultFileName: String,
+        modelsDirectoryURL: URL? = nil,
+        allowDirectoryFallbackScan: Bool = true,
+        fileManager: FileManager = .default
+    ) -> URL? {
+        resolveModelURL(
+            environment: environment,
+            preferredFileNames: [defaultFileName],
+            modelsDirectoryURL: modelsDirectoryURL,
+            allowDirectoryFallbackScan: allowDirectoryFallbackScan,
+            fileManager: fileManager
+        )
     }
 
     private static func expandTilde(in path: String, homeDirectoryURL: URL) -> String {

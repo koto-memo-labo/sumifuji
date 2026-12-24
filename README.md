@@ -48,7 +48,7 @@ InputController (IMKInputController)
 ```
 
 - **`ContextRerankingConverter`**：直前テキスト・直後テキスト・ウィンドウタイトル・確定履歴フォールバックを用いた軽量ルールベースリランカー（平均 1ms 未満）。既出語やタイトル内の語彙を安定ソートで引き上げます。
-- **`AzooKeyConverter` + Zenzai**：`ZenzaiConfiguration` / `ZenzaiModelLocator` を通じてローカル GGUF モデルで文脈連想を含むニューラル変換を行います（左文脈・v3 トピック注入対応、破損モデル等でロード失敗時は通常辞書変換へ自動フォールバック）。
+- **`AzooKeyConverter` + Zenzai**：`ZenzaiConfiguration` / `ZenzaiModelLocator` を通じてローカル GGUF モデルで文脈連想を含むニューラル変換を行います（左文脈・`zenz-v3.2` 系での右文脈自動有効化・v3 トピック注入対応、非対応モデルへの安全弁および破損モデル等でロード失敗時は通常辞書変換へ自動フォールバック）。
 - **`WarmupPromotingConverter`**：変換リクエスト時はロックをアクティブ変換器参照の取り出しのみに使用するため、バックグラウンドのプリウォーム中も入力を待たせません。
 - **機密入力欄バイパス**：`InputContext.isSecureField == true`（`InputContext.secure`）のときは、すべての層で文脈解析・Zenzai 推論・リランキング・履歴記録をスキップします。
 
@@ -58,19 +58,20 @@ InputController (IMKInputController)
 
 KotoType は完全ローカル・無通信設計のため、**モデルの自動ダウンロードは行わず、`.app` バンドルにも GGUF モデルを同梱しません**。
 
-Zenzai を有効化したい場合は、入手済みの GGUF モデル（例：`zenz-v3.1-small.gguf`）を以下の場所へ手動配置してください。
+Zenzai を有効化したい場合は、入手済みの GGUF モデル（推奨既定：`zenz-v3.2-small-Q5_K_M.gguf`、既存互換：`zenz-v3.1-small.gguf`）を以下の場所へ手動配置してください。
 
 ```bash
 mkdir -p "$HOME/Library/Application Support/KotoType/Models"
-cp /path/to/zenz-v3.1-small.gguf "$HOME/Library/Application Support/KotoType/Models/zenz-v3.1-small.gguf"
+cp /path/to/zenz-v3.2-small-Q5_K_M.gguf "$HOME/Library/Application Support/KotoType/Models/zenz-v3.2-small-Q5_K_M.gguf"
 ```
 
 ### モデル探索の優先順位（`ZenzaiModelLocator`）
 
 1. **環境変数 `KOTOTYPE_ZENZAI_MODEL_PATH`**
    - 設定されている場合はそのパスのみを検証します（存在しない・読み取れない場合は別モデルを誤読せずフォールバックします）。
-2. **デフォルト優先パス**：`~/Library/Application Support/KotoType/Models/zenz-v3.1-small.gguf`
-3. **ディレクトリ内フォールバック探索**：上記ファイルが存在しない場合、`~/Library/Application Support/KotoType/Models/` 配下の読み取り可能な `.gguf` ファイルを名前順で 1 件選択します。
+2. **新既定モデル**：`~/Library/Application Support/KotoType/Models/zenz-v3.2-small-Q5_K_M.gguf`（`zenz-v3.2` 系モデルでは右文脈 `enableRightSideContext` が自動有効化されます）
+3. **後方互換フォールバック**：`~/Library/Application Support/KotoType/Models/zenz-v3.1-small.gguf`（右文脈非対応モデルでは安全弁として `enableRightSideContext = false` が自動適用されます）
+4. **ディレクトリ内フォールバック探索**：上記ファイルがどちらも存在しない場合、`~/Library/Application Support/KotoType/Models/` 配下の読み取り可能な `.gguf` ファイルを名前順で 1 件選択します。
 
 > **フォールバック動作**：モデルが未配置、またはファイルが破損している場合でもエラーを出さず、`ContextRerankingConverter`（軽量リランカー単体）としてそのまま動作します。
 

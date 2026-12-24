@@ -45,17 +45,89 @@ struct ZenzaiConverterTests {
         #expect(clamped.preference == nil)
     }
 
+    @Test("supportsRightSideContext と enableRightSideContext の自動判定・安全弁・明示上書きが仕様どおりである")
+    func determinesRightSideContextByModelNameAndExplicitOverride() {
+        let supportedPaths = [
+            "/tmp/zenz-v3.2-small-Q5_K_M.gguf",
+            "/tmp/zenz-v3.2-small.gguf",
+            "/tmp/zenz-v3.2-medium-Q4_K_M.gguf",
+            "/tmp/zenz-v3.2.1-small.gguf",
+            "/tmp/ZENZ-V3.2-SMALL.GGUF",
+            "/tmp/zenz_v3.2_small.gguf",
+            "/tmp/custom-zenz-v3.2-small.gguf",
+            "/tmp/zenz-v3.20-zenz-v3.2-small.gguf",
+        ]
+        for path in supportedPaths {
+            let url = URL(fileURLWithPath: path)
+            #expect(
+                ZenzaiConfiguration.supportsRightSideContext(for: url) == true,
+                "v3.2 系ファイル名 \(path) は右文脈対応と判定されるべき"
+            )
+            #expect(ZenzaiConfiguration(modelURL: url).enableRightSideContext == true)
+        }
+
+        let unsupportedPaths = [
+            "/tmp/zenz-v3.1-small.gguf",
+            "/tmp/zenz-v3.1-small-Q5_K_M.gguf",
+            "/tmp/zenz-v3.0-small.gguf",
+            "/tmp/zenz-v3-small.gguf",
+            "/tmp/zenz-v2-small.gguf",
+            "/tmp/zenz-v2.5-small.gguf",
+            "/tmp/zenz-v3.20-small.gguf",
+            "/tmp/custom-v3.2.gguf",
+            "/tmp/notzenz-v3.2.gguf",
+            "/tmp/zenz-test.gguf",
+            "/tmp/zenz-v3.2/zenz-v3.1-small.gguf",
+        ]
+        for path in unsupportedPaths {
+            let url = URL(fileURLWithPath: path)
+            #expect(
+                ZenzaiConfiguration.supportsRightSideContext(for: url) == false,
+                "非対応ファイル名 \(path) は安全弁として右文脈無効と判定されるべき"
+            )
+            #expect(ZenzaiConfiguration(modelURL: url).enableRightSideContext == false)
+        }
+
+        let v32URL = URL(fileURLWithPath: "/tmp/zenz-v3.2-small-Q5_K_M.gguf")
+        let v31URL = URL(fileURLWithPath: "/tmp/zenz-v3.1-small.gguf")
+
+        // 明示上書き（true / false）は .v3 で優先される。
+        #expect(ZenzaiConfiguration(modelURL: v32URL, enableRightSideContext: false).enableRightSideContext == false)
+        #expect(ZenzaiConfiguration(modelURL: v32URL, enableRightSideContext: true).enableRightSideContext == true)
+        #expect(ZenzaiConfiguration(modelURL: v31URL, enableRightSideContext: true).enableRightSideContext == true)
+        #expect(ZenzaiConfiguration(modelURL: v31URL, enableRightSideContext: false).enableRightSideContext == false)
+
+        // .v2 世代では v3.2 名や明示 true を指定しても常に false に正規化される。
+        #expect(
+            ZenzaiConfiguration(
+                modelURL: v32URL,
+                modelVersion: .v2,
+                enableRightSideContext: true
+            ).enableRightSideContext == false
+        )
+    }
+
     // MARK: - ZenzaiModelLocator
 
-    @Test("ZenzaiModelLocator が環境変数・デフォルトディレクトリ・不正パスを安全に解決する")
+    @Test("ZenzaiModelLocator が環境変数・v3.2優先・v3.1フォールバック・任意スキャンを安全に解決する")
     func resolvesLocalModelPathsSafely() throws {
+        #expect(ZenzaiModelLocator.defaultModelFileName == "zenz-v3.2-small-Q5_K_M.gguf")
+        #expect(ZenzaiModelLocator.fallbackModelFileName == "zenz-v3.1-small.gguf")
+        #expect(
+            ZenzaiModelLocator.preferredModelFileNames == [
+                "zenz-v3.2-small-Q5_K_M.gguf",
+                "zenz-v3.1-small.gguf",
+            ]
+        )
+
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("kototype-zenzai-locator-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
         let envModelURL = tempRoot.appendingPathComponent("custom.gguf")
-        let defaultModelURL = tempRoot.appendingPathComponent(ZenzaiModelLocator.defaultModelFileName)
+        let v32ModelURL = tempRoot.appendingPathComponent(ZenzaiModelLocator.defaultModelFileName)
+        let v31ModelURL = tempRoot.appendingPathComponent(ZenzaiModelLocator.fallbackModelFileName)
         let otherGgufURL = tempRoot.appendingPathComponent("a-other.gguf")
         let nonGgufURL = tempRoot.appendingPathComponent("readme.txt")
         let subDirURL = tempRoot.appendingPathComponent("subdir.gguf", isDirectory: true)
@@ -87,7 +159,7 @@ struct ZenzaiConverterTests {
         )
         #expect(resolvedFromDir == nil)
 
-        // 4. 環境変数未設定時は既定ファイルがなければ .gguf スキャンで通常ファイルを選ぶ（ディレクトリ除外）。
+        // 4. 環境変数未設定で v3.2 / v3.1 とも未配置時は .gguf スキャンで通常ファイルを選ぶ（ディレクトリ除外）。
         let resolvedFromScan = ZenzaiModelLocator.resolveModelURL(
             environment: [:],
             modelsDirectoryURL: tempRoot,
@@ -95,7 +167,7 @@ struct ZenzaiConverterTests {
         )
         #expect(resolvedFromScan == otherGgufURL.standardizedFileURL)
 
-        // 5. allowDirectoryFallbackScan == false で既定ファイル未配置なら nil。
+        // 5. allowDirectoryFallbackScan == false で既定モデル未配置なら nil。
         let resolvedWithoutScan = ZenzaiModelLocator.resolveModelURL(
             environment: [:],
             modelsDirectoryURL: tempRoot,
@@ -103,14 +175,38 @@ struct ZenzaiConverterTests {
         )
         #expect(resolvedWithoutScan == nil)
 
-        // 6. 既定ファイル名が存在すればスキャンより優先される。
-        try Data("dummy".utf8).write(to: defaultModelURL)
+        // 6. v3.2 未配置かつ v3.1 配置時は名前順先頭の a-other.gguf より v3.1 が優先される。
+        try Data("dummy".utf8).write(to: v31ModelURL)
+        let resolvedV31Fallback = ZenzaiModelLocator.resolveModelURL(
+            environment: [:],
+            modelsDirectoryURL: tempRoot,
+            allowDirectoryFallbackScan: true
+        )
+        #expect(resolvedV31Fallback == v31ModelURL.standardizedFileURL)
+        let resolvedV31WithoutScan = ZenzaiModelLocator.resolveModelURL(
+            environment: [:],
+            modelsDirectoryURL: tempRoot,
+            allowDirectoryFallbackScan: false
+        )
+        #expect(resolvedV31WithoutScan == v31ModelURL.standardizedFileURL)
+
+        // 7. v3.2 と v3.1 が共存する場合は新既定 v3.2 が最優先で選ばれる。
+        try Data("dummy".utf8).write(to: v32ModelURL)
         let resolvedPreferred = ZenzaiModelLocator.resolveModelURL(
             environment: [:],
             modelsDirectoryURL: tempRoot,
             allowDirectoryFallbackScan: true
         )
-        #expect(resolvedPreferred == defaultModelURL.standardizedFileURL)
+        #expect(resolvedPreferred == v32ModelURL.standardizedFileURL)
+
+        // 8. 単一 defaultFileName 指定の後方互換オーバーロードも正しく動作する。
+        let resolvedCustomDefault = ZenzaiModelLocator.resolveModelURL(
+            environment: [:],
+            defaultFileName: "custom.gguf",
+            modelsDirectoryURL: tempRoot,
+            allowDirectoryFallbackScan: false
+        )
+        #expect(resolvedCustomDefault == envModelURL.standardizedFileURL)
     }
 
     // MARK: - resolveZenzaiMode（機密遮断・文脈マッピング）
@@ -118,13 +214,17 @@ struct ZenzaiConverterTests {
     @Test("機密入力欄では Zenzai が有効設定であっても必ず .off へ完全バイパスされる")
     func bypassesZenzaiCompletelyForSecureField() {
         let modelURL = URL(fileURLWithPath: "/tmp/dummy-zenz.gguf")
-        let config = ZenzaiConfiguration(
+        let explicitConfig = ZenzaiConfiguration(
             modelURL: modelURL,
             modelVersion: .v3,
             inferenceLimit: 3,
             enableRightSideContext: true,
             enableWindowTitleAsTopic: true
         )
+        let v32AutoConfig = ZenzaiConfiguration(
+            modelURL: URL(fileURLWithPath: "/tmp/zenz-v3.2-small-Q5_K_M.gguf")
+        )
+        #expect(v32AutoConfig.enableRightSideContext == true)
 
         let secureContexts: [InputContext] = [
             .secure,
@@ -139,15 +239,17 @@ struct ZenzaiConverterTests {
             ),
         ]
 
-        for context in secureContexts {
-            let mode = AzooKeyConverter.resolveZenzaiMode(
-                configuration: config,
-                context: context,
-                isBackendCompiled: true,
-                isDisabledByRuntimeFailure: false,
-                fileExistsValidator: { _ in true }
-            )
-            #expect(mode == .off, "機密入力欄では ZenzaiMode が .off であるべき")
+        for config in [explicitConfig, v32AutoConfig] {
+            for context in secureContexts {
+                let mode = AzooKeyConverter.resolveZenzaiMode(
+                    configuration: config,
+                    context: context,
+                    isBackendCompiled: true,
+                    isDisabledByRuntimeFailure: false,
+                    fileExistsValidator: { _ in true }
+                )
+                #expect(mode == .off, "機密入力欄では ZenzaiMode が .off であるべき")
+            }
         }
     }
 
@@ -307,6 +409,99 @@ struct ZenzaiConverterTests {
                         style: nil,
                         preference: nil,
                         leftSideContext: "履歴テキスト",
+                        rightSideContext: nil,
+                        maxLeftSideContextLength: 40,
+                        maxRightSideContextLength: 40,
+                        enableAlignmentSeparator: false
+                    )
+                )
+            )
+        )
+
+        // v3.2 既定（自動右文脈 ON・履歴フォールバック時は右文脈無効）
+        let v32URL = URL(fileURLWithPath: "/tmp/zenz-v3.2-small-Q5_K_M.gguf").standardizedFileURL
+        let v32AutoConfig = ZenzaiConfiguration(modelURL: v32URL)
+        let v32AutoMode = AzooKeyConverter.resolveZenzaiMode(
+            configuration: v32AutoConfig,
+            context: context,
+            isBackendCompiled: true,
+            isDisabledByRuntimeFailure: false,
+            fileExistsValidator: { _ in true }
+        )
+        #expect(
+            v32AutoMode == .on(
+                weight: v32URL,
+                inferenceLimit: 3,
+                requestRichCandidates: false,
+                personalizationMode: nil,
+                versionDependentMode: .v3(
+                    .init(
+                        profile: nil,
+                        topic: expectedTopic,
+                        style: nil,
+                        preference: nil,
+                        leftSideContext: expectedLeft,
+                        rightSideContext: expectedRight,
+                        maxLeftSideContextLength: 40,
+                        maxRightSideContextLength: 40,
+                        enableAlignmentSeparator: false
+                    )
+                )
+            )
+        )
+
+        let v32HistoryMode = AzooKeyConverter.resolveZenzaiMode(
+            configuration: v32AutoConfig,
+            context: historyContext,
+            isBackendCompiled: true,
+            isDisabledByRuntimeFailure: false,
+            fileExistsValidator: { _ in true }
+        )
+        #expect(
+            v32HistoryMode == .on(
+                weight: v32URL,
+                inferenceLimit: 3,
+                requestRichCandidates: false,
+                personalizationMode: nil,
+                versionDependentMode: .v3(
+                    .init(
+                        profile: nil,
+                        topic: nil,
+                        style: nil,
+                        preference: nil,
+                        leftSideContext: "履歴テキスト",
+                        rightSideContext: nil,
+                        maxLeftSideContextLength: 40,
+                        maxRightSideContextLength: 40,
+                        enableAlignmentSeparator: false
+                    )
+                )
+            )
+        )
+
+        // v3.1 既定（安全弁により右文脈 OFF）
+        let v31URL = URL(fileURLWithPath: "/tmp/zenz-v3.1-small.gguf").standardizedFileURL
+        let v31AutoConfig = ZenzaiConfiguration(modelURL: v31URL)
+        let v31AutoMode = AzooKeyConverter.resolveZenzaiMode(
+            configuration: v31AutoConfig,
+            context: context,
+            isBackendCompiled: true,
+            isDisabledByRuntimeFailure: false,
+            fileExistsValidator: { _ in true }
+        )
+        #expect(
+            v31AutoMode == .on(
+                weight: v31URL,
+                inferenceLimit: 3,
+                requestRichCandidates: false,
+                personalizationMode: nil,
+                versionDependentMode: .v3(
+                    .init(
+                        profile: nil,
+                        topic: expectedTopic,
+                        style: nil,
+                        preference: nil,
+                        leftSideContext: expectedLeft,
                         rightSideContext: nil,
                         maxLeftSideContextLength: 40,
                         maxRightSideContextLength: 40,

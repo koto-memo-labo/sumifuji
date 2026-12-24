@@ -60,7 +60,7 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   - 漢字・カタカナ・英数字の内容語トークン抽出、最小文字数フィルタ（デフォルト 2 文字）、英語短機能語（ストップワード）除外、ASCII 単語境界チェック、Shift 一時英数の固定英字区間除外を行う。
 - **Zenzai ニューラル変換統合（`AzooKeyConverter` + `ZenzaiConfiguration` / `ZenzaiModelLocator`）**:
   - `AzooKeyKanaKanjiConverter`（`KanaKanjiConverterModuleWithDefaultDictionary`）へオプトインで `ZenzaiConfiguration` を注入できる。
-  - デフォルト設定：`modelVersion = .v3`（`.v2` / `.v3` 対応）、`inferenceLimit = 3`、`requestRichCandidates = false`、`maxLeftContextLength = 40`、`enableWindowTitleAsTopic = true`（最大 25 文字）、`enableRightSideContext = false`（`zenz-v3.2` 以降向けオプション、履歴フォールバック時は無効）。
+  - デフォルト設定：`modelVersion = .v3`（`.v2` / `.v3` 対応）、`inferenceLimit = 3`、`requestRichCandidates = false`、`maxLeftContextLength = 40`、`maxRightContextLength = 40`、`enableWindowTitleAsTopic = true`（最大 25 文字）、`enableRightSideContext` はモデル URL のファイル名から自動判定（`zenz-v3.2` 系では既定 `true`、`zenz-v3.1` / `v3.0` / `v2` / 未知ファイル名へフォールバック時は安全弁として自動 `false`、明示上書き可、履歴フォールバック時は常に無効）。
   - 学習はディスクへ書き出さない設定（`learningType: .nothing`, `maxMemoryCount: 0`）。
   - 破損モデル等で実行時に Zenzai ロードに失敗した場合は `isZenzaiDisabledByRuntimeFailure` を立てて通常の辞書変換（`zenzaiMode: .off`）へ自動再変換・フォールバックする。
 - **非同期プリウォーム＆自動昇格（`WarmupPromotingConverter`）**:
@@ -110,8 +110,9 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 - **自動ダウンロードなし・`.app` バンドル非同梱**。
 - **解決優先順位**:
   1. 環境変数 `KOTOTYPE_ZENZAI_MODEL_PATH`（設定時はそのパスのみを検証。無効な場合は意図しない別モデル誤読を防ぐため `nil` を返す）
-  2. デフォルト優先パス：`~/Library/Application Support/KotoType/Models/zenz-v3.1-small.gguf`
-  3. フォールバック探索：上記が存在しない場合、`~/Library/Application Support/KotoType/Models/` 配下の読み取り可能な `.gguf` ファイルを名前順で 1 件選択
+  2. 新既定モデル：`~/Library/Application Support/KotoType/Models/zenz-v3.2-small-Q5_K_M.gguf`（`zenz-v3.2` 系では `enableRightSideContext = true` を自動有効化）
+  3. 後方互換フォールバック：`~/Library/Application Support/KotoType/Models/zenz-v3.1-small.gguf`（非対応モデルでは安全弁として `enableRightSideContext = false` を自動適用）
+  4. フォールバック探索：上記が存在しない場合、`~/Library/Application Support/KotoType/Models/` 配下の読み取り可能な `.gguf` ファイルを名前順で 1 件選択
 - **未配置・破損時の動作**: エラーや警告ダイアログを出さず、`WarmupPromotingConverter` が `.fallbackOnly` へ遷移して軽量リランカー単体で継続動作する。
 
 ---

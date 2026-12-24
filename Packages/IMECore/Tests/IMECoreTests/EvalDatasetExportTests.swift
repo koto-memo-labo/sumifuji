@@ -71,10 +71,11 @@ enum EvalExportMode: String, CaseIterable, Equatable, Hashable, Sendable {
 
 /// 評価エクスポート時に環境変数で上書き可能な Zenzai 推論パラメータ。
 /// 本番既定値（`ZenzaiConfiguration`）自体は変更せず、評価経路のみで利用する。
+/// `enableRightSideContext` が `nil` のときはモデル URL に応じた本番既定の自動判定へ委ねる。
 struct EvalZenzaiOverrides: Equatable, Hashable, Sendable {
     static let defaultRequestRichCandidates = false
     static let defaultInferenceLimit = 3
-    static let defaultEnableRightSideContext = false
+    static let defaultEnableRightSideContext: Bool? = nil
     static let `default` = EvalZenzaiOverrides(
         requestRichCandidates: defaultRequestRichCandidates,
         inferenceLimit: defaultInferenceLimit,
@@ -83,12 +84,12 @@ struct EvalZenzaiOverrides: Equatable, Hashable, Sendable {
 
     let requestRichCandidates: Bool
     let inferenceLimit: Int
-    let enableRightSideContext: Bool
+    let enableRightSideContext: Bool?
 
     init(
         requestRichCandidates: Bool = defaultRequestRichCandidates,
         inferenceLimit: Int = defaultInferenceLimit,
-        enableRightSideContext: Bool = defaultEnableRightSideContext
+        enableRightSideContext: Bool? = defaultEnableRightSideContext
     ) {
         self.requestRichCandidates = requestRichCandidates
         self.inferenceLimit = inferenceLimit
@@ -414,7 +415,7 @@ enum EvalDatasetExporter {
     /// 環境変数から評価専用の Zenzai 推論オーバーライド設定を解決する。
     /// - `KOTOTYPE_EVAL_RICH_CANDIDATES`: `1` / `true` → `true`、`0` / `false` → `false`、未指定時は `false`。
     /// - `KOTOTYPE_EVAL_INFERENCE_LIMIT`: 正の整数指定で上書き、未指定時は `3`。
-    /// - `KOTOTYPE_EVAL_RIGHT_CONTEXT`: `1` / `true` → `true`、`0` / `false` → `false`、未指定時は `false`。
+    /// - `KOTOTYPE_EVAL_RIGHT_CONTEXT`: `1` / `true` → `true`、`0` / `false` → `false`、未指定時は `nil`（モデル別の本番既定判定へ委譲）。
     static func resolveZenzaiOverrides(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> EvalZenzaiOverrides {
@@ -442,7 +443,7 @@ enum EvalDatasetExporter {
             inferenceLimit = EvalZenzaiOverrides.defaultInferenceLimit
         }
 
-        let enableRightSideContext: Bool
+        let enableRightSideContext: Bool?
         if let rawRightContext = nonEmptyTrimmed(environment[rightContextEnvKey]) {
             switch rawRightContext.lowercased() {
             case "1", "true":
@@ -1244,7 +1245,7 @@ struct EvalDatasetExportTests {
 
     @Test("KOTOTYPE_EVAL_RICH_CANDIDATES / INFERENCE_LIMIT / RIGHT_CONTEXT の解決・バリデーションが仕様どおり動作する")
     func resolvesZenzaiOverridesSafely() throws {
-        // 未指定・空白は本番既定値と同じ（false, 3, false）。
+        // 未指定・空白は本番既定値へ委譲（false, 3, nil＝モデル別自動判定）。
         #expect(try EvalDatasetExporter.resolveZenzaiOverrides(environment: [:]) == .default)
         #expect(try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
             EvalDatasetExporter.richCandidatesEnvKey: "   ",
@@ -1253,8 +1254,43 @@ struct EvalDatasetExportTests {
         ]) == EvalZenzaiOverrides(
             requestRichCandidates: false,
             inferenceLimit: 3,
-            enableRightSideContext: false
+            enableRightSideContext: nil
         ))
+
+        // 未指定（nil）を ZenzaiConfiguration へ渡すと v3.2 は自動 ON、v3.1 は安全弁 OFF となり、明示指定が優先される。
+        let v32URL = URL(fileURLWithPath: "/tmp/zenz-v3.2-small-Q5_K_M.gguf")
+        let v31URL = URL(fileURLWithPath: "/tmp/zenz-v3.1-small.gguf")
+        let autoOverrides = try EvalDatasetExporter.resolveZenzaiOverrides(environment: [:])
+        #expect(
+            ZenzaiConfiguration(
+                modelURL: v32URL,
+                enableRightSideContext: autoOverrides.enableRightSideContext
+            ).enableRightSideContext == true
+        )
+        #expect(
+            ZenzaiConfiguration(
+                modelURL: v31URL,
+                enableRightSideContext: autoOverrides.enableRightSideContext
+            ).enableRightSideContext == false
+        )
+        let forceOffOverrides = try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
+            EvalDatasetExporter.rightContextEnvKey: "0",
+        ])
+        #expect(
+            ZenzaiConfiguration(
+                modelURL: v32URL,
+                enableRightSideContext: forceOffOverrides.enableRightSideContext
+            ).enableRightSideContext == false
+        )
+        let forceOnOverrides = try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
+            EvalDatasetExporter.rightContextEnvKey: "1",
+        ])
+        #expect(
+            ZenzaiConfiguration(
+                modelURL: v31URL,
+                enableRightSideContext: forceOnOverrides.enableRightSideContext
+            ).enableRightSideContext == true
+        )
 
         // 有効な真偽値・正整数表現をすべて正しく受理する。
         #expect(try EvalDatasetExporter.resolveZenzaiOverrides(environment: [
@@ -1651,6 +1687,7 @@ struct EvalDatasetExportTests {
 
         let zenzaiConverter: AzooKeyConverter?
         let hybridConverter: ContextRerankingConverter?
+        let resolvedZenzaiConfig: ZenzaiConfiguration?
         if needsZenzaiBase {
             let modelURL = try #require(resolvedModelURL)
             let zenzaiConfig = ZenzaiConfiguration(
@@ -1666,9 +1703,11 @@ struct EvalDatasetExportTests {
             guard createdZenzai.warmUpZenzai() else {
                 throw EvalDatasetExportError.zenzaiWarmupFailed(modelPath: modelURL.path)
             }
+            resolvedZenzaiConfig = zenzaiConfig
             zenzaiConverter = createdZenzai
             hybridConverter = ContextRerankingConverter(base: createdZenzai)
         } else {
+            resolvedZenzaiConfig = nil
             zenzaiConverter = nil
             hybridConverter = nil
         }
@@ -1741,12 +1780,15 @@ struct EvalDatasetExportTests {
             }
         }
 
+        let effectiveRightSideContext = resolvedZenzaiConfig?.enableRightSideContext
+            ?? zenzaiOverrides.enableRightSideContext
+            ?? false
         let report = EvalMetricsReport(
             datasetCaseCount: entries.count,
             zenzaiModelFileName: needsZenzaiBase ? resolvedModelURL?.lastPathComponent : nil,
             zenzaiRichCandidates: zenzaiOverrides.requestRichCandidates,
             zenzaiInferenceLimit: zenzaiOverrides.inferenceLimit,
-            zenzaiRightSideContext: zenzaiOverrides.enableRightSideContext,
+            zenzaiRightSideContext: effectiveRightSideContext,
             zenzaiIsCPUOnly: ZenzaiBackendAvailability.isCPUOnly,
             modes: collectedMetrics
         )
