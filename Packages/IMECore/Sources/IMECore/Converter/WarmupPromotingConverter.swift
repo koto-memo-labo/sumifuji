@@ -18,7 +18,7 @@ public enum ConverterWarmupState: Equatable, Sendable {
 /// - `AppKit` / `InputMethodKit` に非依存の純粋 Swift として設計し、単体テスト可能とする。
 /// - 昇格完了後はフォールバック変換器への強参照を解放し、辞書メモリの二重常駐を防ぐ。
 /// - 機密入力欄（`InputContext.isSecureField == true`）では全フェーズで `InputContext.secure` を渡す。
-public final class WarmupPromotingConverter: ContextAwareConverter, @unchecked Sendable {
+public final class WarmupPromotingConverter: ClauseAwareConverter, @unchecked Sendable {
     public typealias PromotedConverterFactory = @Sendable () -> (any ContextAwareConverter)?
 
     private enum ActiveBackend {
@@ -168,12 +168,46 @@ public final class WarmupPromotingConverter: ContextAwareConverter, @unchecked S
         return activeConverter.convert(segments: segments, context: safeContext)
     }
 
+    /// 現在アクティブな変換器で初回一括変換＋文節分割を実行する。
+    /// ロックは変換器参照の取り出しのみに使用するため、バックグラウンドのプリウォーム中であっても待機しない。
+    public func convertWithClauses(
+        segments: [CompositionSegment],
+        context: InputContext = .empty
+    ) -> InitialConversionResult {
+        lock.lock()
+        let activeConverter = backend.converter
+        lock.unlock()
+
+        let safeContext = context.isSecureField ? .secure : context
+        return activeConverter.convertWithClausesFallback(segments: segments, context: safeContext)
+    }
+
+    /// 現在アクティブな変換器で注目文節の単一読みを再変換する。
+    public func reconvertClause(
+        reading: String,
+        context: InputContext = .empty
+    ) -> [ConversionCandidate] {
+        guard !reading.isEmpty else {
+            return []
+        }
+        lock.lock()
+        let activeConverter = backend.converter
+        lock.unlock()
+
+        let safeContext = context.isSecureField ? .secure : context
+        if let clauseAware = activeConverter as? any ClauseAwareConverter {
+            return clauseAware.reconvertClause(reading: reading, context: safeContext)
+        }
+        return activeConverter.convert(segments: [.kana(reading)], context: safeContext)
+    }
+
     /// 本番向けの標準 Hybrid 昇格変換器を生成する。
     /// - プリウォーム前・失敗時: `ContextRerankingConverter(base: AzooKeyConverter(preloadDictionary: ...))`
     /// - プリウォーム成功後: `ContextRerankingConverter(base: AzooKeyConverter(preloadDictionary: ..., zenzaiConfiguration: ...))`
     public static func makeDefaultHybrid(
         preloadDictionary: Bool = true,
         rerankingConfiguration: ContextRerankingConfiguration = .default,
+        clausePostProcessor: any ClausePostProcessor = NoOpClausePostProcessor(),
         modelURLResolver: @escaping @Sendable () -> URL? = { ZenzaiModelLocator.resolveModelURL() },
         zenzaiConfigurationBuilder: @escaping @Sendable (URL) -> ZenzaiConfiguration = { ZenzaiConfiguration(modelURL: $0) },
         warmupQueue: DispatchQueue = DispatchQueue(
@@ -184,7 +218,8 @@ public final class WarmupPromotingConverter: ContextAwareConverter, @unchecked S
         let fallbackBase = AzooKeyConverter(preloadDictionary: preloadDictionary)
         let fallbackConverter = ContextRerankingConverter(
             base: fallbackBase,
-            configuration: rerankingConfiguration
+            configuration: rerankingConfiguration,
+            clausePostProcessor: clausePostProcessor
         )
 
         return WarmupPromotingConverter(
@@ -205,7 +240,8 @@ public final class WarmupPromotingConverter: ContextAwareConverter, @unchecked S
             }
             return ContextRerankingConverter(
                 base: zenzaiBase,
-                configuration: rerankingConfiguration
+                configuration: rerankingConfiguration,
+                clausePostProcessor: clausePostProcessor
             )
         }
     }

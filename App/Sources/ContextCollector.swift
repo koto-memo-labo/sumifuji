@@ -150,6 +150,7 @@ final class ContextCollector: @unchecked Sendable {
     func collectAsync(
         appSnapshot: FrontmostAppSnapshot,
         isSecureEventInput: Bool,
+        markedText: String? = nil,
         historyFallbackProvider: @escaping @Sendable () -> String?,
         budgetSeconds: TimeInterval = ContextCollector.defaultBudgetSeconds,
         completion: @escaping @Sendable (ContextAssemblyResult) -> Void
@@ -164,6 +165,7 @@ final class ContextCollector: @unchecked Sendable {
                 isAccessibilityTrusted: AXIsProcessTrusted(),
                 isSecureEventInputEnabled: true,
                 textObservation: .unavailable,
+                markedText: nil,
                 elapsedMilliseconds: elapsedMilliseconds(since: startTime)
             )
             completion(ContextAssembler.assemble(observation: observation, historyFallbackText: nil))
@@ -236,6 +238,7 @@ final class ContextCollector: @unchecked Sendable {
             }
             let observation = self.performAXCollection(
                 appSnapshot: appSnapshot,
+                markedText: markedText,
                 startTime: startTime,
                 deadline: deadline
             )
@@ -298,6 +301,7 @@ final class ContextCollector: @unchecked Sendable {
 
     private func performAXCollection(
         appSnapshot: FrontmostAppSnapshot,
+        markedText: String?,
         startTime: CFAbsoluteTime,
         deadline: CFAbsoluteTime
     ) -> ContextObservation {
@@ -407,6 +411,7 @@ final class ContextCollector: @unchecked Sendable {
             inspectedElementRoles: inspectedChain.roles,
             rawWindowTitle: rawWindowTitle,
             textObservation: textObservation,
+            markedText: markedText,
             manualAccessibilityApplied: manualAXApplied,
             usedPartialRangeFetch: usedPartialRange,
             elapsedMilliseconds: elapsedMilliseconds(since: startTime)

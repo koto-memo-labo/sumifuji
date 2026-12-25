@@ -49,6 +49,8 @@ public struct ContextObservation: Equatable, Sendable {
     public let inspectedElementRoles: [AXElementRoleInfo]
     public let rawWindowTitle: String?
     public let textObservation: AXTextObservation
+    /// 現在変換中の未確定文字列（AX テキスト末尾／先頭への混入を剥離するために使用）。
+    public let markedText: String?
     public let manualAccessibilityApplied: Bool
     public let usedPartialRangeFetch: Bool
     public let elapsedMilliseconds: Double
@@ -61,6 +63,7 @@ public struct ContextObservation: Equatable, Sendable {
         inspectedElementRoles: [AXElementRoleInfo] = [],
         rawWindowTitle: String? = nil,
         textObservation: AXTextObservation = .unavailable,
+        markedText: String? = nil,
         manualAccessibilityApplied: Bool = false,
         usedPartialRangeFetch: Bool = false,
         elapsedMilliseconds: Double = 0
@@ -72,6 +75,7 @@ public struct ContextObservation: Equatable, Sendable {
         self.inspectedElementRoles = inspectedElementRoles
         self.rawWindowTitle = rawWindowTitle
         self.textObservation = textObservation
+        self.markedText = markedText
         self.manualAccessibilityApplied = manualAccessibilityApplied
         self.usedPartialRangeFetch = usedPartialRangeFetch
         self.elapsedMilliseconds = elapsedMilliseconds
@@ -286,6 +290,7 @@ public enum ContextAssembler {
                 let slice = ContextTextExtractor.extract(
                     from: rawText,
                     selectedUTF16Range: selectedRange,
+                    excludingMarkedText: observation.markedText,
                     maxPrecedingLength: maxPrecedingLength,
                     maxFollowingLength: maxFollowingLength
                 )

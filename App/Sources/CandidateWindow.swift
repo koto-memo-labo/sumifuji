@@ -28,6 +28,7 @@ final class CandidateWindow {
     private let panel: NonActivatingPanel
     private let effectView: NSVisualEffectView
     private let stackView: NSStackView
+    private var activeSpaceObserver: NSObjectProtocol?
 
     private init() {
         let initialFrame = NSRect(x: 0, y: 0, width: Layout.minWidth, height: Layout.rowHeight)
@@ -45,7 +46,8 @@ final class CandidateWindow {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.ignoresMouseEvents = true
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
+        panel.animationBehavior = .none
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle, .transient]
 
         let effectView = NSVisualEffectView(frame: initialFrame)
         effectView.material = .popover
@@ -82,13 +84,29 @@ final class CandidateWindow {
         self.panel = panel
         self.effectView = effectView
         self.stackView = stackView
+
+        self.activeSpaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.hide()
+        }
     }
 
-    /// 候補リストと選択インデックスを描画し、クライアントのカーソル近傍（異常時はフォールバック位置）へ表示する。
+    deinit {
+        if let activeSpaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(activeSpaceObserver)
+        }
+    }
+
+    /// 候補リストと選択インデックスを描画し、注目文節先頭（`anchorUTF16Offset`）→ 未確定先頭（`0`）
+    /// → マウスカーソル近傍 → メインスクリーン下部中央の 4 段フォールバックで画面内へ表示する。
     func show(
         candidates: [ConversionCandidate],
         selectedIndex: Int,
-        client: (any IMKTextInput)?
+        client: (any IMKTextInput)?,
+        anchorUTF16Offset: Int = 0
     ) {
         guard !candidates.isEmpty else {
             hide()
@@ -108,7 +126,7 @@ final class CandidateWindow {
             totalCount: candidates.count
         )
 
-        let caretRect = fetchCaretRect(from: client)
+        let caretRect = fetchCaretRect(from: client, anchorUTF16Offset: anchorUTF16Offset)
         let origin = resolvePanelOrigin(caretRect: caretRect, panelSize: panelSize)
         panel.setFrame(NSRect(origin: origin, size: panelSize), display: true)
         panel.orderFrontRegardless()
@@ -230,17 +248,34 @@ final class CandidateWindow {
 
     // MARK: - 座標取得と画面内フォールバック
 
-    private func fetchCaretRect(from client: (any IMKTextInput)?) -> NSRect? {
+    private func fetchCaretRect(
+        from client: (any IMKTextInput)?,
+        anchorUTF16Offset: Int
+    ) -> NSRect? {
         guard let client else {
             return nil
         }
 
-        var lineRect = NSRect.zero
-        _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
-        guard isValidCaretRect(lineRect) else {
+        // フォールバック 1: 注目文節先頭（anchorUTF16Offset）
+        let safeOffset = max(0, anchorUTF16Offset)
+        var primaryRect = NSRect.zero
+        _ = client.attributes(forCharacterIndex: safeOffset, lineHeightRectangle: &primaryRect)
+        if isValidCaretRect(primaryRect) {
+            return primaryRect
+        }
+
+        guard safeOffset > 0 else {
             return nil
         }
-        return lineRect
+
+        // フォールバック 2: 未確定文字列先頭（index = 0）
+        var fallbackRect = NSRect.zero
+        _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &fallbackRect)
+        if isValidCaretRect(fallbackRect) {
+            return fallbackRect
+        }
+
+        return nil
     }
 
     private func isValidCaretRect(_ rect: NSRect) -> Bool {
@@ -253,7 +288,7 @@ final class CandidateWindow {
         guard rect.size.width >= 0, rect.size.height >= 0 else {
             return false
         }
-        // Chrome / Electron / ターミナル等で失敗時に返りやすい (0, 0, 0, 0) や極小矩形を除外する。
+        // Chrome / Electron / ターミナル等で失敗時に返りやすい (0, 0, 0, 0) や原点付近の極小矩形を除外する。
         if rect == .zero {
             return false
         }
@@ -261,11 +296,8 @@ final class CandidateWindow {
             return false
         }
 
-        let probePoint = NSPoint(x: rect.minX, y: rect.minY)
-        return NSScreen.screens.contains { screen in
-            let expanded = screen.visibleFrame.insetBy(dx: -Layout.screenMargin, dy: -Layout.screenMargin)
-            return expanded.contains(probePoint) || expanded.intersects(rect)
-        }
+        // 画面外矩形を除外し、resolvePanelOrigin 側のスクリーン解決と判定条件を一致させる。
+        return screenContaining(rect: rect) != nil
     }
 
     private func resolvePanelOrigin(caretRect: NSRect?, panelSize: NSSize) -> NSPoint {

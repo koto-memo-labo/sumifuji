@@ -325,16 +325,39 @@ public struct AlphanumericComposition: Equatable, Sendable {
     }
 }
 
+/// 変換セッションの表示・副作用モード。
+public enum ConversionPresentationMode: Equatable, Hashable, Sendable {
+    /// 既存の単一候補リスト互換モード（`applyCandidates(_:)` 経由）。
+    case legacy
+    /// 文節フォーカス対応モード（`applyInitialConversion(_:)` 経由）。
+    case clause
+}
+
 /// 変換中状態のデータ。
 public struct ConversionSession: Equatable, Sendable {
+    /// 文節伸縮操作の実行計画。
+    public struct ClauseResizePlan: Equatable, Hashable, Sendable {
+        public let clauseIndex: Int
+        public let focusedReading: String
+        public let trailingKanaReading: String?
+        public let clausesSnapshot: [ConversionClause]
+        public let revision: UInt64
+    }
+
     /// 変換開始前の未確定区間（Esc / Backspace での復元用）。
     public let originalSegments: [CompositionSegment]
     /// 変換開始前の生ローマ字対応付きエントリ列（種別変換および Esc / Backspace 復元用）。
     public let originalEntries: [CompositionEntry]
-    /// 変換候補リスト（空にはならない不変条件を維持）。
-    public private(set) var candidates: [ConversionCandidate]
-    /// 現在選択中の候補インデックス。
-    public private(set) var selectedIndex: Int
+    /// 文節配列（空にはならない不変条件を維持）。
+    public private(set) var clauses: [ConversionClause]
+    /// 現在フォーカス中の文節インデックス（常に `clauses.indices` 内）。
+    public private(set) var focusedClauseIndex: Int
+    /// 候補ウィンドウが表示中（または表示要求済み）かどうか。
+    public private(set) var isCandidateListVisible: Bool
+    /// 文節構成の変更世代（初回反映・文節伸縮ごとにインクリメント）。
+    public private(set) var clauseRevision: UInt64
+    /// 副作用の出力モード（旧互換 `.legacy` または文節対応 `.clause`）。
+    public private(set) var presentationMode: ConversionPresentationMode
     /// F6〜F10 / Ctrl+J/K/L による種別変換が適用中の場合はその情報（通常変換中は `nil`）。
     public private(set) var activeTransform: ActiveTransform?
 
@@ -343,7 +366,8 @@ public struct ConversionSession: Equatable, Sendable {
         candidates: [ConversionCandidate],
         selectedIndex: Int = 0,
         originalEntries: [CompositionEntry]? = nil,
-        activeTransform: ActiveTransform? = nil
+        activeTransform: ActiveTransform? = nil,
+        isCandidateListVisible: Bool? = nil
     ) {
         let resolvedEntries = originalEntries ?? [CompositionEntry].fromSegments(originalSegments)
         self.originalEntries = resolvedEntries
@@ -352,13 +376,30 @@ public struct ConversionSession: Equatable, Sendable {
         let effectiveCandidates = candidates.isEmpty
             ? [ConversionCandidate(text: fallbackText, reading: fallbackText)]
             : candidates
-        self.candidates = effectiveCandidates
-        if selectedIndex >= 0 && selectedIndex < effectiveCandidates.count {
-            self.selectedIndex = selectedIndex
-        } else {
-            self.selectedIndex = 0
-        }
+        let clampedIndex = effectiveCandidates.indices.contains(selectedIndex) ? selectedIndex : 0
+        let primarySurface = effectiveCandidates[clampedIndex].text
+        let singleClause = ConversionClause(
+            reading: fallbackText,
+            originalSurface: primarySurface,
+            kind: .kana,
+            candidates: effectiveCandidates,
+            selectedIndex: clampedIndex,
+            candidatesState: .loaded
+        )
+        self.clauses = [singleClause]
+        self.focusedClauseIndex = 0
+        self.isCandidateListVisible = isCandidateListVisible ?? (activeTransform == nil)
+        self.clauseRevision = 0
+        self.presentationMode = .legacy
         self.activeTransform = activeTransform
+    }
+
+    /// 初回一括変換の非同期結果がまだ到着していない待機状態かどうか。
+    public var isAwaitingInitialConversion: Bool {
+        presentationMode == .legacy
+            && clauseRevision == 0
+            && activeTransform == nil
+            && !isCandidateListVisible
     }
 
     /// 変換前の元の未確定文字列。
@@ -366,40 +407,384 @@ public struct ConversionSession: Equatable, Sendable {
         originalSegments.joinedText
     }
 
-    /// 現在選択中の候補。
+    /// 現在フォーカス中の文節。
+    public var focusedClause: ConversionClause {
+        if clauses.indices.contains(focusedClauseIndex) {
+            return clauses[focusedClauseIndex]
+        }
+        return clauses.first ?? ConversionClause(reading: originalText, originalSurface: originalText)
+    }
+
+    /// 現在フォーカス中（または単一文節）の変換候補リスト（後方互換プロパティ）。
+    public var candidates: [ConversionCandidate] {
+        focusedClause.candidates
+    }
+
+    /// 現在フォーカス中（または単一文節）の選択中候補インデックス（後方互換プロパティ）。
+    public var selectedIndex: Int {
+        focusedClause.selectedIndex
+    }
+
+    /// 現在選択中の候補（注目文節の選択候補）。
     public var currentCandidate: ConversionCandidate? {
-        guard candidates.indices.contains(selectedIndex) else {
+        guard clauses.indices.contains(focusedClauseIndex) else {
             return nil
         }
-        return candidates[selectedIndex]
+        return clauses[focusedClauseIndex].currentCandidate
     }
 
-    /// 現在選択中の候補テキスト（万一取得できない場合は元の文字列へフォールバック）。
+    /// 現在選択中の全表記を連結した文字列。
     public var currentText: String {
-        currentCandidate?.text ?? originalText
-    }
-
-    /// 次の候補へ選択を移動する（末尾なら先頭へ戻る）。
-    mutating func selectNext() {
-        guard !candidates.isEmpty else { return }
-        selectedIndex = (selectedIndex + 1) % candidates.count
-    }
-
-    /// 前の候補へ選択を移動する（先頭なら末尾へ戻る）。
-    mutating func selectPrevious() {
-        guard !candidates.isEmpty else { return }
-        selectedIndex = (selectedIndex - 1 + candidates.count) % candidates.count
-    }
-
-    /// 変換エンジンから受け取った候補リストで差し替える（空配列時は元文字列へフォールバック）。
-    mutating func updateCandidates(_ newCandidates: [ConversionCandidate]) {
-        if newCandidates.isEmpty {
-            let fallbackText = originalText
-            candidates = [ConversionCandidate(text: fallbackText, reading: fallbackText)]
-        } else {
-            candidates = newCandidates
+        guard !clauses.isEmpty else {
+            return originalText
         }
-        selectedIndex = 0
+        return clauses.map(\.surface).joined()
+    }
+
+    /// 候補ウィンドウをアンカーすべき注目文節先頭の UTF-16 オフセット。
+    public var anchorUTF16Offset: Int {
+        guard clauses.indices.contains(focusedClauseIndex) else {
+            return 0
+        }
+        var offset = 0
+        for index in 0..<focusedClauseIndex {
+            offset += clauses[index].surface.utf16.count
+        }
+        return offset
+    }
+
+    /// App 層の `setMarkedText` へ渡す属性付き未確定文字列モデル。
+    public var markedTextPresentation: MarkedTextPresentation {
+        let spans = clauses.enumerated().map { index, clause in
+            MarkedTextSpan(
+                text: clause.surface,
+                isFocused: (index == focusedClauseIndex),
+                clauseIndex: index
+            )
+        }
+        let anchor = anchorUTF16Offset
+        let focusedLength = focusedClause.surface.utf16.count
+        return MarkedTextPresentation(
+            spans: spans,
+            selectionUTF16Offset: anchor + focusedLength,
+            anchorUTF16Offset: anchor
+        )
+    }
+
+    /// 注目文節の次の候補へ選択を移動する（末尾なら先頭へ戻る）。
+    mutating func selectNext() {
+        guard clauses.indices.contains(focusedClauseIndex) else { return }
+        clauses[focusedClauseIndex].selectNext()
+    }
+
+    /// 注目文節の前の候補へ選択を移動する（先頭なら末尾へ戻る）。
+    mutating func selectPrevious() {
+        guard clauses.indices.contains(focusedClauseIndex) else { return }
+        clauses[focusedClauseIndex].selectPrevious()
+    }
+
+    /// 変換エンジンから受け取った単一候補リストで差し替える（旧互換 `applyCandidates` 用）。
+    mutating func updateCandidates(_ newCandidates: [ConversionCandidate]) {
+        let fallbackText = originalText
+        let effective = newCandidates.isEmpty
+            ? [ConversionCandidate(text: fallbackText, reading: fallbackText)]
+            : newCandidates
+        let primarySurface = effective[0].text
+        clauses = [
+            ConversionClause(
+                reading: fallbackText,
+                originalSurface: primarySurface,
+                kind: .kana,
+                candidates: effective,
+                selectedIndex: 0,
+                candidatesState: .loaded
+            ),
+        ]
+        focusedClauseIndex = 0
+        isCandidateListVisible = true
+        presentationMode = .legacy
+        clauseRevision &+= 1
+    }
+
+    /// 初回一括変換の文節分割結果を反映する。
+    /// - 単一文節時: 初回から候補ウィンドウを表示（`isCandidateListVisible = true`）。
+    /// - 複数文節時: 太下線＋細下線の一括表示のみ行い、候補ウィンドウは閉じたまま開始（`isCandidateListVisible = false`）。
+    mutating func applyInitialConversion(_ result: InitialConversionResult) {
+        let fallbackText = originalText
+        let resolvedClauses: [ConversionClause]
+
+        if !result.clauses.isEmpty,
+           result.clauses.map(\.reading).joined() == fallbackText {
+            if result.clauses.count == 1,
+               result.clauses[0].kind == .kana,
+               !result.fullCandidates.isEmpty {
+                var single = result.clauses[0]
+                if single.candidatesState != .loaded {
+                    single.applyCandidates(result.fullCandidates, preservingCurrentSurface: true)
+                }
+                resolvedClauses = [single]
+            } else {
+                resolvedClauses = result.clauses
+            }
+        } else {
+            let fallbackCandidates = result.fullCandidates.isEmpty
+                ? [ConversionCandidate(text: fallbackText, reading: fallbackText)]
+                : result.fullCandidates
+            let primarySurface = fallbackCandidates[0].text
+            resolvedClauses = [
+                ConversionClause(
+                    reading: fallbackText,
+                    originalSurface: primarySurface,
+                    kind: .kana,
+                    candidates: fallbackCandidates,
+                    selectedIndex: 0,
+                    candidatesState: .loaded
+                ),
+            ]
+        }
+
+        clauses = resolvedClauses
+        focusedClauseIndex = 0
+        isCandidateListVisible = (resolvedClauses.count <= 1)
+        presentationMode = .clause
+        clauseRevision &+= 1
+    }
+
+    /// 注目文節を 1 つ左へ移動する（先頭なら `false`）。
+    mutating func moveFocusLeft() -> Bool {
+        guard focusedClauseIndex > 0 else {
+            return false
+        }
+        if clauses.indices.contains(focusedClauseIndex),
+           clauses[focusedClauseIndex].candidatesState == .loading {
+            clauses[focusedClauseIndex].candidatesState = .initialOnly
+        }
+        focusedClauseIndex -= 1
+        presentationMode = .clause
+        return true
+    }
+
+    /// 注目文節を 1 つ右へ移動する（末尾なら `false`）。
+    mutating func moveFocusRight() -> Bool {
+        guard focusedClauseIndex + 1 < clauses.count else {
+            return false
+        }
+        if clauses.indices.contains(focusedClauseIndex),
+           clauses[focusedClauseIndex].candidatesState == .loading {
+            clauses[focusedClauseIndex].candidatesState = .initialOnly
+        }
+        focusedClauseIndex += 1
+        presentationMode = .clause
+        return true
+    }
+
+    /// 注目文節の候補取得状態を `.loading` へマークする。
+    mutating func markFocusedClauseLoading() {
+        guard clauses.indices.contains(focusedClauseIndex) else { return }
+        clauses[focusedClauseIndex].candidatesState = .loading
+    }
+
+    /// 候補ウィンドウの表示状態を有効にする。
+    mutating func showCandidateList() {
+        isCandidateListVisible = true
+    }
+
+    /// 注目文節の非同期再変換（プリフェッチ・候補展開）の結果を反映する。
+    /// 表示中の `surface` は固定し、`originalSurface` を保持しつつ候補リストのみ更新する。
+    @discardableResult
+    mutating func applyClauseCandidates(
+        _ newCandidates: [ConversionCandidate],
+        forClauseIndex clauseIndex: Int,
+        reading: String,
+        revision: UInt64
+    ) -> Bool {
+        guard activeTransform == nil,
+              revision == clauseRevision,
+              clauses.indices.contains(clauseIndex),
+              clauses[clauseIndex].reading == reading else {
+            return false
+        }
+        clauses[clauseIndex].applyCandidates(newCandidates, preservingCurrentSurface: true)
+        return true
+    }
+
+    /// 注目文節の読みを 1 文字縮める（`Shift + ←`）。最小長 1 文字または固定英字区間は No-op（`nil`）。
+    mutating func shrinkFocusedClause() -> ClauseResizePlan? {
+        guard activeTransform == nil,
+              presentationMode == .clause,
+              clauses.indices.contains(focusedClauseIndex) else {
+            return nil
+        }
+        let target = clauses[focusedClauseIndex]
+        guard target.kind == .kana, target.reading.count > 1 else {
+            return nil
+        }
+
+        var shrunkReading = target.reading
+        guard let pushedChar = shrunkReading.popLast() else {
+            return nil
+        }
+
+        let trailingRange = contiguousTrailingKanaRange(after: focusedClauseIndex)
+        let existingTrailingReading = clauses[trailingRange].map(\.reading).joined()
+        let combinedTrailingReading = String(pushedChar) + existingTrailingReading
+
+        let newFocusedClause = ConversionClause(
+            reading: shrunkReading,
+            originalSurface: shrunkReading,
+            kind: .kana,
+            candidates: [ConversionCandidate(text: shrunkReading, reading: shrunkReading)],
+            selectedIndex: 0,
+            candidatesState: .loading
+        )
+        let pendingTrailingClause = ConversionClause(
+            reading: combinedTrailingReading,
+            originalSurface: combinedTrailingReading,
+            kind: .kana,
+            candidates: [ConversionCandidate(text: combinedTrailingReading, reading: combinedTrailingReading)],
+            selectedIndex: 0,
+            candidatesState: .loading
+        )
+
+        clauses[focusedClauseIndex] = newFocusedClause
+        clauses.replaceSubrange(trailingRange, with: [pendingTrailingClause])
+        presentationMode = .clause
+        clauseRevision &+= 1
+
+        return ClauseResizePlan(
+            clauseIndex: focusedClauseIndex,
+            focusedReading: shrunkReading,
+            trailingKanaReading: combinedTrailingReading,
+            clausesSnapshot: clauses,
+            revision: clauseRevision
+        )
+    }
+
+    /// 注目文節の読みを 1 文字伸ばす（`Shift + →`）。末尾や右隣が固定英字区間の場合は No-op（`nil`）。
+    mutating func expandFocusedClause() -> ClauseResizePlan? {
+        guard activeTransform == nil,
+              presentationMode == .clause,
+              clauses.indices.contains(focusedClauseIndex),
+              focusedClauseIndex + 1 < clauses.count else {
+            return nil
+        }
+        let target = clauses[focusedClauseIndex]
+        let nextClause = clauses[focusedClauseIndex + 1]
+        guard target.kind == .kana,
+              nextClause.kind == .kana,
+              let pulledChar = nextClause.reading.first else {
+            return nil
+        }
+
+        let expandedReading = target.reading + String(pulledChar)
+        let trailingRange = contiguousTrailingKanaRange(after: focusedClauseIndex)
+        let combinedBefore = clauses[trailingRange].map(\.reading).joined()
+        let remainingTrailing = String(combinedBefore.dropFirst())
+
+        let newFocusedClause = ConversionClause(
+            reading: expandedReading,
+            originalSurface: expandedReading,
+            kind: .kana,
+            candidates: [ConversionCandidate(text: expandedReading, reading: expandedReading)],
+            selectedIndex: 0,
+            candidatesState: .loading
+        )
+
+        clauses[focusedClauseIndex] = newFocusedClause
+        if remainingTrailing.isEmpty {
+            clauses.removeSubrange(trailingRange)
+        } else {
+            let pendingTrailingClause = ConversionClause(
+                reading: remainingTrailing,
+                originalSurface: remainingTrailing,
+                kind: .kana,
+                candidates: [ConversionCandidate(text: remainingTrailing, reading: remainingTrailing)],
+                selectedIndex: 0,
+                candidatesState: .loading
+            )
+            clauses.replaceSubrange(trailingRange, with: [pendingTrailingClause])
+        }
+
+        presentationMode = .clause
+        clauseRevision &+= 1
+
+        return ClauseResizePlan(
+            clauseIndex: focusedClauseIndex,
+            focusedReading: expandedReading,
+            trailingKanaReading: remainingTrailing.isEmpty ? nil : remainingTrailing,
+            clausesSnapshot: clauses,
+            revision: clauseRevision
+        )
+    }
+
+    /// 文節伸縮後の非同期再変換・残余再分割結果を反映する。
+    @discardableResult
+    mutating func applyResizedClauses(
+        focusedCandidates: [ConversionCandidate],
+        trailingClauses: [ConversionClause],
+        forClauseIndex clauseIndex: Int,
+        focusedReading: String,
+        trailingKanaReading: String?,
+        revision: UInt64
+    ) -> Bool {
+        guard activeTransform == nil,
+              revision == clauseRevision,
+              clauseIndex == focusedClauseIndex,
+              clauses.indices.contains(clauseIndex),
+              clauses[clauseIndex].reading == focusedReading else {
+            return false
+        }
+
+        let effectiveFocused = focusedCandidates.isEmpty
+            ? [ConversionCandidate(text: focusedReading, reading: focusedReading)]
+            : focusedCandidates
+        let newPrimarySurface = effectiveFocused[0].text
+        clauses[clauseIndex] = ConversionClause(
+            reading: focusedReading,
+            originalSurface: newPrimarySurface,
+            kind: .kana,
+            candidates: effectiveFocused,
+            selectedIndex: 0,
+            candidatesState: .loaded
+        )
+
+        if let trailingKanaReading, !trailingKanaReading.isEmpty {
+            let pendingIndex = clauseIndex + 1
+            guard clauses.indices.contains(pendingIndex),
+                  clauses[pendingIndex].reading == trailingKanaReading else {
+                return true
+            }
+
+            let resolvedTrailing: [ConversionClause]
+            if !trailingClauses.isEmpty,
+               trailingClauses.map(\.reading).joined() == trailingKanaReading {
+                resolvedTrailing = trailingClauses
+            } else {
+                resolvedTrailing = [
+                    ConversionClause(
+                        reading: trailingKanaReading,
+                        originalSurface: trailingKanaReading,
+                        kind: .kana,
+                        candidates: [ConversionCandidate(text: trailingKanaReading, reading: trailingKanaReading)],
+                        selectedIndex: 0,
+                        candidatesState: .initialOnly
+                    ),
+                ]
+            }
+            clauses.replaceSubrange(pendingIndex..<(pendingIndex + 1), with: resolvedTrailing)
+        }
+
+        return true
+    }
+
+    /// `clauseIndex` の直後から次の `.alphanumeric` 手前（または配列末尾）までの連続かな文節範囲を返す。
+    private func contiguousTrailingKanaRange(after clauseIndex: Int) -> Range<Int> {
+        let start = clauseIndex + 1
+        var end = start
+        while end < clauses.count, clauses[end].kind == .kana {
+            end += 1
+        }
+        return start..<end
     }
 }
 

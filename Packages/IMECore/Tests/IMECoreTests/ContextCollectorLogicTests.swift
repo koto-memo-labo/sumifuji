@@ -371,4 +371,85 @@ struct ContextCollectorLogicTests {
         #expect(!ContextAssembler.isChromiumBundleIdentifier(""))
         #expect(!ContextAssembler.isChromiumBundleIdentifier(nil))
     }
+
+    // MARK: - 未確定文字列（markedText）の文脈混入剥離
+
+    @Test("AX テキストのカーソル境界に混入した未確定文字列を最大 1 回だけ安全に剥離する")
+    func stripsMarkedTextFromCursorBoundaryOnce() {
+        // 1. 空欄＋未確定のみ（Chrome / Gemini で末尾カーソル）→ 前後とも nil
+        let onlyMarked = "きょうはいいてんき"
+        let emptyAfterStrip = ContextTextExtractor.extract(
+            from: onlyMarked,
+            selectedUTF16Range: UTF16Range(location: onlyMarked.utf16.count, length: 0),
+            excludingMarkedText: onlyMarked
+        )
+        #expect(emptyAfterStrip.precedingText == nil)
+        #expect(emptyAfterStrip.followingText == nil)
+
+        // ContextAssembler でも emptyField 扱いとなり、履歴がなければ文脈なし・履歴があればフォールバックする
+        let geminiObs = ContextObservation(
+            appName: "Google Chrome",
+            bundleIdentifier: "com.google.Chrome",
+            isAccessibilityTrusted: true,
+            rawWindowTitle: "Google Gemini",
+            textObservation: .text(onlyMarked, selectedUTF16Range: UTF16Range(location: onlyMarked.utf16.count, length: 0)),
+            markedText: onlyMarked
+        )
+        let assembledNoHistory = ContextAssembler.assemble(observation: geminiObs, historyFallbackText: nil)
+        #expect(assembledNoHistory.context.precedingText == nil)
+        #expect(assembledNoHistory.context.followingText == nil)
+        #expect(assembledNoHistory.metrics.textFetchStatus == .emptyField)
+
+        // 2. 確定文＋未確定（カーソル末尾）→ 確定文のみを保持
+        let textWithPrefix = "明日は雨だがきょうはいいてんき"
+        let prefixStripped = ContextTextExtractor.extract(
+            from: textWithPrefix,
+            selectedUTF16Range: UTF16Range(location: textWithPrefix.utf16.count, length: 0),
+            excludingMarkedText: onlyMarked
+        )
+        #expect(prefixStripped.precedingText == "明日は雨だが")
+        #expect(prefixStripped.followingText == nil)
+
+        // 3. 同一文字列が直前にも存在する場合、1 回分だけ剥離し確定済み側は残す
+        let repeated = "きょうはきょうは"
+        let strippedOnce = ContextTextExtractor.extract(
+            from: repeated,
+            selectedUTF16Range: UTF16Range(location: repeated.utf16.count, length: 0),
+            excludingMarkedText: "きょうは"
+        )
+        #expect(strippedOnce.precedingText == "きょうは")
+
+        // 4. カーソルが未確定文字列の先頭を指している場合は followingText 先頭から 1 回だけ剥離
+        let leadingMarked = "きょうはいいてんきですね"
+        let followingStripped = ContextTextExtractor.extract(
+            from: leadingMarked,
+            selectedUTF16Range: UTF16Range(location: 0, length: 0),
+            excludingMarkedText: onlyMarked
+        )
+        #expect(followingStripped.precedingText == nil)
+        #expect(followingStripped.followingText == "ですね")
+
+        // 5. selectedUTF16Range.length > 0 で既に範囲選択が除外されている場合は二重剥離しない
+        let selectionText = "きょうはきょうはあと"
+        let selectedLen = "きょうは".utf16.count
+        let noDoubleStrip = ContextTextExtractor.extract(
+            from: selectionText,
+            selectedUTF16Range: UTF16Range(location: selectedLen, length: selectedLen),
+            excludingMarkedText: "きょうは"
+        )
+        #expect(noDoubleStrip.precedingText == "きょうは")
+        #expect(noDoubleStrip.followingText == "あと")
+
+        // 6. 機密入力欄では markedText が渡されても常に .secure で遮断する
+        let secureObs = ContextObservation(
+            appName: "Google Chrome",
+            bundleIdentifier: "com.google.Chrome",
+            isAccessibilityTrusted: true,
+            isSecureEventInputEnabled: true,
+            textObservation: .text("secret", selectedUTF16Range: UTF16Range(location: 6, length: 0)),
+            markedText: "secret"
+        )
+        let secureResult = ContextAssembler.assemble(observation: secureObs, historyFallbackText: "履歴")
+        #expect(secureResult.context == .secure)
+    }
 }

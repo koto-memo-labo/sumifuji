@@ -2,17 +2,23 @@ import Foundation
 
 /// ステートマシンがコントローラ／UI側へ指示する副作用。
 public enum InputEffect: Equatable, Sendable {
-    /// 未確定文字列の表示を更新する。
+    /// 未確定文字列の表示を更新する（未確定入力・種別変換・旧互換変換経路）。
     case updateMarkedText(String)
+    /// 文節ごとの太下線／細下線付き未確定文字列の表示を更新する。
+    case updateMarkedClauses(MarkedTextPresentation)
     /// 確定文字列をアプリへ挿入する。
     case commitText(String)
     /// 未確定文字列を消去する。
     case clearMarkedText
-    /// 変換エンジンへ候補取得を要求する。
+    /// 変換エンジンへ初回一括変換の候補取得を要求する。
     case requestConversion(segments: [CompositionSegment])
-    /// 変換候補リストおよび選択インデックスの表示を更新する。
+    /// 変換エンジンへ注目文節の再変換または文節伸縮再分割を要求する。
+    case requestClauseConversion(ClauseConversionRequest)
+    /// 変換候補リストおよび選択インデックスの表示を更新する（旧互換経路）。
     case updateCandidates([ConversionCandidate], selectedIndex: Int)
-    /// 候補ウィンドウを非表示にする（種別変換切替時など）。
+    /// 注目文節の候補リストおよび表示アンカー（UTF-16 オフセット）を更新する。
+    case updateClauseCandidates([ConversionCandidate], selectedIndex: Int, anchorUTF16Offset: Int)
+    /// 候補ウィンドウを非表示にする（複数文節の初回変換直後・種別変換切替時など）。
     case hideCandidates
 }
 
@@ -52,7 +58,7 @@ public struct InputStateMachine: Equatable, Sendable {
         }
     }
 
-    /// 変換エンジンから取得した候補リストを現在の変換セッションへ反映する。
+    /// 変換エンジンから取得した候補リストを現在の変換セッションへ反映する（旧互換 API）。
     /// 通常の漢字変換（`converting` かつ `activeTransform == nil`）以外で呼ばれた場合は
     /// 種別変換中の表示を上書きしないよう安全に無視し、空の `.handled([])` を返す。
     @discardableResult
@@ -66,6 +72,107 @@ public struct InputStateMachine: Equatable, Sendable {
             .updateMarkedText(session.currentText),
             .updateCandidates(session.candidates, selectedIndex: session.selectedIndex),
         ])
+    }
+
+    /// 初回一括変換の文節分割結果を現在の変換セッションへ反映する。
+    /// - 単一文節時: 初回から候補ウィンドウを表示する。
+    /// - 複数文節時: 太下線＋細下線の一括表示のみ行い、候補ウィンドウは閉じたままにする（2 回目 `Space` / `↓` で開く）。
+    @discardableResult
+    public mutating func applyInitialConversion(_ result: InitialConversionResult) -> InputAction {
+        guard case .converting(var session) = state, session.activeTransform == nil else {
+            return .handled([])
+        }
+        session.applyInitialConversion(result)
+        state = .converting(session)
+
+        var effects: [InputEffect] = [
+            .updateMarkedClauses(session.markedTextPresentation),
+        ]
+        if session.isCandidateListVisible {
+            let focused = session.focusedClause
+            effects.append(
+                .updateClauseCandidates(
+                    focused.candidates,
+                    selectedIndex: focused.selectedIndex,
+                    anchorUTF16Offset: session.anchorUTF16Offset
+                )
+            )
+        } else {
+            effects.append(.hideCandidates)
+        }
+        return .handled(effects)
+    }
+
+    /// 注目文節の非同期再変換（プリフェッチ・候補展開）の結果を反映する。
+    /// 表示中の `surface` は変更せず、候補リストのみ更新する。
+    @discardableResult
+    public mutating func applyClauseCandidates(
+        _ candidates: [ConversionCandidate],
+        forClauseIndex clauseIndex: Int,
+        reading: String,
+        revision: UInt64
+    ) -> InputAction {
+        guard case .converting(var session) = state,
+              session.applyClauseCandidates(
+                  candidates,
+                  forClauseIndex: clauseIndex,
+                  reading: reading,
+                  revision: revision
+              ) else {
+            return .handled([])
+        }
+        state = .converting(session)
+
+        guard session.isCandidateListVisible, clauseIndex == session.focusedClauseIndex else {
+            return .handled([])
+        }
+        let focused = session.focusedClause
+        return .handled([
+            .updateClauseCandidates(
+                focused.candidates,
+                selectedIndex: focused.selectedIndex,
+                anchorUTF16Offset: session.anchorUTF16Offset
+            ),
+        ])
+    }
+
+    /// 文節伸縮（`Shift + ←` / `Shift + →`）後の非同期再変換・残余再分割結果を反映する。
+    @discardableResult
+    public mutating func applyResizedClauses(
+        focusedCandidates: [ConversionCandidate],
+        trailingClauses: [ConversionClause],
+        forClauseIndex clauseIndex: Int,
+        focusedReading: String,
+        trailingKanaReading: String?,
+        revision: UInt64
+    ) -> InputAction {
+        guard case .converting(var session) = state,
+              session.applyResizedClauses(
+                  focusedCandidates: focusedCandidates,
+                  trailingClauses: trailingClauses,
+                  forClauseIndex: clauseIndex,
+                  focusedReading: focusedReading,
+                  trailingKanaReading: trailingKanaReading,
+                  revision: revision
+              ) else {
+            return .handled([])
+        }
+        state = .converting(session)
+
+        var effects: [InputEffect] = [
+            .updateMarkedClauses(session.markedTextPresentation),
+        ]
+        if session.isCandidateListVisible {
+            let focused = session.focusedClause
+            effects.append(
+                .updateClauseCandidates(
+                    focused.candidates,
+                    selectedIndex: focused.selectedIndex,
+                    anchorUTF16Offset: session.anchorUTF16Offset
+                )
+            )
+        }
+        return .handled(effects)
     }
 
     /// 状態を強制的に `idle` へリセットする（フォーカス喪失時などの安全復帰用）。
@@ -307,38 +414,46 @@ public struct InputStateMachine: Equatable, Sendable {
                     entries: session.originalEntries
                 )
             }
-            if event.modifiers.contains(.shift) {
-                session.selectPrevious()
-            } else {
-                session.selectNext()
-            }
-            state = .converting(session)
-            return .handled([
-                .updateMarkedText(session.currentText),
-                .updateCandidates(session.candidates, selectedIndex: session.selectedIndex),
-            ])
+            return handleCandidateNavigation(
+                direction: event.modifiers.contains(.shift) ? .previous : .next,
+                session: &session
+            )
 
         case .downArrow:
             if session.activeTransform != nil {
                 return .handled([])
             }
-            session.selectNext()
-            state = .converting(session)
-            return .handled([
-                .updateMarkedText(session.currentText),
-                .updateCandidates(session.candidates, selectedIndex: session.selectedIndex),
-            ])
+            return handleCandidateNavigation(direction: .next, session: &session)
 
         case .upArrow:
             if session.activeTransform != nil {
                 return .handled([])
             }
-            session.selectPrevious()
-            state = .converting(session)
-            return .handled([
-                .updateMarkedText(session.currentText),
-                .updateCandidates(session.candidates, selectedIndex: session.selectedIndex),
-            ])
+            return handleCandidateNavigation(direction: .previous, session: &session)
+
+        case .leftArrow:
+            if session.activeTransform != nil {
+                return .handled([])
+            }
+            if event.modifiers == .shift {
+                return handleClauseResize(direction: .shrink, session: &session)
+            }
+            if event.modifiers.isEmpty {
+                return handleClauseFocusMove(direction: .left, session: &session)
+            }
+            return .passThrough
+
+        case .rightArrow:
+            if session.activeTransform != nil {
+                return .handled([])
+            }
+            if event.modifiers == .shift {
+                return handleClauseResize(direction: .expand, session: &session)
+            }
+            if event.modifiers.isEmpty {
+                return handleClauseFocusMove(direction: .right, session: &session)
+            }
+            return .passThrough
 
         case .enter:
             let committed = session.currentText
@@ -380,9 +495,187 @@ public struct InputStateMachine: Equatable, Sendable {
                 return .handled([.commitText(committed)])
             }
 
-        case .character, .leftArrow, .rightArrow, .functionKey, .other:
+        case .character, .functionKey, .other:
             return .passThrough
         }
+    }
+
+    private enum CandidateNavigationDirection {
+        case next
+        case previous
+    }
+
+    private enum ClauseFocusDirection {
+        case left
+        case right
+    }
+
+    private enum ClauseResizeDirection {
+        case shrink
+        case expand
+    }
+
+    private mutating func handleCandidateNavigation(
+        direction: CandidateNavigationDirection,
+        session: inout ConversionSession
+    ) -> InputAction {
+        // 初回一括変換の非同期結果到着前は仮候補ウィンドウを出さず待機する。
+        if session.isAwaitingInitialConversion {
+            return .handled([])
+        }
+
+        if session.presentationMode == .legacy {
+            switch direction {
+            case .next:
+                session.selectNext()
+            case .previous:
+                session.selectPrevious()
+            }
+            state = .converting(session)
+            return .handled([
+                .updateMarkedText(session.currentText),
+                .updateCandidates(session.candidates, selectedIndex: session.selectedIndex),
+            ])
+        }
+
+        // 複数文節の初回一括表示直後など、候補ウィンドウが閉じている場合はまず注目文節の候補ウィンドウを開く。
+        if !session.isCandidateListVisible {
+            session.showCandidateList()
+            var effects: [InputEffect] = []
+            let focused = session.focusedClause
+            if focused.kind == .kana && focused.candidatesState == .initialOnly {
+                session.markFocusedClauseLoading()
+                effects.append(
+                    .requestClauseConversion(
+                        .reconvertFocusedClause(
+                            clauseIndex: session.focusedClauseIndex,
+                            reading: focused.reading,
+                            clauses: session.clauses,
+                            revision: session.clauseRevision
+                        )
+                    )
+                )
+            }
+            let updatedFocused = session.focusedClause
+            effects.append(
+                .updateClauseCandidates(
+                    updatedFocused.candidates,
+                    selectedIndex: updatedFocused.selectedIndex,
+                    anchorUTF16Offset: session.anchorUTF16Offset
+                )
+            )
+            state = .converting(session)
+            return .handled(effects)
+        }
+
+        switch direction {
+        case .next:
+            session.selectNext()
+        case .previous:
+            session.selectPrevious()
+        }
+        state = .converting(session)
+        let focused = session.focusedClause
+        return .handled([
+            .updateMarkedClauses(session.markedTextPresentation),
+            .updateClauseCandidates(
+                focused.candidates,
+                selectedIndex: focused.selectedIndex,
+                anchorUTF16Offset: session.anchorUTF16Offset
+            ),
+        ])
+    }
+
+    private mutating func handleClauseFocusMove(
+        direction: ClauseFocusDirection,
+        session: inout ConversionSession
+    ) -> InputAction {
+        let moved: Bool
+        switch direction {
+        case .left:
+            moved = session.moveFocusLeft()
+        case .right:
+            moved = session.moveFocusRight()
+        }
+        guard moved else {
+            return .handled([])
+        }
+
+        var effects: [InputEffect] = []
+        let focused = session.focusedClause
+        // 判断 1（案 A）: 未取得文節（.initialOnly）へ移動した直後にバックグラウンド再変換（候補プリフェッチ）を開始する。
+        if focused.kind == .kana && focused.candidatesState == .initialOnly {
+            session.markFocusedClauseLoading()
+            effects.append(
+                .requestClauseConversion(
+                    .reconvertFocusedClause(
+                        clauseIndex: session.focusedClauseIndex,
+                        reading: focused.reading,
+                        clauses: session.clauses,
+                        revision: session.clauseRevision
+                    )
+                )
+            )
+        }
+
+        effects.append(.updateMarkedClauses(session.markedTextPresentation))
+
+        if session.isCandidateListVisible {
+            let updatedFocused = session.focusedClause
+            effects.append(
+                .updateClauseCandidates(
+                    updatedFocused.candidates,
+                    selectedIndex: updatedFocused.selectedIndex,
+                    anchorUTF16Offset: session.anchorUTF16Offset
+                )
+            )
+        }
+
+        state = .converting(session)
+        return .handled(effects)
+    }
+
+    private mutating func handleClauseResize(
+        direction: ClauseResizeDirection,
+        session: inout ConversionSession
+    ) -> InputAction {
+        let plan: ConversionSession.ClauseResizePlan?
+        switch direction {
+        case .shrink:
+            plan = session.shrinkFocusedClause()
+        case .expand:
+            plan = session.expandFocusedClause()
+        }
+        guard let plan else {
+            return .handled([])
+        }
+
+        state = .converting(session)
+        var effects: [InputEffect] = [
+            .requestClauseConversion(
+                .resizeClause(
+                    clauseIndex: plan.clauseIndex,
+                    focusedReading: plan.focusedReading,
+                    trailingKanaReading: plan.trailingKanaReading,
+                    clausesSnapshot: plan.clausesSnapshot,
+                    revision: plan.revision
+                )
+            ),
+            .updateMarkedClauses(session.markedTextPresentation),
+        ]
+
+        if session.isCandidateListVisible {
+            let focused = session.focusedClause
+            effects.append(
+                .updateClauseCandidates(
+                    focused.candidates,
+                    selectedIndex: focused.selectedIndex,
+                    anchorUTF16Offset: session.anchorUTF16Offset
+                )
+            )
+        }
+
+        return .handled(effects)
     }
 
     private mutating func beginConversion(
@@ -400,13 +693,13 @@ public struct InputStateMachine: Equatable, Sendable {
             candidates: [initialCandidate],
             selectedIndex: 0,
             originalEntries: entries,
-            activeTransform: nil
+            activeTransform: nil,
+            isCandidateListVisible: false
         )
         state = .converting(session)
         return .handled([
             .requestConversion(segments: segments),
             .updateMarkedText(session.currentText),
-            .updateCandidates(session.candidates, selectedIndex: session.selectedIndex),
         ])
     }
 

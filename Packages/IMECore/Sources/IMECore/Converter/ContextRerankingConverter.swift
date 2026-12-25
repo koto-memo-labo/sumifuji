@@ -67,16 +67,22 @@ public struct ContextRerankingConfiguration: Equatable, Hashable, Sendable {
 /// - 機密入力欄（`InputContext.isSecureField == true`）では文脈解析を完全にスキップする。
 /// - 取得文脈はメモリ上の一時処理のみで使用し、キャッシュ・ディスク保存・ログ出力は一切行わない。
 /// - 同スコア時はベース変換器の元の順序を維持する安定ソートを行う。
-public struct ContextRerankingConverter: ContextAwareConverter, Sendable {
+public struct ContextRerankingConverter: ClauseAwareConverter, Sendable {
     private let base: any ContextAwareConverter
     public let configuration: ContextRerankingConfiguration
+    private let clausePostProcessor: any ClausePostProcessor
+    private let dictionaryLookup: (any ClauseDictionaryLookup)?
 
     public init(
         base: any ContextAwareConverter,
-        configuration: ContextRerankingConfiguration = .default
+        configuration: ContextRerankingConfiguration = .default,
+        clausePostProcessor: any ClausePostProcessor = NoOpClausePostProcessor(),
+        dictionaryLookup: (any ClauseDictionaryLookup)? = nil
     ) {
         self.base = base
         self.configuration = configuration
+        self.clausePostProcessor = clausePostProcessor
+        self.dictionaryLookup = dictionaryLookup ?? (base as? any ClauseDictionaryLookup)
     }
 
     public func convert(
@@ -84,15 +90,108 @@ public struct ContextRerankingConverter: ContextAwareConverter, Sendable {
         context: InputContext = .empty
     ) -> [ConversionCandidate] {
         let baseCandidates = base.convert(segments: segments, context: context)
+        return rerankCandidates(baseCandidates, segments: segments, context: context)
+    }
 
+    /// 初回一括変換を実行し、リランク後の 1 位候補の文節境界を保持したうえで
+    /// オプトインの文節後処理フック（`ClausePostProcessor`）を適用する。
+    /// 機密入力欄（`context.isSecureField == true`）ではリランキングおよび後処理フックを完全にバイパスする。
+    public func convertWithClauses(
+        segments: [CompositionSegment],
+        context: InputContext = .empty
+    ) -> InitialConversionResult {
+        let safeContext = context.isSecureField ? .secure : context
+        let fullReading = segments.joinedText
+        guard !fullReading.isEmpty else {
+            return InitialConversionResult(clauses: [], fullCandidates: [])
+        }
+
+        if let segmentedProvider = base as? any SegmentedCandidateProvidingConverter {
+            let segmentedCandidates = segmentedProvider.convertWithSegmentedCandidates(
+                segments: segments,
+                context: safeContext
+            )
+            guard !segmentedCandidates.isEmpty else {
+                return InitialConversionResult(clauses: [], fullCandidates: [])
+            }
+
+            let baseCandidates = segmentedCandidates.map(\.candidate)
+            let orderedIndices = rerankedIndices(
+                for: baseCandidates,
+                segments: segments,
+                context: safeContext
+            )
+            let rerankedCandidates = orderedIndices.map { segmentedCandidates[$0].candidate }
+            guard let topIndex = orderedIndices.first else {
+                return InitialConversionResult(clauses: [], fullCandidates: rerankedCandidates)
+            }
+
+            var topClauses = segmentedCandidates[topIndex].clauses
+            if topClauses.count == 1, topClauses[0].kind == .kana {
+                topClauses[0] = ClauseSegmenter.makeFallbackSingleClause(
+                    reading: topClauses[0].reading,
+                    surface: topClauses[0].originalSurface,
+                    fullCandidates: rerankedCandidates
+                )
+            }
+
+            let postProcessed = ClausePostProcessorRunner.apply(
+                processor: clausePostProcessor,
+                clauses: topClauses,
+                inputContext: safeContext,
+                fullReading: fullReading,
+                dictionaryLookup: dictionaryLookup
+            )
+            return InitialConversionResult(clauses: postProcessed, fullCandidates: rerankedCandidates)
+        }
+
+        let baseResult = base.convertWithClausesFallback(segments: segments, context: safeContext)
+        let rerankedFull = rerankCandidates(
+            baseResult.fullCandidates,
+            segments: segments,
+            context: safeContext
+        )
+        var resolvedClauses = baseResult.clauses
+        if resolvedClauses.count == 1, resolvedClauses[0].kind == .kana, !rerankedFull.isEmpty {
+            resolvedClauses[0] = ClauseSegmenter.makeFallbackSingleClause(
+                reading: resolvedClauses[0].reading,
+                surface: rerankedFull[0].text,
+                fullCandidates: rerankedFull
+            )
+        }
+
+        let postProcessed = ClausePostProcessorRunner.apply(
+            processor: clausePostProcessor,
+            clauses: resolvedClauses,
+            inputContext: safeContext,
+            fullReading: fullReading,
+            dictionaryLookup: dictionaryLookup
+        )
+        return InitialConversionResult(clauses: postProcessed, fullCandidates: rerankedFull)
+    }
+
+    private func rerankCandidates(
+        _ baseCandidates: [ConversionCandidate],
+        segments: [CompositionSegment],
+        context: InputContext
+    ) -> [ConversionCandidate] {
+        let orderedIndices = rerankedIndices(for: baseCandidates, segments: segments, context: context)
+        return orderedIndices.map { baseCandidates[$0] }
+    }
+
+    private func rerankedIndices(
+        for baseCandidates: [ConversionCandidate],
+        segments: [CompositionSegment],
+        context: InputContext
+    ) -> [Int] {
         // 機密入力欄、または並べ替え対象が 0〜1 件のときは文脈解析を一切行わずそのまま返す。
         guard !context.isSecureField, baseCandidates.count > 1 else {
-            return baseCandidates
+            return Array(baseCandidates.indices)
         }
 
         let sources = buildContextSources(from: context)
         guard !sources.isEmpty else {
-            return baseCandidates
+            return Array(baseCandidates.indices)
         }
 
         // Shift 一時英数などで全候補に共通固定される英字区間は、部分一致の誤加点対象から除外する。
@@ -169,7 +268,7 @@ public struct ContextRerankingConverter: ContextAwareConverter, Sendable {
         }
 
         guard anyBoostApplied else {
-            return baseCandidates
+            return Array(baseCandidates.indices)
         }
 
         scoredCandidates.sort { lhs, rhs in
@@ -179,7 +278,7 @@ public struct ContextRerankingConverter: ContextAwareConverter, Sendable {
             return lhs.originalIndex < rhs.originalIndex
         }
 
-        return scoredCandidates.map(\.candidate)
+        return scoredCandidates.map(\.originalIndex)
     }
 
     // MARK: - 内部型
@@ -238,7 +337,7 @@ public struct ContextRerankingConverter: ContextAwareConverter, Sendable {
             }
         }
 
-        if !context.isHistoryFallback,
+        if (!context.isHistoryFallback || context.hasSessionFollowingContext),
            let following = ContextTextExtractor.trimFollowing(
                context.followingText,
                maxLength: configuration.maxFollowingScanLength

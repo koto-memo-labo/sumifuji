@@ -179,17 +179,15 @@ struct InputStateMachineTests {
         #expect(commitAction == .handled([.commitText("あk")]))
         #expect(enterSM.state == .idle)
 
-        // Space 変換開始: k を消さずに末尾へ残して変換へ渡す
+        // Space 変換開始: k を消さずに末尾へ残して変換へ渡す（初回変換到着まで仮候補ウィンドウは出さない）
         var spaceSM = InputStateMachine()
         spaceSM.typeCharacters("ak")
         let convertAction = spaceSM.handle(KeyEvent(key: .space))
         let expectedSegments: [CompositionSegment] = [.kana("あk")]
-        let expectedCandidate = ConversionCandidate(text: "あk", reading: "あk")
         #expect(
             convertAction == .handled([
                 .requestConversion(segments: expectedSegments),
                 .updateMarkedText("あk"),
-                .updateCandidates([expectedCandidate], selectedIndex: 0),
             ])
         )
         if case .converting(let session) = spaceSM.state {
@@ -258,12 +256,10 @@ struct InputStateMachineTests {
         // composingAlphanumeric から Space で converting へ遷移しセグメント構造を保持
         let spaceAction = sm.handle(KeyEvent(key: .space))
         let expectedSegments: [CompositionSegment] = [.kana("きょうは"), .alphanumeric("Git")]
-        let fallbackCandidate = ConversionCandidate(text: "きょうはGit", reading: "きょうはGit")
         #expect(
             spaceAction == .handled([
                 .requestConversion(segments: expectedSegments),
                 .updateMarkedText("きょうはGit"),
-                .updateCandidates([fallbackCandidate], selectedIndex: 0),
             ])
         )
 
@@ -486,12 +482,10 @@ struct InputStateMachineTests {
         // 種別変換中に Space を押すと元の未確定から漢字変換へ切り替わること
         let toKanji = sm.handle(KeyEvent(key: .space))
         let expectedSegments: [CompositionSegment] = [.kana("きょうは")]
-        let expectedInitial = ConversionCandidate(text: "きょうは", reading: "きょうは")
         #expect(
             toKanji == .handled([
                 .requestConversion(segments: expectedSegments),
                 .updateMarkedText("きょうは"),
-                .updateCandidates([expectedInitial], selectedIndex: 0),
             ])
         )
         let kanjiApplied = sm.applyCandidates([

@@ -4,7 +4,7 @@ import KanaKanjiConverterModuleWithDefaultDictionary
 /// `AzooKeyKanaKanjiConverter`（デフォルト辞書付き）をラップする変換アダプタ。
 /// オプションで `ZenzaiConfiguration` を注入でき、モデル未配置や読み込み失敗時は通常の辞書変換へ安全にフォールバックする。
 /// 機密入力欄（`InputContext.isSecureField == true`）では Zenzai を完全にバイパスし、文脈を一切渡さない。
-public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable {
+public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLookup, SegmentedCandidateProvidingConverter, @unchecked Sendable {
     /// Zenzai 用トピック文字列の最大文字数（`ZenzPromptBuilder` の上限 25 文字と整合）。
     internal static let maxTopicLength = 25
 
@@ -16,6 +16,7 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
     private let converter: KanaKanjiConverter
     private let baseOptions: ConvertRequestOptions
     private let zenzaiConfiguration: ZenzaiConfiguration?
+    private let clausePostProcessor: any ClausePostProcessor
     private let maxCandidateCount: Int
     private let lock = NSLock()
     private var isZenzaiDisabledByRuntimeFailure = false
@@ -23,11 +24,13 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
     public init(
         preloadDictionary: Bool = false,
         maxCandidateCount: Int = 10,
-        zenzaiConfiguration: ZenzaiConfiguration? = nil
+        zenzaiConfiguration: ZenzaiConfiguration? = nil,
+        clausePostProcessor: any ClausePostProcessor = NoOpClausePostProcessor()
     ) {
         let clampedCount = max(1, maxCandidateCount)
         self.maxCandidateCount = clampedCount
         self.zenzaiConfiguration = zenzaiConfiguration
+        self.clausePostProcessor = clausePostProcessor
         self.converter = KanaKanjiConverter.withDefaultDictionary(
             preloadDictionary: preloadDictionary
         )
@@ -141,6 +144,92 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
         return convertMixedSegments(normalized, fullReading: fullReading, context: context)
     }
 
+    /// 初回一括変換を実行し、文節分割済み結果（＋オプトイン後処理フック適用済み）を返す。
+    public func convertWithClauses(
+        segments: [CompositionSegment],
+        context: InputContext = .empty
+    ) -> InitialConversionResult {
+        let safeContext = context.isSecureField ? .secure : context
+        let segmentedCandidates = convertWithSegmentedCandidates(segments: segments, context: safeContext)
+        guard let primary = segmentedCandidates.first else {
+            return InitialConversionResult(clauses: [], fullCandidates: [])
+        }
+
+        let fullCandidates = segmentedCandidates.map(\.candidate)
+        var resolvedClauses = primary.clauses
+        if resolvedClauses.count == 1, resolvedClauses[0].kind == .kana {
+            resolvedClauses[0] = ClauseSegmenter.makeFallbackSingleClause(
+                reading: resolvedClauses[0].reading,
+                surface: resolvedClauses[0].originalSurface,
+                fullCandidates: fullCandidates
+            )
+        }
+
+        let postProcessed = ClausePostProcessorRunner.apply(
+            processor: clausePostProcessor,
+            clauses: resolvedClauses,
+            inputContext: safeContext,
+            fullReading: primary.candidate.reading,
+            dictionaryLookup: self
+        )
+        return InitialConversionResult(clauses: postProcessed, fullCandidates: fullCandidates)
+    }
+
+    /// 軽量辞書（Zenzai オフ・文脈なし）で単文節の同音候補を取得する（Step 3-3 後処理フック用）。
+    public func lookupDictionaryCandidates(
+        reading: String,
+        maxCount: Int = 10
+    ) -> [ConversionCandidate] {
+        guard !reading.isEmpty else {
+            return []
+        }
+        let clampedMax = max(1, maxCount)
+        lock.lock()
+        let execution = executeConversionLocked(reading: reading, options: baseOptions)
+        lock.unlock()
+
+        let texts = Self.extractFullInputCandidateTexts(
+            from: execution.result.mainResults,
+            for: execution.composingText,
+            fallbackReading: reading,
+            maxCount: clampedMax
+        )
+        return buildCandidateList(from: texts, fallbackReading: reading, limit: clampedMax)
+    }
+
+    /// 全文候補とそれぞれに対応する文節列を生成する（`ContextRerankingConverter` のリランク連携用）。
+    internal func convertWithSegmentedCandidates(
+        segments: [CompositionSegment],
+        context: InputContext
+    ) -> [SegmentedCandidate] {
+        let normalized = Self.normalizeSegments(segments)
+        guard !normalized.isEmpty else {
+            return []
+        }
+
+        let safeContext = context.isSecureField ? .secure : context
+        let fullReading = normalized.joinedText
+        let hasKanaSegment = normalized.contains { segment in
+            if case .kana = segment { return true }
+            return false
+        }
+        let hasAlphanumericSegment = normalized.contains { segment in
+            if case .alphanumeric = segment { return true }
+            return false
+        }
+
+        if !hasKanaSegment {
+            let candidate = ConversionCandidate(text: fullReading, reading: fullReading)
+            return [SegmentedCandidate(candidate: candidate, clauses: [.fixedAlphanumeric(fullReading)])]
+        }
+
+        if !hasAlphanumericSegment {
+            return convertKanaSegmentedCandidates(fullReading, context: safeContext)
+        }
+
+        return convertMixedSegmentedCandidates(normalized, fullReading: fullReading, context: safeContext)
+    }
+
     // MARK: - Zenzai オプション構築（テストから直接検証可能な純粋ロジック）
 
     internal static func resolveZenzaiMode(
@@ -179,7 +268,8 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
             )
         case .v3:
             let rightSideContext: String?
-            if configuration.enableRightSideContext && !context.isHistoryFallback {
+            if configuration.enableRightSideContext
+                && (!context.isHistoryFallback || context.hasSessionFollowingContext) {
                 rightSideContext = ContextTextExtractor.trimFollowing(
                     context.followingText,
                     maxLength: configuration.maxRightContextLength
@@ -340,7 +430,8 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
             precedingText: mergedPreceding,
             followingText: baseContext.followingText,
             isSecureField: false,
-            isHistoryFallback: baseContext.isHistoryFallback
+            isHistoryFallback: baseContext.isHistoryFallback,
+            hasSessionFollowingContext: baseContext.hasSessionFollowingContext
         )
     }
 
@@ -393,16 +484,14 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
         return remaining.isEmpty && remaining.input.isEmpty
     }
 
-    /// 変換結果から入力読み全体を消費する候補テキストのみを元順位のまま抽出する。
-    /// 全読みカバー候補が 1 件も存在しない場合は、後半欠落を防ぐため元の読みおよび全角カタカナへ安全にフォールバックする。
-    internal static func extractFullInputCandidateTexts(
+    /// 変換結果から入力読み全体を消費する `Candidate`（`data` 付き）のみを元順位のまま抽出する。
+    internal static func extractFullInputCandidates(
         from candidates: [Candidate],
         for composingText: ComposingText,
-        fallbackReading: String,
         maxCount: Int
-    ) -> [String] {
+    ) -> [Candidate] {
         let clampedMaxCount = max(1, maxCount)
-        var texts: [String] = []
+        var filtered: [Candidate] = []
         var seen = Set<String>()
 
         for candidate in candidates {
@@ -414,16 +503,32 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
             guard !text.isEmpty, seen.insert(text).inserted else {
                 continue
             }
-            texts.append(text)
-            if texts.count >= clampedMaxCount {
+            filtered.append(candidate)
+            if filtered.count >= clampedMaxCount {
                 break
             }
         }
+        return filtered
+    }
 
-        if texts.isEmpty {
+    /// 変換結果から入力読み全体を消費する候補テキストのみを元順位のまま抽出する。
+    /// 全読みカバー候補が 1 件も存在しない場合は、後半欠落を防ぐため元の読みおよび全角カタカナへ安全にフォールバックする。
+    internal static func extractFullInputCandidateTexts(
+        from candidates: [Candidate],
+        for composingText: ComposingText,
+        fallbackReading: String,
+        maxCount: Int
+    ) -> [String] {
+        let clampedMaxCount = max(1, maxCount)
+        let filtered = extractFullInputCandidates(
+            from: candidates,
+            for: composingText,
+            maxCount: clampedMaxCount
+        )
+        if filtered.isEmpty {
             return fallbackFullTexts(for: fallbackReading, maxCount: clampedMaxCount)
         }
-        return texts
+        return filtered.map(\.text)
     }
 
     internal static func fallbackFullTexts(for reading: String, maxCount: Int) -> [String] {
@@ -468,7 +573,7 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
         }
     }
 
-    private func convertKanaTexts(_ reading: String, context: InputContext) -> [String] {
+    private func convertKanaRawCandidates(_ reading: String, context: InputContext) -> [Candidate] {
         guard !reading.isEmpty else {
             return []
         }
@@ -494,12 +599,179 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
             execution = executeConversionLocked(reading: reading, options: baseOptions)
         }
 
-        return Self.extractFullInputCandidateTexts(
+        return Self.extractFullInputCandidates(
             from: execution.result.mainResults,
             for: execution.composingText,
-            fallbackReading: reading,
             maxCount: maxCandidateCount
         )
+    }
+
+    private func convertKanaTexts(_ reading: String, context: InputContext) -> [String] {
+        let rawCandidates = convertKanaRawCandidates(reading, context: context)
+        if rawCandidates.isEmpty {
+            return Self.fallbackFullTexts(for: reading, maxCount: maxCandidateCount)
+        }
+        return rawCandidates.map(\.text)
+    }
+
+    private func convertKanaSegmentedCandidates(
+        _ reading: String,
+        context: InputContext
+    ) -> [SegmentedCandidate] {
+        let rawCandidates = convertKanaRawCandidates(reading, context: context)
+        var results: [SegmentedCandidate] = []
+        var seen = Set<String>()
+
+        if rawCandidates.isEmpty {
+            let fallbackTexts = Self.fallbackFullTexts(for: reading, maxCount: maxCandidateCount)
+            for text in fallbackTexts where seen.insert(text).inserted {
+                let conversionCandidate = ConversionCandidate(text: text, reading: reading)
+                let clause = ConversionClause(
+                    reading: reading,
+                    originalSurface: text,
+                    kind: .kana,
+                    candidates: [conversionCandidate],
+                    selectedIndex: 0,
+                    candidatesState: .initialOnly
+                )
+                results.append(SegmentedCandidate(candidate: conversionCandidate, clauses: [clause]))
+            }
+            return results
+        }
+
+        for raw in rawCandidates {
+            guard !raw.text.isEmpty, seen.insert(raw.text).inserted else {
+                continue
+            }
+            let conversionCandidate = ConversionCandidate(text: raw.text, reading: reading)
+            let clauses = ClauseSegmenter.segment(candidate: raw, inputReading: reading)
+            results.append(SegmentedCandidate(candidate: conversionCandidate, clauses: clauses))
+            if results.count >= maxCandidateCount {
+                break
+            }
+        }
+
+        if !reading.isEmpty, seen.insert(reading).inserted {
+            let fallbackCandidate = ConversionCandidate(text: reading, reading: reading)
+            let fallbackClause = ConversionClause(
+                reading: reading,
+                originalSurface: reading,
+                kind: .kana,
+                candidates: [fallbackCandidate],
+                selectedIndex: 0,
+                candidatesState: .initialOnly
+            )
+            results.append(SegmentedCandidate(candidate: fallbackCandidate, clauses: [fallbackClause]))
+        }
+
+        return results
+    }
+
+    private enum ResolvedSegmentedPart {
+        case fixed(ConversionClause)
+        case kana(reading: String, candidates: [SegmentedCandidate])
+
+        var primaryClauses: [ConversionClause] {
+            switch self {
+            case .fixed(let clause):
+                return [clause]
+            case .kana(let reading, let candidates):
+                if let first = candidates.first {
+                    return first.clauses
+                }
+                return [ConversionClause(reading: reading, originalSurface: reading, kind: .kana)]
+            }
+        }
+
+        var primaryText: String {
+            switch self {
+            case .fixed(let clause):
+                return clause.surface
+            case .kana(let reading, let candidates):
+                return candidates.first?.candidate.text ?? reading
+            }
+        }
+    }
+
+    private func convertMixedSegmentedCandidates(
+        _ segments: [CompositionSegment],
+        fullReading: String,
+        context: InputContext
+    ) -> [SegmentedCandidate] {
+        var accumulatedPrefix = ""
+        let resolvedParts: [ResolvedSegmentedPart] = segments.map { segment in
+            switch segment {
+            case .alphanumeric(let text):
+                if !context.isSecureField {
+                    accumulatedPrefix += text
+                }
+                return .fixed(.fixedAlphanumeric(text))
+            case .kana(let reading):
+                let segmentContext = Self.segmentContext(
+                    baseContext: context,
+                    accumulatedPrefix: accumulatedPrefix
+                )
+                let segmented = convertKanaSegmentedCandidates(reading, context: segmentContext)
+                if !context.isSecureField {
+                    accumulatedPrefix += segmented.first?.candidate.text ?? reading
+                }
+                return .kana(reading: reading, candidates: segmented)
+            }
+        }
+
+        var results: [SegmentedCandidate] = []
+        var seen = Set<String>()
+
+        func appendIfUnique(text: String, clauses: [ConversionClause]) {
+            guard !text.isEmpty, seen.insert(text).inserted else {
+                return
+            }
+            results.append(
+                SegmentedCandidate(
+                    candidate: ConversionCandidate(text: text, reading: fullReading),
+                    clauses: clauses
+                )
+            )
+        }
+
+        let baseParts = resolvedParts.map(\.primaryText)
+        let baseClauseGroups = resolvedParts.map(\.primaryClauses)
+        appendIfUnique(text: baseParts.joined(), clauses: baseClauseGroups.flatMap { $0 })
+
+        let maxAlternativesPerSegment = max(1, min(5, maxCandidateCount))
+        for (segmentIndex, resolved) in resolvedParts.enumerated() {
+            guard case .kana(_, let candidates) = resolved, candidates.count > 1 else {
+                continue
+            }
+            let alternativeLimit = min(candidates.count, maxAlternativesPerSegment)
+            for candidateIndex in 1..<alternativeLimit {
+                if results.count >= maxCandidateCount {
+                    break
+                }
+                var parts = baseParts
+                parts[segmentIndex] = candidates[candidateIndex].candidate.text
+                var clauseGroups = baseClauseGroups
+                clauseGroups[segmentIndex] = candidates[candidateIndex].clauses
+                appendIfUnique(text: parts.joined(), clauses: clauseGroups.flatMap { $0 })
+            }
+            if results.count >= maxCandidateCount {
+                break
+            }
+        }
+
+        if !fullReading.isEmpty, seen.insert(fullReading).inserted {
+            let fallbackClauses: [ConversionClause] = segments.map { segment in
+                switch segment {
+                case .alphanumeric(let text):
+                    return .fixedAlphanumeric(text)
+                case .kana(let reading):
+                    return ConversionClause(reading: reading, originalSurface: reading, kind: .kana)
+                }
+            }
+            appendIfUnique(text: fullReading, clauses: fallbackClauses)
+        }
+
+        return results
     }
 
     private func executeConversionLocked(
@@ -516,8 +788,10 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
 
     private func buildCandidateList(
         from texts: [String],
-        fallbackReading: String
+        fallbackReading: String,
+        limit: Int? = nil
     ) -> [ConversionCandidate] {
+        let effectiveLimit = max(1, limit ?? maxCandidateCount)
         var candidates: [ConversionCandidate] = []
         var seen = Set<String>()
 
@@ -526,7 +800,7 @@ public final class AzooKeyConverter: ContextAwareConverter, @unchecked Sendable 
                 continue
             }
             candidates.append(ConversionCandidate(text: text, reading: fallbackReading))
-            if candidates.count >= maxCandidateCount {
+            if candidates.count >= effectiveLimit {
                 break
             }
         }

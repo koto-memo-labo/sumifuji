@@ -17,6 +17,10 @@ public struct InputContext: Equatable, Hashable, Sendable {
     public let isSecureField: Bool
     /// `precedingText` が Accessibility ではなく確定履歴バッファ（フォールバック）由来かどうか。
     public let isHistoryFallback: Bool
+    /// `followingText` が未確定変換セッション内の後続文節表記に由来するかどうか。
+    /// `isHistoryFallback == true`（Accessibility 権限 OFF 等）でも、外部右文脈を混ぜずに
+    /// セッション内後続文節だけを `zenz-v3.2` やリランカーの右文脈として安全に活用するために用いる。
+    public let hasSessionFollowingContext: Bool
 
     /// 文脈情報なしの空コンテキスト。
     public static let empty = InputContext()
@@ -31,7 +35,8 @@ public struct InputContext: Equatable, Hashable, Sendable {
         precedingText: String? = nil,
         followingText: String? = nil,
         isSecureField: Bool = false,
-        isHistoryFallback: Bool = false
+        isHistoryFallback: Bool = false,
+        hasSessionFollowingContext: Bool = false
     ) {
         self.appName = appName
         self.bundleIdentifier = bundleIdentifier
@@ -43,11 +48,13 @@ public struct InputContext: Equatable, Hashable, Sendable {
             self.precedingText = nil
             self.followingText = nil
             self.isHistoryFallback = false
+            self.hasSessionFollowingContext = false
         } else {
             self.windowTitle = windowTitle
             self.precedingText = precedingText
             self.followingText = followingText
             self.isHistoryFallback = isHistoryFallback
+            self.hasSessionFollowingContext = hasSessionFollowingContext
         }
     }
 }

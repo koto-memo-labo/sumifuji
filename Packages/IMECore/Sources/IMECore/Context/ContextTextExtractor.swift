@@ -62,11 +62,13 @@ public enum ContextTextExtractor {
     /// - Parameters:
     ///   - text: 入力欄から取得したテキスト。
     ///   - selectedUTF16Range: `AXSelectedTextRange` から得た UTF-16 範囲。`nil` の場合は末尾カーソル扱いとする。
+    ///   - excludingMarkedText: 入力欄に混入している現在の未確定文字列（指定時はカーソル境界から最大 1 回だけ安全に剥離する）。
     ///   - maxPrecedingLength: 直前テキストの最大文字数。
     ///   - maxFollowingLength: 直後テキストの最大文字数。
     public static func extract(
         from text: String,
         selectedUTF16Range: UTF16Range?,
+        excludingMarkedText: String? = nil,
         maxPrecedingLength: Int = defaultMaxPrecedingLength,
         maxFollowingLength: Int = defaultMaxFollowingLength
     ) -> ContextTextSlice {
@@ -78,8 +80,14 @@ public enum ContextTextExtractor {
         let followingLimit = max(0, maxFollowingLength)
 
         guard let range = selectedUTF16Range else {
+            var rawPreceding = text
+            if let marked = excludingMarkedText,
+               !marked.isEmpty,
+               let suffixRange = rawPreceding.range(of: marked, options: [.literal, .backwards, .anchored]) {
+                rawPreceding.removeSubrange(suffixRange)
+            }
             return ContextTextSlice(
-                precedingText: trimPreceding(text, maxLength: precedingLimit),
+                precedingText: trimPreceding(rawPreceding, maxLength: precedingLimit),
                 followingText: nil
             )
         }
@@ -98,8 +106,16 @@ public enum ContextTextExtractor {
             endIndex = startIndex
         }
 
-        let rawPreceding = String(text[..<startIndex])
-        let rawFollowing = String(text[endIndex...])
+        var rawPreceding = String(text[..<startIndex])
+        var rawFollowing = String(text[endIndex...])
+
+        if clampedLength == 0, let marked = excludingMarkedText, !marked.isEmpty {
+            if let suffixRange = rawPreceding.range(of: marked, options: [.literal, .backwards, .anchored]) {
+                rawPreceding.removeSubrange(suffixRange)
+            } else if let prefixRange = rawFollowing.range(of: marked, options: [.literal, .anchored]) {
+                rawFollowing.removeSubrange(prefixRange)
+            }
+        }
 
         return ContextTextSlice(
             precedingText: trimPreceding(rawPreceding, maxLength: precedingLimit),
