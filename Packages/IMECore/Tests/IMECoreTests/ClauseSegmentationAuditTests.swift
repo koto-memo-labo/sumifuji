@@ -822,4 +822,329 @@ struct ClauseSegmentationAuditTests {
             )
         }
     }
+
+    // MARK: - 数文節チャンク逐次変換シミュレーション（KOTOTYPE_SIMULATE_CHUNKS=1 時のみ実行）
+
+    static let chunkSimEnabledEnvKey = "KOTOTYPE_SIMULATE_CHUNKS"
+
+    static var isChunkSimEnabled: Bool {
+        ProcessInfo.processInfo.environment[chunkSimEnabledEnvKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+    }
+
+    private struct ChunkSimRunMetrics: Codable, Sendable {
+        let scenario: String
+        let mode: String
+        let chunkSize: Int
+        let keepFollowingContext: Bool
+        let totalSentences: Int
+        let totalChunks: Int
+        let meanChunkReadingLength: Double
+        let top1ExactSentences: Int
+        let top1ExactRate: Double
+        let substantiveCandidateCount: EvalSubstantiveCandidateDistribution
+        let exactlyOneRate: Double
+        let latencyMs: EvalLatencyMetrics
+        let triggeredChunkCount: Int
+        let triggeredClauseCount: Int
+    }
+
+    private struct ChunkSimReport: Codable, Sendable {
+        let datasetFileName: String
+        let zenzaiModelFileName: String
+        let zenzaiRightSideContext: Bool
+        let zenzaiRichCandidates: Bool
+        let zenzaiInferenceLimit: Int
+        let runs: [ChunkSimRunMetrics]
+    }
+
+    private static func makeChunkReadings(from clauseReadings: [String], chunkSize: Int) -> [String] {
+        guard !clauseReadings.isEmpty else { return [] }
+        let step = max(1, chunkSize)
+        var chunks: [String] = []
+        var idx = 0
+        while idx < clauseReadings.count {
+            let end = min(idx + step, clauseReadings.count)
+            chunks.append(clauseReadings[idx..<end].joined())
+            idx = end
+        }
+        return chunks
+    }
+
+    private static func durationMs(_ duration: Duration) -> Double {
+        let c = duration.components
+        return Double(c.seconds) * 1_000.0 + Double(c.attoseconds) / 1_000_000_000_000_000.0
+    }
+
+    @Test(
+        "Wikipedia 300問で数文節チャンク逐次変換（zenzai vs hybrid vs hybrid+Step3-3）をシミュレートする",
+        .enabled(if: ClauseSegmentationAuditTests.isChunkSimEnabled)
+    )
+    func simulatesIncrementalChunkConversionOnWiki300() throws {
+        let environment = ProcessInfo.processInfo.environment
+        let isZenzaiCompiled = ZenzaiBackendAvailability.isCompiled
+        let resolvedModelURL = try EvalDatasetExporter.resolveModelURL(environment: environment)
+        guard isZenzaiCompiled, let modelURL = resolvedModelURL else {
+            throw ClauseSegmentationAuditError.zenzaiUnavailable(
+                isCompiled: isZenzaiCompiled,
+                hasModel: resolvedModelURL != nil
+            )
+        }
+
+        let zenzaiOverrides = try EvalDatasetExporter.resolveZenzaiOverrides(environment: environment)
+        let zenzaiConfig = ZenzaiConfiguration(
+            modelURL: modelURL,
+            inferenceLimit: zenzaiOverrides.inferenceLimit,
+            requestRichCandidates: zenzaiOverrides.requestRichCandidates,
+            enableRightSideContext: zenzaiOverrides.enableRightSideContext
+        )
+        let baseZenzai = AzooKeyConverter(
+            preloadDictionary: true,
+            zenzaiConfiguration: zenzaiConfig
+        )
+        guard baseZenzai.warmUpZenzai() else {
+            throw ClauseSegmentationAuditError.zenzaiWarmupFailed(
+                modelFileName: modelURL.lastPathComponent
+            )
+        }
+
+        let hybridConverter = ContextRerankingConverter(
+            base: baseZenzai,
+            clausePostProcessor: NoOpClausePostProcessor()
+        )
+        let hybridStep33Converter = ContextRerankingConverter(
+            base: baseZenzai,
+            clausePostProcessor: AutoRerankingClausePostProcessor()
+        )
+
+        let evalDir = EvalDatasetExporter.defaultEvalDirectoryURL()
+        let datasetURL = evalDir.appendingPathComponent("eval_dataset_wiki_300.json")
+        let entries = try EvalDatasetExporter.loadDataset(from: datasetURL)
+        #expect(entries.count == 300)
+
+        // 300 問の文節境界を clause_audit.json から取得（不在時は convertWithClauses から生成）
+        var clauseReadingsByID: [String: [String]] = [:]
+        let auditJSONURL = evalDir
+            .appendingPathComponent("outputs", isDirectory: true)
+            .appendingPathComponent("step3_clause_audit_wiki300", isDirectory: true)
+            .appendingPathComponent("clause_audit.json")
+        if let auditData = try? Data(contentsOf: auditJSONURL),
+           let auditReport = try? JSONDecoder().decode(ClauseAuditReport.self, from: auditData),
+           auditReport.cases.count == entries.count {
+            for item in auditReport.cases {
+                clauseReadingsByID[item.id] = item.clauses.map(\.reading)
+            }
+        } else {
+            for entry in entries {
+                baseZenzai.purgeZenzaiMemoizationCache()
+                let res = hybridConverter.convertWithClauses(
+                    segments: [.kana(entry.reading)],
+                    context: entry.makeInputContext()
+                )
+                clauseReadingsByID[entry.id] = res.clauses.map(\.reading)
+            }
+        }
+
+        let outputDir = evalDir
+            .appendingPathComponent("outputs", isDirectory: true)
+            .appendingPathComponent("step3_chunk_sim", isDirectory: true)
+        try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+
+        enum SimMode: String {
+            case zenzai
+            case hybrid
+            case hybridStep33 = "hybrid_step3_3"
+        }
+
+        struct SimPlan {
+            let scenario: String
+            let chunkSize: Int
+            let keepFollowing: Bool
+            let modes: [SimMode]
+        }
+
+        let plans: [SimPlan] = [
+            SimPlan(scenario: "chunk2_new", chunkSize: 2, keepFollowing: false, modes: [.zenzai, .hybrid, .hybridStep33]),
+            SimPlan(scenario: "chunk2_edit", chunkSize: 2, keepFollowing: true, modes: [.zenzai, .hybrid, .hybridStep33]),
+            SimPlan(scenario: "chunk1_new", chunkSize: 1, keepFollowing: false, modes: [.zenzai, .hybrid]),
+        ]
+
+        let clock = ContinuousClock()
+        var allMetrics: [ChunkSimRunMetrics] = []
+
+        for plan in plans {
+            for simMode in plan.modes {
+                var predictionLines: [String] = []
+                predictionLines.reserveCapacity(entries.count)
+                var chunkLatenciesMs: [Double] = []
+                var totalChunks = 0
+                var totalChunkReadingChars = 0
+                var exactCount = 0
+                var cZero = 0
+                var cOne = 0
+                var cTwoThree = 0
+                var cFourPlus = 0
+                var subTotal = 0
+                var subMax = 0
+                var triggeredChunkCount = 0
+                var triggeredClauseCount = 0
+
+                for entry in entries {
+                    let clauseReadings = clauseReadingsByID[entry.id] ?? [entry.reading]
+                    let chunks = Self.makeChunkReadings(from: clauseReadings, chunkSize: plan.chunkSize)
+                    var committed = ""
+
+                    for chunkReading in chunks {
+                        totalChunks += 1
+                        totalChunkReadingChars += chunkReading.count
+
+                        let chunkContext = InputContext(
+                            windowTitle: entry.title,
+                            precedingText: entry.preceding + committed,
+                            followingText: plan.keepFollowing ? entry.following : nil,
+                            isSecureField: false,
+                            isHistoryFallback: false
+                        )
+
+                        baseZenzai.purgeZenzaiMemoizationCache()
+
+                        let candidates: [ConversionCandidate]
+                        let chosenText: String
+                        switch simMode {
+                        case .zenzai:
+                            let start = clock.now
+                            candidates = baseZenzai.convert(
+                                segments: [.kana(chunkReading)],
+                                context: chunkContext
+                            )
+                            chunkLatenciesMs.append(Self.durationMs(start.duration(to: clock.now)))
+                            chosenText = candidates.first?.text ?? chunkReading
+                        case .hybrid:
+                            let start = clock.now
+                            candidates = hybridConverter.convert(
+                                segments: [.kana(chunkReading)],
+                                context: chunkContext
+                            )
+                            chunkLatenciesMs.append(Self.durationMs(start.duration(to: clock.now)))
+                            chosenText = candidates.first?.text ?? chunkReading
+                        case .hybridStep33:
+                            let start = clock.now
+                            let clauseRes = hybridStep33Converter.convertWithClauses(
+                                segments: [.kana(chunkReading)],
+                                context: chunkContext
+                            )
+                            chunkLatenciesMs.append(Self.durationMs(start.duration(to: clock.now)))
+                            candidates = clauseRes.fullCandidates
+                            let joined = clauseRes.clauses.map(\.surface).joined()
+                            chosenText = joined.isEmpty ? (candidates.first?.text ?? chunkReading) : joined
+                            let rerankedInChunk = clauseRes.clauses.filter(\.wasAutoReranked).count
+                            if rerankedInChunk > 0 {
+                                triggeredChunkCount += 1
+                                triggeredClauseCount += rerankedInChunk
+                            }
+                        }
+
+                        guard !baseZenzai.isZenzaiDisabledForFallback else {
+                            throw ClauseSegmentationAuditError.zenzaiFellBack(caseID: entry.id)
+                        }
+
+                        committed += chosenText
+
+                        let subCount = EvalDatasetExporter.countSubstantiveCandidates(
+                            candidates,
+                            reading: chunkReading
+                        )
+                        subTotal += subCount
+                        if subCount > subMax { subMax = subCount }
+                        switch subCount {
+                        case 0: cZero += 1
+                        case 1: cOne += 1
+                        case 2...3: cTwoThree += 1
+                        default: cFourPlus += 1
+                        }
+                    }
+
+                    let sanitized = EvalDatasetExporter.sanitizeSingleLine(committed, fallback: entry.reading)
+                    predictionLines.append(sanitized)
+
+                    let normPred = EvalDatasetExporter.normalizeTrailingPeriod(sanitized)
+                    let normExp = EvalDatasetExporter.normalizeTrailingPeriod(entry.expected)
+                    if normPred == normExp {
+                        exactCount += 1
+                    }
+                }
+
+                let textOut = predictionLines.joined(separator: "\n") + "\n"
+                let fileName = "\(plan.scenario)_\(simMode.rawValue).txt"
+                try Data(textOut.utf8).write(
+                    to: outputDir.appendingPathComponent(fileName),
+                    options: .atomic
+                )
+
+                let subDist = EvalSubstantiveCandidateDistribution(
+                    zero: cZero,
+                    exactlyOne: cOne,
+                    twoToThree: cTwoThree,
+                    fourOrMore: cFourPlus,
+                    mean: totalChunks > 0 ? Double(subTotal) / Double(totalChunks) : 0,
+                    max: subMax
+                )
+                let lat = EvalDatasetExporter.computeLatencyMetrics(
+                    samplesMs: chunkLatenciesMs,
+                    warmupSkipCount: 3
+                )
+                let runMetric = ChunkSimRunMetrics(
+                    scenario: plan.scenario,
+                    mode: simMode.rawValue,
+                    chunkSize: plan.chunkSize,
+                    keepFollowingContext: plan.keepFollowing,
+                    totalSentences: entries.count,
+                    totalChunks: totalChunks,
+                    meanChunkReadingLength: totalChunks > 0 ? Double(totalChunkReadingChars) / Double(totalChunks) : 0,
+                    top1ExactSentences: exactCount,
+                    top1ExactRate: entries.isEmpty ? 0 : Double(exactCount) / Double(entries.count),
+                    substantiveCandidateCount: subDist,
+                    exactlyOneRate: totalChunks > 0 ? Double(cOne) / Double(totalChunks) : 0,
+                    latencyMs: lat,
+                    triggeredChunkCount: triggeredChunkCount,
+                    triggeredClauseCount: triggeredClauseCount
+                )
+                allMetrics.append(runMetric)
+                print(
+                    String(
+                        format: "[%@] %-14s | Exact=%d/%d (%.1f%%) | chunks=%d (avgLen=%.2f) | cand1Only=%.1f%% (mean=%.2f) | lat=%.2f/%.2f/%.2f ms | trig=%d(%d)",
+                        plan.scenario,
+                        (simMode.rawValue as NSString).utf8String ?? "",
+                        exactCount,
+                        entries.count,
+                        runMetric.top1ExactRate * 100.0,
+                        totalChunks,
+                        runMetric.meanChunkReadingLength,
+                        runMetric.exactlyOneRate * 100.0,
+                        subDist.mean,
+                        lat.meanMs,
+                        lat.p50Ms,
+                        lat.p95Ms,
+                        triggeredChunkCount,
+                        triggeredClauseCount
+                    )
+                )
+            }
+        }
+
+        let report = ChunkSimReport(
+            datasetFileName: datasetURL.lastPathComponent,
+            zenzaiModelFileName: modelURL.lastPathComponent,
+            zenzaiRightSideContext: zenzaiConfig.enableRightSideContext,
+            zenzaiRichCandidates: zenzaiConfig.requestRichCandidates,
+            zenzaiInferenceLimit: zenzaiConfig.inferenceLimit,
+            runs: allMetrics
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(report).write(
+            to: outputDir.appendingPathComponent("chunk_sim_metrics.json"),
+            options: .atomic
+        )
+    }
 }

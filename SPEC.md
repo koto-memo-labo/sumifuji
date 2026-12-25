@@ -267,7 +267,14 @@ koto-type/
 - **軽量辞書（Zenzai オフ）Oracle カバレッジおよび脱落内訳診断**：
   - 300 問の誤答 87 件の内訳は、単一文節差し替えで Exact 一致可能 66 件（75.9%）、複数文節独立誤り 9 件（10.3%）、連続複数文節・境界ズレ 12 件（13.8%）。個別評価 86 文節のうち軽量辞書 Top-5 に 54 文節（62.8%）、Top-20 に 69 文節（80.2%）の正解表記が存在した（36 問は 4/4 単一文節、Top-5: 2 件、Top-20: 3 件）。
   - 一方、辞書 Top-20 ヒットのうち現行 `ContextLexicalScorer` で文脈一致（`expectedBoost > 0`）したケースは、300 問の単一文節修正可能 50 ヒット中 **0 件**（複数誤り由来の `wp007` 1 文節のみ）、36 問の 3 ヒット中も **0 件**であった。
-  - **判断**: 現行 `zenz-v3.2`＋右文脈 ON が文脈一致語をすでにほぼ取り切っており、語彙一致ベース自動リランクによる Exact Match 改善の理論上限は +0 件（かつ複合語分断の過補正リスクあり）であるため、`AutoRerankingClausePostProcessor` はオプトイン拡張として保持し、**本番既定は `NoOpClausePostProcessor`（OFF）に据え置く**。軽量辞書の高い単文節カバレッジ（80.2%）は、Step 3-1 / 3-2 の注目文節フォーカス・候補展開 UI で活用する。
+- **一括変換ベースライン（`zenzai` 単体 vs `hybrid`）および数文節チャンク逐次変換比較（Wikipedia 300 問）**：
+  - **一括変換**: 36 問は `zenzai` / `hybrid` ともに `32/36 (88.9%, CER 1.51%)`（Win 0 / Loss 0、mean 12.32 vs 11.52 ms）、300 問は `zenzai 212/300 (70.7%) → hybrid 213/300 (71.0%)`（Win 1 / Loss 0、mean 32.96 vs 32.89 ms、候補 1 件のみ率 56.3%）。
+  - **2 文節チャンク逐次変換（833 チャンク、平均 11.92 文字、候補 1 件のみ率 76.0%）**:
+    - 新規入力（`following = nil`）: `zenzai` `196/300 (65.3%, 14.67 ms)` / `hybrid` `196/300 (65.3%, 14.62 ms)` / `hybrid+Step3-3` `193/300 (64.3%, Win 0 / Loss 3, 16.61 ms)`。
+    - 文中編集（`following` 維持）: `zenzai` / `hybrid` ともに `203/300 (67.7%, 19.12 vs 19.16 ms)` / `hybrid+Step3-3` `200/300 (66.7%, Win 0 / Loss 3, 21.22 ms)`。
+  - **1 文節チャンク逐次変換（1,537 チャンク、平均 6.46 文字、候補 1 件のみ率 68.3%、新規入力）**:
+    - `zenzai` `193/300 (64.3%, CER 3.83%, 10.33 ms)` → `hybrid` `194/300 (64.7%, CER 3.77%, Win 1 / Loss 0, 10.32 ms)`。
+  - **判断**: 現行 `hybrid`（`zenz-v3.2-small`＋右文脈 ON＋既存 `ContextRerankingConverter`）は全条件で追加レイテンシ実質 0.0 ms・Exact Loss 0 件かつ文脈一致語をほぼ取り切っており、Step 3-3 語彙一致自動リランクは一括・チャンク変換ともに Exact Match 改善上限 +0 件（Loss 3 件）と確認されたため、`AutoRerankingClausePostProcessor` はオプトイン拡張として保持し、**本番既定は `NoOpClausePostProcessor`（OFF）に据え置く**。軽量辞書の高い単文節カバレッジ（80.2%）は、Step 3-1 / 3-2 の注目文節フォーカス・候補展開 UI で活用する。
 
 ### 5.4 検証マイルストーン進捗
 1. **M1（完了）**: コアロジック単体テスト（ローマ字変換、Shift 一時英数、`Backspace` 復帰、`AzooKeyConverter` 変換、確定履歴バッファ）。
@@ -283,6 +290,6 @@ koto-type/
    - 文節分割（`ClauseSegmenter`）・注目文節フォーカス移動＆プリフェッチ再変換・`Shift + ←/→` 文節伸縮・前後文節文脈合成（`ClauseContextComposer`）
    - 実機対応（AX テキストからの未確定文字列剥離、TSM 標準属性 `mark(forStyle:at:)` による太下線／細下線、候補ウィンドウ 4 段フォールバックと Spaces 切替時非追従）
    - 300 問文節分割健全性診断（不変条件 300/300、単一文節フォールバック 0/298）
-   - Step 3-3 オプトイン自動リランク後処理基盤（`ClausePostProcessor` / `AutoRerankingClausePostProcessor`）実装と 36 問 / 300 問 OFF vs ON 比較＋Oracle 診断による既定 OFF 維持判断
+   - Step 3-3 オプトイン自動リランク後処理基盤（`ClausePostProcessor` / `AutoRerankingClausePostProcessor`）実装と 36 問 / 300 問 OFF vs ON 比較＋Oracle 診断＋数文節チャンク逐次変換シミュレーションによる現行 `hybrid`（既定 OFF）維持判断
 6. **Phase 4（次のステップ）**:
    - ローカル完結のパーソナライズ学習やユーザー辞書、設定 UI 拡張の検討
