@@ -6,13 +6,13 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 
 ### 開発ロードマップ
 - **Phase 1（完了）**: 毎日使える最小の IME の器＋Google 日本語入力風の Shift 一時英数入力＋`F6`〜`F10` / `Ctrl+J/K/L` 種別変換＋ブラウザ（Chrome / Gemini 等）向け文脈コレクターと計測 CLI の実装・実機検証。
-- **Phase 2（完了）**: 軽量ルールベース文脈リランカー（`ContextRerankingConverter`）＋ `AzooKeyKanaKanjiConverter` の Zenzai バックエンド（ローカル GGUF / Metal GPU）による Hybrid 変換統合、非同期プリウォーム＆自動昇格（`WarmupPromotingConverter`）、固定証明書署名・`ZenzBackend.framework` 同梱・インプレース配置ワークフローの実装・実機検証。
-- **次のステップ（Phase 2 運用改善）**: 実機（Apple M4 等）での普段使いを通じた誤変換パターン収集とリランカー重み／変換パラメータの調整、必要に応じたモデル比較（`zenz-v3.1-small` / `zenz-v3.2` 等）や設定・UI 拡張の検討。
-- **Phase 3（将来検討）**: ローカル完結のパーソナライズ学習や、変換特化モデルのファインチューニング／最適化の検討。
+- **Phase 2（完了）**: 軽量ルールベース文脈リランカー（`ContextRerankingConverter`）＋ `AzooKeyKanaKanjiConverter` の Zenzai バックエンド（ローカル GGUF / Metal GPU）による Hybrid 変換統合、非同期プリウォーム＆自動昇格（`WarmupPromotingConverter`）、`zenz-v3.2-small`＋右文脈 ON の本番昇格、固定証明書署名・`ZenzBackend.framework` 同梱・インプレース配置ワークフローの実装・実機検証。
+- **Phase 3（完了）**: 文節単位変換（`ClauseSegmenter` による初回一括文節分割、`←` / `→` 注目文節フォーカス移動とプリフェッチ再変換、`Shift + ←` / `→` 文節伸縮と残余かな再分割、`ClauseContextComposer` による前後文節の文脈合成、TSM 標準属性 `mark(forStyle:at:)` による太下線／細下線表示と候補ウィンドウ 4 段フォールバック追従、実機対応の強化）、および Step 3-3 文節自動リランク後処理基盤（`ClausePostProcessor` / `AutoRerankingClausePostProcessor`）の実装・定量評価（既定 OFF 据え置き）。
+- **Phase 4（将来検討）**: ローカル完結のパーソナライズ学習やユーザー辞書、設定 UI 拡張の検討。
 
 ---
 
-## 2. 機能仕様（Phase 1〜2 実装済み）
+## 2. 機能仕様（Phase 1〜3 実装済み）
 
 ### 2.1 入力方式
 - **ローマ字入力**をベースとする（`RomajiTable` / `RomajiBuffer`）。
@@ -28,50 +28,61 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 ### 2.2 変換スタイル・キーバインド
 - **スペースキー変換のみ**（ライブ変換は行わない）。
 - 実装済みキーバインド（`KeyEventMapper` / `InputStateMachine`）：
-  - `Space`: 変換開始／次候補へ移動
-  - `Shift + Space` / `↑` / `↓`: 前後候補へ移動
-  - `Enter`: 確定（未確定または選択中の候補を確定）
+  - `Space`: 変換開始／（複数文節の初回表示直後は）注目文節の候補ウィンドウ展開／次候補へ移動
+  - `Shift + Space` / `↑` / `↓`: 候補ウィンドウ展開／前後候補へ移動
+  - `←` / `→`: 変換中の注目文節を左右へ移動（未取得文節 `.initialOnly` はバックグラウンドでプリフェッチ再変換を自動開始し、表示表記を固定したままキャッシュ更新）
+  - `Shift + ←` / `Shift + →`: 注目文節の読み長を 1 文字ずつ縮小／伸長し、直後の残余かな塊を自動再変換・再分割（最小長 1・文節末尾・固定英字区間 `.alphanumeric` 境界では安全に No-op）
+  - `Enter`: 確定（未確定または全選択文節の連結テキストを確定）
   - `Esc`: 変換中ならひらがな未確定へ戻す／未確定中なら全消去
   - `Backspace`: 1 文字削除（変換中なら変換をキャンセルして末尾削除）
-  - `F6`〜`F10`（または `Ctrl + J / K / L`）: `CharacterTransformer` によるひらがな・全角カタカナ・半角カタカナ・全角英数・半角英数への種別変換
-- `Cmd` / `Ctrl` / `Option` を含む OS・ブラウザ側のショートカットは、未確定文字列がない状態（または IME が処理しないキー）では確実にアプリ側へパススルーする。
+  - `F6`〜`F10`（または `Ctrl + J / K / L`）: `CharacterTransformer` によるひらがな・全角カタカナ・半角カタカナ・全角英数・半角英数への全体種別変換
+- `Cmd` / `Ctrl` / `Option` を含む OS・ブラウザ側のショートカット（`Cmd + ←/→` 等を含む）は、未確定文字列がない状態（または IME が処理しないキー）では確実にアプリ側へパススルーする。
 
 ### 2.3 状態遷移（ステートマシン）
 入力状態は `enum InputState` による以下の 4 状態で厳密に管理する。
 1. `idle`: 未入力
 2. `composingKana(KanaComposition)`: かな未確定（ローマ字バッファと生ローマ字対応エントリを保持）
 3. `composingAlphanumeric(AlphanumericComposition)`: Shift 一時英数（未確定文字列を維持したまま英字を追記）
-4. `converting(ConversionSession)`: 変換中（候補リスト・選択インデックス・元セグメント・種別変換状態を保持）
+4. `converting(ConversionSession)`: 変換中（文節列 `[ConversionClause]`、注目文節インデックス、各文節の候補取得状態 `ClauseCandidatesState`（`.initialOnly` / `.loading` / `.loaded`）、世代番号 `clauseRevision`、候補ウィンドウ表示状態、元セグメント、種別変換状態を保持）
 
-### 2.4 変換アーキテクチャ（Phase 2 Hybrid 構成）
+### 2.4 変換アーキテクチャ（Phase 2〜3 Hybrid・文節変換構成）
 - **変換エンジンの境界維持**:
-  - `IMKInputController`（`InputController`）および `RuntimeServices` は外部変換エンジンを直接呼ばず、必ず自前プロトコル `ContextAwareConverter`（`convert(segments: [CompositionSegment], context: InputContext) -> [ConversionCandidate]`）を経由する。
+  - `IMKInputController`（`InputController`）および `RuntimeServices` は外部変換エンジンを直接呼ばず、必ず自前プロトコル `ClauseAwareConverter`（`ContextAwareConverter` 拡張：`convertWithClauses` / `reconvertClause` / `reconvertResizedClause`）を経由する。
 - **かな・英字混在セグメントの分割変換（`AzooKeyConverter`）**:
-  - かな・英字混在文字列（例：`きょうはGitHub`）では、英字区間を固定保持し、かな区間ごとに分割変換して合成する。
+  - かな・英字混在文字列（例：`きょうはGitHub`）では、英字区間を `.alphanumeric` 固定文節として保持し、かな区間ごとに分割変換して合成する。
   - 通常入力欄では先行区間の確定／第 1 候補テキストを後続かな区間の左文脈へ連結する。機密入力欄（`InputContext.isSecureField == true`）では連結せず常に `InputContext.secure` を渡す。
-- **軽量ルールベース文脈リランカー（`ContextRerankingConverter`）**:
-  - 任意の `ContextAwareConverter` をラップする純粋 Swift デコレータ（1 回あたりの平均計算時間は 1ms 未満）。
+- **初回一括文節分割と文節単位の再変換・伸縮（Phase 3）**:
+  - **文節分割（`ClauseSegmenter`）**: `AzooKeyKanaKanjiConverter` の公開 API `Candidate.makePrefixClauseCandidate(data:)` を反復適用し、内部の `DicdataStore.isClause` と 100% 同一の文節境界を $O(M)$ で抽出する。読み長ズレや異常系では単一文節へ安全フォールバックする（Wikipedia 300 問診断で読み連結不変条件 300/300・表記連結不変条件 300/300・単一文節フォールバック 0/298 を確認済み）。
+  - **前後文節の文脈合成（`ClauseContextComposer`）**: 注目文節の再変換・文節伸縮時は、AX を再取得せずセッション開始時に保持した基準 `InputContext` へ先行文節の最新 `surface` を左文脈へ、後続文節の `surface` を右文脈へ合成する。履歴フォールバック時（`isHistoryFallback == true`）でも外部右文脈を混ぜず、セッション内後続文節のみを `hasSessionFollowingContext = true` 付きで安全に活用する。
+  - **表示チラつき・遅延応答ガード**: プリフェッチ完了時は `preservingCurrentSurface: true` で表示中 `surface` を先頭維持しつつ `originalSurface` も重複排除して保持する。古い `clauseRevision`・読み不一致・種別変換中（`F6`〜`F10` 適用後）の遅延応答は安全に破棄する。
+- **軽量ルールベース文脈リランカー（`ContextRerankingConverter` / `ContextLexicalScorer`）**:
+  - 任意の `ContextAwareConverter` をラップする純粋 Swift デコレータ（1 回あたりの平均計算時間は 1ms 未満）。スコアリング本体は `ContextLexicalScorer` として共通化している。
   - `ContextRerankingConfiguration` のデフォルト優先重み：
     - カーソル直前テキスト（Accessibility 取得）：`3.4`（末尾側ほど高評価の近接係数）
     - カーソル直後テキスト（Accessibility 取得）：`2.6`（先頭側ほど高評価の近接係数）
     - ウィンドウタイトル：`2.2`（位置非依存の一律評価）
     - 確定履歴バッファ（フォールバック文脈）：`1.6`（末尾側ほど高評価の近接係数）
   - ベース変換器の元順位を大きく壊さないため、合算ブースト上限 `maxBoost = 3.6`（1 ランク減点 `rankPenaltyStep = 1.0`）を設定し、同点時は元順位を維持する安定ソートを行う。
-  - 漢字・カタカナ・英数字の内容語トークン抽出、最小文字数フィルタ（デフォルト 2 文字）、英語短機能語（ストップワード）除外、ASCII 単語境界チェック、Shift 一時英数の固定英字区間除外を行う。
+  - 部分一致は文長非依存の有理飽和式 $M / (M + K)$（`partialMatchSaturationLength = 2.5`）を採用し、全実質候補の共通内容語トークン除外、漢字・カタカナ・英数字の内容語トークン抽出（最小 2 文字）、2 文字以下短カタカナの前後カタカナ境界チェック、英語ストップワード除外、ASCII 単語境界チェック、1 位以外の未変換読み・全文カタカナ候補の部分一致禁止、Shift 一時英数の固定英字区間除外を行う。
+  - `SegmentedCandidateProvidingConverter` 連携により、全文リランクで 1 位になった候補の文節境界をそのまま `convertWithClauses` へ引き継ぐ。
+- **文節後処理フックと自動リランク補正基盤（Step 3-3：`ClausePostProcessor` / `AutoRerankingClausePostProcessor`）**:
+  - 初回一括変換→文節分割の直後にオプトインで差し込める `ClausePostProcessor` プロトコルおよび安全ランナー `ClausePostProcessorRunner`（機密入力欄バイパス・読み連結不変条件フォールバック付き）を備える。
+  - 具象実装 `AutoRerankingClausePostProcessor` は、事前スキップ（機密入力欄・文脈空・`.alphanumeric`・コア読み長 `3..12` 外・文中句読点・`originalSurface` 既一致・1 文上限 8 回キャップ）、末尾句読点（`、` / `。` / `！` / `？`）の一時分離・軽量辞書（`ClauseDictionaryLookup` / Zenzai オフ）による同音候補補完・復元、7 重過補正ガード（元 1 位既一致除外・ひらがな/未変換/助詞付き全文カタカナ保護・境界ガード・末尾ひらがな整合・内容語カバー率 `>= 0.50`・ブースト閾値 `>= 1.0`＆辞書上位 5 位＆外部履歴フォールバック単独抑止・同点タイ見送り）、および `ConversionClause.replacingPrimarySurfaceWithAutoRerank` による元 1 位の第 2 候補保持を実装している。
+  - 36 問 / Wikipedia 300 問の定量評価および Oracle 診断（セクション 5.3 参照）の結果、現行 `zenz-v3.2`＋右文脈 ON が文脈一致語をすでにほぼ取り切っており、語彙一致ベースの自動差し替えでは Exact Match 改善の理論上限が +0 件（かつ複合語分断の過補正リスクあり）と判明したため、本番既定（`WarmupPromotingConverter.makeDefaultHybrid`）は **`NoOpClausePostProcessor`（OFF）のまま維持**し、オプトイン拡張として保持する。
 - **Zenzai ニューラル変換統合（`AzooKeyConverter` + `ZenzaiConfiguration` / `ZenzaiModelLocator`）**:
   - `AzooKeyKanaKanjiConverter`（`KanaKanjiConverterModuleWithDefaultDictionary`）へオプトインで `ZenzaiConfiguration` を注入できる。
   - デフォルト設定：`modelVersion = .v3`（`.v2` / `.v3` 対応）、`inferenceLimit = 3`、`requestRichCandidates = false`、`maxLeftContextLength = 40`、`maxRightContextLength = 40`、`enableWindowTitleAsTopic = true`（最大 25 文字）、`enableRightSideContext` はモデル URL のファイル名から自動判定（`zenz-v3.2` 系では既定 `true`、`zenz-v3.1` / `v3.0` / `v2` / 未知ファイル名へフォールバック時は安全弁として自動 `false`、明示上書き可、履歴フォールバック時は常に無効）。
   - 学習はディスクへ書き出さない設定（`learningType: .nothing`, `maxMemoryCount: 0`）。
   - 破損モデル等で実行時に Zenzai ロードに失敗した場合は `isZenzaiDisabledByRuntimeFailure` を立てて通常の辞書変換（`zenzaiMode: .off`）へ自動再変換・フォールバックする。
 - **非同期プリウォーム＆自動昇格（`WarmupPromotingConverter`）**:
-  - 起動時（`main.swift` → `RuntimeServices.shared.preloadConverter()`）に `WarmupPromotingConverter.makeDefaultHybrid(preloadDictionary: true)` を生成し、`startWarmup()` を呼び出す。
+  - 起動時（`main.swift` → `RuntimeServices.shared.preloadConverter()`）に `WarmupPromotingConverter.makeDefaultHybrid(preloadDictionary: true)`（`clausePostProcessor` 既定 `NoOpClausePostProcessor()`）を生成し、`startWarmup()` を呼び出す。
   - 状態遷移（`ConverterWarmupState`）：`idle` → `warmingUp` → `promoted` または `fallbackOnly`。
   - **起動直後（`idle` / `warmingUp`）**：`ContextRerankingConverter(base: AzooKeyConverter)` 単体で即座に応答する。変換実行時のロックはアクティブ変換器参照の取り出しのみに使用し、バックグラウンドのプリウォーム完了を待たない。
   - **バックグラウンド昇格**：専用キュー（`qos: .utility`）上で GGUF モデル解決 → `AzooKeyConverter(zenzaiConfiguration:)` 構築 → `warmUpZenzai()`（モデルロード＋ダミー推論による Metal シェーダ初期化＋メモ化キャッシュ清掃）を実行する。
   - **昇格完了（`promoted`）**：`ContextRerankingConverter(base: AzooKeyConverter(zenzaiConfiguration:))`（Hybrid 構成）へ自動切替し、**ロック解放後に旧フォールバック変換器への強参照を解放**して辞書メモリの二重常駐を防ぐ。
   - **フォールバック固定（`fallbackOnly`）**：Trait 未有効・モデル未配置・破損ファイル等で `warmUpZenzai()` が失敗した場合はエラーを出さず軽量リランカー単体で継続稼働する。
 - **機密入力欄（`InputContext.secure`）の完全バイパス**:
-  - `IsSecureEventInputEnabled()` が真、またはフォーカス要素が `AXSecureTextField` の場合、文脈収集・Zenzai 推論・リランキング・確定履歴記録をすべてスキップし、文脈なしの通常辞書変換のみを実行する。
+  - `IsSecureEventInputEnabled()` が真、またはフォーカス要素が `AXSecureTextField` の場合、文脈収集・Zenzai 推論・リランキング・文節文脈合成（`ClauseContextComposer`）・文節後処理フック（`ClausePostProcessorRunner` / `AutoRerankingClausePostProcessor`）・確定履歴記録をすべてバイパスし、文脈なしの通常辞書変換のみを実行する。
 
 ### 2.5 文脈コレクター（Chrome / Gemini アプリ対応）
 - **対象と責務分離**:
@@ -84,6 +95,7 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   - 変換時の文脈取得は非同期実行し、全体タイムアウトバジェット **50ms**（単発 AX IPC タイムアウト **40ms**、確定時の軽量 SecureField 判定 **20ms**）で打ち切る。
   - `NSWorkspace` のアプリ切替監視により、Chrome や Chromium 系 PWA（Gemini 等）に対してプロセス単位で 1 回だけ `AXManualAccessibility` をバックグラウンド事前適用する。
   - 2,000 文字を超える長文入力欄では `AXStringForRange` でカーソル周辺のみを部分取得して IPC 転送量を抑える。
+  - **未確定文字列の剥離（実機対応）**: 変換開始時に Accessibility API の `AXValue` へ混入している現在の未確定文字列を、`ContextTextExtractor.extract(..., excludingMarkedText:)` によりカーソル境界から最大 1 回安全に剥離し、未確定読み自身が文脈へ自己混入するのを防ぐ（機密入力欄では未確定文字列自体を渡さない）。
 - **フォールバック優先順位（`ContextAssembler`）**:
   1. 機密入力欄（`IsSecureEventInputEnabled()` またはフォーカス要素／直近親 2 階層以内に `AXSecureTextField`）→ 常に `InputContext.secure`（履歴フォールバック禁止）
   2. Accessibility 権限 ON かつ非空テキスト取得成功 → AX の前後テキストを採用（履歴を混ぜない）
@@ -91,9 +103,14 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 - **安全な実機計測 CLI**:
   - `KotoType --probe-context`（`Scripts/probe_context.sh`）により、テキスト本文・ウィンドウタイトルを 1 文字も扱わず、取得成否・文字数・`AXSecureTextField` 判定・所要時間（ms）のみを計測できる。
 
-### 2.6 候補ウィンドウ UI
-- フォーカスを奪わない `NSPanel`（`CandidateWindow` / `NonActivatingPanel`、9 件/ページ表示）で実装。
-- クライアントから取得したカーソル矩形が `(0, 0, 0, 0)`・異常値・画面外となった場合（Chrome / Electron / ターミナル等）は、**マウスカーソル近傍 → メインスクリーン下部中央**の順で画面内の安全な位置へフォールバック表示する。
+### 2.6 未確定下線表示・候補ウィンドウ UI（実機対応含む）
+- **TSM 標準属性による文節下線表示（`InputController`）**:
+  - `IMECore` から受け取る純粋表現 `MarkedTextPresentation`（`MarkedTextSpan` 列・UTF-16 カーソル位置・注目文節先頭オフセット）を、`IMKInputController.mark(forStyle:at:)`（注目文節 `kTSMHiliteSelectedConvertedText` / 非注目文節 `kTSMHiliteConvertedText` / 未確定 `kTSMHiliteSelectedRawText`）で `NSAttributedString` へ変換し、`NSAttributedString.Key.markedClauseSegment` および太下線（`.thick`）／細下線（`.single`）のフォールバック属性を付与して `setMarkedText` へ渡す。
+  - 初回変換待機中に未確定テキストが変化していない場合は不要な中間 `setMarkedText` をスキップし、Chrome 等の連続更新競合や太下線のチラつきを防ぐ。
+- **フォーカスを奪わない候補ウィンドウ（`CandidateWindow` / `NonActivatingPanel`、9 件/ページ表示）**:
+  - 複数文節の初回一括変換直後は下線表示のみ行い候補ウィンドウを非表示とし、2 回目の `Space` / `↓` で注目文節位置へ展開する（単一文節時は初回から表示）。
+  - 座標取得が不安定なアプリ（Chrome / Electron / ターミナル等）に対応するため、**注目文節先頭（`anchorUTF16Offset`）→ 未確定先頭（`0`）→ マウスカーソル近傍 → メインスクリーン下部中央** の **4 段フォールバック** で画面内の安全な位置へ表示する。
+  - **Spaces 切替時の非追従**: `NSWorkspace.activeSpaceDidChangeNotification` を購読し、仮想デスクトップ（Spaces）切替時に候補ウィンドウを即座に非表示（`hide()`）にして他スペースへ取り残されるのを防ぐ。
 
 ---
 
@@ -102,7 +119,7 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 ### 3.1 プライバシー・セキュリティ原則（OSS 公開前提）
 - **完全ローカル・無通信**: `App/Resources/KotoType.entitlements` に通信権限を持たせず、外部送信処理や自動ダウンロード処理を一切実装しない。
 - **オプトイン設計**: Accessibility 権限はデフォルト OFF 前提とし、`AXIsProcessTrusted()` のみで判定（勝手に権限ダイアログを出さない）。未許可でも IME の基本機能（入力・変換・確定・履歴フォールバック）が完全に動作する。
-- **機密入力欄の完全除外**: `IsSecureEventInputEnabled()` が真のとき、および `AXSecureTextField` フォーカス時は、文脈取得・Zenzai 推論・リランキング・確定履歴バッファへの記録を一切行わない。
+- **機密入力欄の完全除外**: `IsSecureEventInputEnabled()` が真のとき、および `AXSecureTextField` フォーカス時は、文脈取得・Zenzai 推論・リランキング・文節文脈合成・文節後処理フック・確定履歴バッファへの記録を一切行わない。
 - **取得文脈の揮発性**: 取得した周囲テキスト・ウィンドウタイトル・確定履歴バッファはメモリ上のみで保持し、ディスク保存およびログ出力（`print` / `NSLog` / `os_log`）を禁止する。
 - **個人データ・モデルの分離**: ローカル GGUF モデルおよび将来のユーザー辞書・学習データは `~/Library/Application Support/KotoType/` 配下に保存し、Git リポジトリには一切含めない。
 
@@ -137,14 +154,19 @@ koto-type/
 │       ├── Sources/IMECore/
 │       │   ├── IMECore.swift
 │       │   ├── Context/
-│       │   │   ├── InputContext.swift        # 揮発性文脈モデル（.empty / .secure）
+│       │   │   ├── InputContext.swift        # 揮発性文脈モデル（.empty / .secure / hasSessionFollowingContext）
 │       │   │   ├── CommittedHistoryBuffer.swift # メモリ上の確定履歴フォールバック（最大 300 文字）
-│       │   │   ├── ContextTextExtractor.swift   # UTF-16 安全切り出し・部分取得ウィンドウ計算
-│       │   │   └── ContextAssembler.swift       # 優先順位合成・SecureField 判定・メトリクス生成
+│       │   │   ├── ContextTextExtractor.swift   # UTF-16 安全切り出し・部分取得ウィンドウ計算・未確定文字列剥離
+│       │   │   ├── ContextAssembler.swift       # 優先順位合成・SecureField 判定・メトリクス生成
+│       │   │   └── ClauseContextComposer.swift  # 注目文節再変換・伸縮時の前後文節文脈合成
 │       │   ├── Converter/
-│       │   │   ├── ContextAwareConverter.swift    # 変換エンジン境界プロトコル
-│       │   │   ├── AzooKeyConverter.swift         # AzooKey + Zenzai アダプタ・混在セグメント変換
-│       │   │   ├── ContextRerankingConverter.swift # 軽量ルールベース文脈リランカー
+│       │   │   ├── ContextAwareConverter.swift    # 変換エンジン境界プロトコル（ClauseAwareConverter 含む）
+│       │   │   ├── AzooKeyConverter.swift         # AzooKey + Zenzai アダプタ・混在セグメント変換・軽量辞書参照
+│       │   │   ├── ClauseSegmenter.swift          # makePrefixClauseCandidate による文節分割・異常系フォールバック
+│       │   │   ├── ClausePostProcessor.swift      # 文節後処理フックプロトコル・NoOp 実装・安全ランナー
+│       │   │   ├── ContextLexicalScorer.swift     # 文脈照合・近接係数・トークン抽出・ブースト計算の共通コア
+│       │   │   ├── ContextRerankingConverter.swift # 軽量ルールベース文脈リランカー・文節境界引き継ぎ
+│       │   │   ├── AutoRerankingClausePostProcessor.swift # Step 3-3 オプトイン文節自動リランク後処理（既定 OFF）
 │       │   │   ├── WarmupPromotingConverter.swift # 非同期プリウォーム・Hybrid 自動昇格
 │       │   │   └── ZenzaiConfiguration.swift      # Zenzai 設定・Backend 判定・ローカルモデルロケータ
 │       │   ├── Romaji/
@@ -152,6 +174,7 @@ koto-type/
 │       │   │   └── RomajiBuffer.swift
 │       │   ├── State/
 │       │   │   ├── KeyEvent.swift
+│       │   │   ├── ConversionClause.swift         # 1 文節モデル・MarkedTextPresentation・再変換リクエスト
 │       │   │   ├── InputState.swift
 │       │   │   └── InputStateMachine.swift
 │       │   └── Transform/
@@ -236,15 +259,30 @@ koto-type/
 - **Zenzai**：合計 Top-1 `13/14 (92.9%)` / 初回ロード `84.4 ms` / 定常平均 `24.20 ms` / 定常 p95 `29.58 ms`
 - **Hybrid**：合計 Top-1 `14/14 (100.0%)` / 初回ロード `84.4 ms` / 定常平均 `22.75 ms` / 定常 p95 `28.10 ms`
 
-### 5.3 検証マイルストーン進捗
+### 5.3 Step 3-3（文節自動リランク後処理）定量評価および Oracle 診断結果
+- **評価条件**：Release ビルド（`-c release --traits Zenzai`）/ Apple M4 / `zenz-v3.2-small-Q5_K_M.gguf` / `enableRightSideContext=true` / `requestRichCandidates=false` / `inferenceLimit=3` / `convertWithClauses` 経路（`KOTOTYPE_EVAL_CLAUSE_RERANK=0` vs `1`）
+- **OFF（`NoOpClausePostProcessor`）vs ON（`AutoRerankingClausePostProcessor`）比較**：
+  - **36 問（`eval_dataset.json`）**: Exact `32/36 (88.9%) → 32/36 (88.9%)`（Win 0 / Loss 0、CER `1.51% → 1.51%`）、定常レイテンシ mean `12.35 → 13.19 ms` (`+0.84 ms`) / p50 `9.80 → 11.68 ms` / p95 `27.21 → 24.02 ms`、発火 0 文、読み連結不変条件 36/36。
+  - **Wikipedia 300 問（`eval_dataset_wiki_300.json`）**: Exact `213/300 (71.0%) → 210/300 (70.0%)`（Win 0 / Loss 3、Both Wrong 内改善 1 件 `wp007`、CER `3.30% → 3.37%`）、定常レイテンシ mean `33.11 → 38.43 ms` (`+5.31 ms`) / p50 `31.76 → 37.07 ms` (`+5.31 ms`) / p95 `51.63 → 61.42 ms` (`+9.79 ms`)、発火 4 文（4/1,537 文節）、読み連結不変条件 300/300、第 2 候補保持 4/4。
+- **軽量辞書（Zenzai オフ）Oracle カバレッジおよび脱落内訳診断**：
+  - 300 問の誤答 87 件の内訳は、単一文節差し替えで Exact 一致可能 66 件（75.9%）、複数文節独立誤り 9 件（10.3%）、連続複数文節・境界ズレ 12 件（13.8%）。個別評価 86 文節のうち軽量辞書 Top-5 に 54 文節（62.8%）、Top-20 に 69 文節（80.2%）の正解表記が存在した（36 問は 4/4 単一文節、Top-5: 2 件、Top-20: 3 件）。
+  - 一方、辞書 Top-20 ヒットのうち現行 `ContextLexicalScorer` で文脈一致（`expectedBoost > 0`）したケースは、300 問の単一文節修正可能 50 ヒット中 **0 件**（複数誤り由来の `wp007` 1 文節のみ）、36 問の 3 ヒット中も **0 件**であった。
+  - **判断**: 現行 `zenz-v3.2`＋右文脈 ON が文脈一致語をすでにほぼ取り切っており、語彙一致ベース自動リランクによる Exact Match 改善の理論上限は +0 件（かつ複合語分断の過補正リスクあり）であるため、`AutoRerankingClausePostProcessor` はオプトイン拡張として保持し、**本番既定は `NoOpClausePostProcessor`（OFF）に据え置く**。軽量辞書の高い単文節カバレッジ（80.2%）は、Step 3-1 / 3-2 の注目文節フォーカス・候補展開 UI で活用する。
+
+### 5.4 検証マイルストーン進捗
 1. **M1（完了）**: コアロジック単体テスト（ローマ字変換、Shift 一時英数、`Backspace` 復帰、`AzooKeyConverter` 変換、確定履歴バッファ）。
 2. **M2 / M2.5（完了）**: 最小 IME 実機動作（macOS + Chrome）、TIS 登録、`F6`〜`F10` / `Ctrl+J/K/L` 種別変換。
 3. **M3（完了）**: 文脈コレクター実機検証（Chrome / Gemini でのタイトル・前後テキスト取得、レイテンシ計測、パスワード欄スキップ、`--probe-context` CLI）。
 4. **Phase 2 実装・実機検証（完了）**:
-   - 軽量ルールベースリランカー（`ContextRerankingConverter`）実装と 1ms 未満オーバーヘッド検証
+   - 軽量ルールベースリランカー（`ContextRerankingConverter`）実装と有理飽和式・共通トークン除外・境界ガード強化
    - `IMECore` opt-in Zenzai Trait 統合と 4 パターン比較ベンチマーク（Hybrid Top-1 14/14、Metal 定常平均約 10ms / p95 約 13ms）
+   - `zenz-v3.2-small`＋右文脈 ON の本番昇格と 36 問 / Wikipedia 300 問の定量評価基盤構築
    - `WarmupPromotingConverter` による非同期プリウォーム＆自動昇格の実機統合
    - 固定証明書署名（CDHash 非依存）・`ZenzBackend.framework` 同梱・`rsync -a --delete` インプレース配置と自動リロードの確立
-5. **M4（次のステップ）**:
-   - Apple M4 実機での普段使い（Chrome / Gemini / エディタ等）を通じて誤変換パターンや取りこぼしを収集
-   - 収集結果に基づくリランカー重み・推論パラメータ調整、必要に応じたモデル比較（`zenz-v3.1-small` / `zenz-v3.2` 等）や設定拡張の検討
+5. **Phase 3 実装・実機検証・定量評価（完了）**:
+   - 文節分割（`ClauseSegmenter`）・注目文節フォーカス移動＆プリフェッチ再変換・`Shift + ←/→` 文節伸縮・前後文節文脈合成（`ClauseContextComposer`）
+   - 実機対応（AX テキストからの未確定文字列剥離、TSM 標準属性 `mark(forStyle:at:)` による太下線／細下線、候補ウィンドウ 4 段フォールバックと Spaces 切替時非追従）
+   - 300 問文節分割健全性診断（不変条件 300/300、単一文節フォールバック 0/298）
+   - Step 3-3 オプトイン自動リランク後処理基盤（`ClausePostProcessor` / `AutoRerankingClausePostProcessor`）実装と 36 問 / 300 問 OFF vs ON 比較＋Oracle 診断による既定 OFF 維持判断
+6. **Phase 4（次のステップ）**:
+   - ローカル完結のパーソナライズ学習やユーザー辞書、設定 UI 拡張の検討

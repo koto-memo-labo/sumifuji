@@ -69,6 +69,29 @@ enum EvalExportMode: String, CaseIterable, Equatable, Hashable, Sendable {
     }
 }
 
+/// 評価エクスポート時の文節自動リランク後処理モード。
+/// - `legacy`: 環境変数未指定時（既存の `convert` 経路と 100% 後方互換）。
+/// - `clausesOff`: `convertWithClauses` + `NoOpClausePostProcessor`（公正な OFF ベースライン）。
+/// - `clausesOn`: `convertWithClauses` + `AutoRerankingClausePostProcessor`（ON 評価）。
+enum EvalClauseRerankMode: String, Equatable, Hashable, Sendable {
+    case legacy
+    case clausesOff = "off"
+    case clausesOn = "on"
+
+    var usesClausesPath: Bool {
+        switch self {
+        case .legacy:
+            return false
+        case .clausesOff, .clausesOn:
+            return true
+        }
+    }
+
+    var isAutoRerankEnabled: Bool {
+        self == .clausesOn
+    }
+}
+
 /// 評価エクスポート時に環境変数で上書き可能な Zenzai 推論パラメータ。
 /// 本番既定値（`ZenzaiConfiguration`）自体は変更せず、評価経路のみで利用する。
 /// `enableRightSideContext` が `nil` のときはモデル URL に応じた本番既定の自動判定へ委ねる。
@@ -119,6 +142,19 @@ struct EvalLatencyMetrics: Codable, Equatable, Sendable {
     let maxMs: Double
 }
 
+/// 文節自動リランク後処理（Step 3-3）の発火・勝敗・不変条件の集計メトリクス（数値のみ）。
+struct EvalAutoRerankMetrics: Codable, Equatable, Sendable {
+    let totalClausesEvaluated: Int
+    let triggeredCaseCount: Int
+    let triggeredClauseCount: Int
+    let improvedExactCount: Int
+    let degradedExactCount: Int
+    let tieBothCorrectCount: Int
+    let tieBothWrongCount: Int
+    let readingInvariantPassCount: Int
+    let secondCandidateOriginalPassCount: Int
+}
+
 /// 1 モード（`plain` / `reranker` / `zenzai` / `hybrid`）の評価集計メトリクス。
 /// 本文・タイトル・読み・期待値・候補文字列・個別ケース ID は一切保持しない。
 struct EvalModeMetrics: Codable, Equatable, Sendable {
@@ -133,6 +169,7 @@ struct EvalModeMetrics: Codable, Equatable, Sendable {
     let oracleRecall: Double
     let substantiveCandidateCount: EvalSubstantiveCandidateDistribution
     let latencyMs: EvalLatencyMetrics
+    let autoRerankStats: EvalAutoRerankMetrics?
 }
 
 /// エクスポート実行全体の軽量メトリクスレポート（集計値のみ）。
@@ -144,6 +181,7 @@ struct EvalMetricsReport: Codable, Equatable, Sendable {
     let zenzaiInferenceLimit: Int
     let zenzaiRightSideContext: Bool
     let zenzaiIsCPUOnly: Bool
+    let clauseRerankMode: String?
     let modes: [EvalModeMetrics]
 }
 
@@ -160,6 +198,7 @@ enum EvalDatasetExportError: Error, Equatable, CustomStringConvertible, Sendable
     case invalidRichCandidatesSpecification(String)
     case invalidInferenceLimitSpecification(String)
     case invalidRightContextSpecification(String)
+    case invalidClauseRerankSpecification(String)
     case invalidModelPath(String)
     case unsafeDefaultOutputOverwrite(datasetPath: String, outputDirectoryPath: String)
     case zenzaiUnavailableForRequestedModes(
@@ -183,6 +222,8 @@ enum EvalDatasetExportError: Error, Equatable, CustomStringConvertible, Sendable
             return "KOTOTYPE_EVAL_INFERENCE_LIMIT の指定が不正です: \"\(raw)\"（1 以上の正の整数を指定してください）"
         case .invalidRightContextSpecification(let raw):
             return "KOTOTYPE_EVAL_RIGHT_CONTEXT の指定が不正です: \"\(raw)\"（1 / true / 0 / false を指定してください）"
+        case .invalidClauseRerankSpecification(let raw):
+            return "KOTOTYPE_EVAL_CLAUSE_RERANK の指定が不正です: \"\(raw)\"（1 / true / 0 / false を指定してください）"
         case .invalidModelPath(let raw):
             return "指定された GGUF モデルパスが存在しないか読み取りできません: \"\(raw)\""
         case .unsafeDefaultOutputOverwrite(let datasetPath, let outputDirectoryPath):
@@ -211,6 +252,7 @@ enum EvalDatasetExporter {
     static let richCandidatesEnvKey = "KOTOTYPE_EVAL_RICH_CANDIDATES"
     static let inferenceLimitEnvKey = "KOTOTYPE_EVAL_INFERENCE_LIMIT"
     static let rightContextEnvKey = "KOTOTYPE_EVAL_RIGHT_CONTEXT"
+    static let clauseRerankEnvKey = "KOTOTYPE_EVAL_CLAUSE_RERANK"
     static let modelPathEnvKey = "KOTOTYPE_EVAL_MODEL_PATH"
     static let defaultLatencyWarmupSkipCount = 3
 
@@ -464,6 +506,26 @@ enum EvalDatasetExporter {
         )
     }
 
+    /// 環境変数 `KOTOTYPE_EVAL_CLAUSE_RERANK` から文節自動リランク評価モードを解決する。
+    /// - 未指定・空白のみ: `.legacy`（従来の `convert` 経路）
+    /// - `0` / `false`: `.clausesOff`（`convertWithClauses` + `NoOpClausePostProcessor`）
+    /// - `1` / `true`: `.clausesOn`（`convertWithClauses` + `AutoRerankingClausePostProcessor`）
+    static func resolveClauseRerankMode(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> EvalClauseRerankMode {
+        guard let raw = nonEmptyTrimmed(environment[clauseRerankEnvKey]) else {
+            return .legacy
+        }
+        switch raw.lowercased() {
+        case "1", "true":
+            return .clausesOn
+        case "0", "false":
+            return .clausesOff
+        default:
+            throw EvalDatasetExportError.invalidClauseRerankSpecification(raw)
+        }
+    }
+
     /// 評価用の GGUF モデル URL を解決する。
     /// 優先順位: `KOTOTYPE_EVAL_MODEL_PATH` → `KOTOTYPE_ZENZAI_MODEL_PATH` → 既定探索（`ZenzaiModelLocator`）。
     /// 環境変数で明示指定されたパスが存在しない・読み取り不可の場合は、静かにフォールバックせず明確なエラーを送出する。
@@ -620,6 +682,7 @@ enum EvalDatasetExporter {
         entries: [EvalDatasetEntry],
         converter: any ContextAwareConverter,
         warmupSkipCount: Int = defaultLatencyWarmupSkipCount,
+        useClauses: Bool = false,
         beforeEachEntry: (() -> Void)? = nil
     ) -> EvalModeRunResult {
         var lines: [String] = []
@@ -636,21 +699,55 @@ enum EvalDatasetExporter {
         var substantiveTotal = 0
         var substantiveMax = 0
 
+        var totalClausesEvaluated = 0
+        var triggeredCaseCount = 0
+        var triggeredClauseCount = 0
+        var improvedExactCount = 0
+        var degradedExactCount = 0
+        var tieBothCorrectCount = 0
+        var tieBothWrongCount = 0
+        var readingInvariantPassCount = 0
+        var secondCandidateOriginalPassCount = 0
+
         let clock = ContinuousClock()
 
         for entry in entries {
             beforeEachEntry?()
             let context = entry.makeInputContext()
 
-            let start = clock.now
-            let candidates = converter.convert(
-                segments: [.kana(entry.reading)],
-                context: context
-            )
-            let elapsed = start.duration(to: clock.now)
-            latenciesMs.append(durationMilliseconds(elapsed))
+            let candidates: [ConversionCandidate]
+            let primaryText: String
+            let clausesForMetrics: [ConversionClause]?
 
-            let primaryText = candidates.first?.text ?? entry.reading
+            if useClauses {
+                let start = clock.now
+                let clauseResult = converter.convertWithClausesFallback(
+                    segments: [.kana(entry.reading)],
+                    context: context
+                )
+                let elapsed = start.duration(to: clock.now)
+                latenciesMs.append(durationMilliseconds(elapsed))
+
+                candidates = clauseResult.fullCandidates
+                clausesForMetrics = clauseResult.clauses
+                let joinedSurface = clauseResult.clauses.map(\.surface).joined()
+                primaryText = joinedSurface.isEmpty
+                    ? (clauseResult.fullCandidates.first?.text ?? entry.reading)
+                    : joinedSurface
+            } else {
+                let start = clock.now
+                let converted = converter.convert(
+                    segments: [.kana(entry.reading)],
+                    context: context
+                )
+                let elapsed = start.duration(to: clock.now)
+                latenciesMs.append(durationMilliseconds(elapsed))
+
+                candidates = converted
+                clausesForMetrics = nil
+                primaryText = converted.first?.text ?? entry.reading
+            }
+
             let sanitizedPrimary = sanitizeSingleLine(primaryText, fallback: entry.reading)
             lines.append(sanitizedPrimary)
 
@@ -673,6 +770,7 @@ enum EvalDatasetExporter {
             let normalizedExpected = normalizeTrailingPeriod(
                 sanitizeSingleLine(entry.expected, fallback: entry.expected)
             )
+            let normalizedPrimary = normalizeTrailingPeriod(sanitizedPrimary)
             let candidateTexts: [String]
             if candidates.isEmpty {
                 candidateTexts = [sanitizedPrimary]
@@ -683,10 +781,47 @@ enum EvalDatasetExporter {
             }
             let normalizedCandidates = candidateTexts.map(normalizeTrailingPeriod)
 
-            if normalizedCandidates.first == normalizedExpected {
+            if normalizedPrimary == normalizedExpected {
                 top1CorrectCount += 1
-            } else if normalizedCandidates.dropFirst().contains(normalizedExpected) {
+            } else if normalizedCandidates.contains(normalizedExpected) {
                 rescuableInRank2PlusCount += 1
+            }
+
+            if let clauses = clausesForMetrics {
+                totalClausesEvaluated += clauses.count
+                if clauses.map(\.reading).joined() == entry.reading {
+                    readingInvariantPassCount += 1
+                }
+                let triggeredClauses = clauses.filter(\.wasAutoReranked)
+                if !triggeredClauses.isEmpty {
+                    triggeredCaseCount += 1
+                    triggeredClauseCount += triggeredClauses.count
+                    for clause in triggeredClauses {
+                        if clause.candidates.count >= 2,
+                           clause.candidates[1].text == clause.originalSurface {
+                            secondCandidateOriginalPassCount += 1
+                        }
+                    }
+
+                    let originalJoined = normalizeTrailingPeriod(
+                        sanitizeSingleLine(
+                            clauses.map(\.originalSurface).joined(),
+                            fallback: entry.reading
+                        )
+                    )
+                    let wasCorrect = (originalJoined == normalizedExpected)
+                    let isCorrect = (normalizedPrimary == normalizedExpected)
+                    switch (wasCorrect, isCorrect) {
+                    case (false, true):
+                        improvedExactCount += 1
+                    case (true, false):
+                        degradedExactCount += 1
+                    case (true, true):
+                        tieBothCorrectCount += 1
+                    case (false, false):
+                        tieBothWrongCount += 1
+                    }
+                }
             }
         }
 
@@ -701,6 +836,20 @@ enum EvalDatasetExporter {
         let substantiveMean = totalCases > 0
             ? Double(substantiveTotal) / Double(totalCases)
             : 0.0
+
+        let autoRerankStats: EvalAutoRerankMetrics? = useClauses
+            ? EvalAutoRerankMetrics(
+                totalClausesEvaluated: totalClausesEvaluated,
+                triggeredCaseCount: triggeredCaseCount,
+                triggeredClauseCount: triggeredClauseCount,
+                improvedExactCount: improvedExactCount,
+                degradedExactCount: degradedExactCount,
+                tieBothCorrectCount: tieBothCorrectCount,
+                tieBothWrongCount: tieBothWrongCount,
+                readingInvariantPassCount: readingInvariantPassCount,
+                secondCandidateOriginalPassCount: secondCandidateOriginalPassCount
+            )
+            : nil
 
         let metrics = EvalModeMetrics(
             mode: mode.rawValue,
@@ -723,7 +872,8 @@ enum EvalDatasetExporter {
             latencyMs: computeLatencyMetrics(
                 samplesMs: latenciesMs,
                 warmupSkipCount: warmupSkipCount
-            )
+            ),
+            autoRerankStats: autoRerankStats
         )
 
         return EvalModeRunResult(lines: lines, metrics: metrics)
@@ -767,6 +917,7 @@ enum EvalDatasetExporter {
                 + "inferenceLimit=\(report.zenzaiInferenceLimit) | "
                 + "enableRightSideContext=\(report.zenzaiRightSideContext) | "
                 + "zenzaiCPUOnly=\(report.zenzaiIsCPUOnly)"
+                + (report.clauseRerankMode.map { " | clauseRerank=\($0)" } ?? "")
         )
         lines.append(
             "| Mode | Top-1 | Oracle Recall | Rank2+ Rescue (of Wrong) | "
@@ -814,6 +965,23 @@ enum EvalDatasetExporter {
                 lat.maxMs
             )
             lines.append("| \(item.mode) | \(top1Text) | \(oracleText) | \(rescueText) | \(candText) | \(latText) |")
+        }
+
+        let clauseModes = report.modes.filter { $0.autoRerankStats != nil }
+        if !clauseModes.isEmpty {
+            lines.append("")
+            lines.append("Auto-Rerank Breakdown:")
+            for item in clauseModes {
+                guard let stats = item.autoRerankStats else { continue }
+                lines.append(
+                    "  [\(item.mode)] clauses=\(stats.totalClausesEvaluated) | "
+                        + "triggeredCases=\(stats.triggeredCaseCount) (clauses=\(stats.triggeredClauseCount)) | "
+                        + "improved=\(stats.improvedExactCount), degraded=\(stats.degradedExactCount), "
+                        + "tieCorrect=\(stats.tieBothCorrectCount), tieWrong=\(stats.tieBothWrongCount) | "
+                        + "readingInvariant=\(stats.readingInvariantPassCount)/\(item.totalCases) | "
+                        + "secondCandOriginal=\(stats.secondCandidateOriginalPassCount)/\(stats.triggeredClauseCount)"
+                )
+            }
         }
 
         return lines.joined(separator: "\n")
@@ -1589,6 +1757,7 @@ struct EvalDatasetExportTests {
             zenzaiInferenceLimit: 5,
             zenzaiRightSideContext: true,
             zenzaiIsCPUOnly: false,
+            clauseRerankMode: nil,
             modes: [m]
         )
         let tempDir = FileManager.default.temporaryDirectory
@@ -1669,6 +1838,10 @@ struct EvalDatasetExportTests {
         let isZenzaiCompiled = ZenzaiBackendAvailability.isCompiled
         let resolvedModelURL = try EvalDatasetExporter.resolveModelURL(environment: environment)
         let zenzaiOverrides = try EvalDatasetExporter.resolveZenzaiOverrides(environment: environment)
+        let clauseRerankMode = try EvalDatasetExporter.resolveClauseRerankMode(environment: environment)
+        let clausePostProcessor: any ClausePostProcessor = clauseRerankMode.isAutoRerankEnabled
+            ? AutoRerankingClausePostProcessor()
+            : NoOpClausePostProcessor()
         let modes = try EvalDatasetExporter.resolveModes(
             rawValue: environment[EvalDatasetExporter.modesEnvKey],
             isZenzaiCompiled: isZenzaiCompiled,
@@ -1679,10 +1852,16 @@ struct EvalDatasetExportTests {
         let needsZenzaiBase = modes.contains { $0.requiresZenzai }
 
         let plainConverter: AzooKeyConverter? = needsPlainBase
-            ? AzooKeyConverter(preloadDictionary: true)
+            ? AzooKeyConverter(
+                preloadDictionary: true,
+                clausePostProcessor: clausePostProcessor
+            )
             : nil
         let rerankerConverter: ContextRerankingConverter? = plainConverter.map {
-            ContextRerankingConverter(base: $0)
+            ContextRerankingConverter(
+                base: $0,
+                clausePostProcessor: clausePostProcessor
+            )
         }
 
         let zenzaiConverter: AzooKeyConverter?
@@ -1698,14 +1877,18 @@ struct EvalDatasetExportTests {
             )
             let createdZenzai = AzooKeyConverter(
                 preloadDictionary: true,
-                zenzaiConfiguration: zenzaiConfig
+                zenzaiConfiguration: zenzaiConfig,
+                clausePostProcessor: clausePostProcessor
             )
             guard createdZenzai.warmUpZenzai() else {
                 throw EvalDatasetExportError.zenzaiWarmupFailed(modelPath: modelURL.path)
             }
             resolvedZenzaiConfig = zenzaiConfig
             zenzaiConverter = createdZenzai
-            hybridConverter = ContextRerankingConverter(base: createdZenzai)
+            hybridConverter = ContextRerankingConverter(
+                base: createdZenzai,
+                clausePostProcessor: clausePostProcessor
+            )
         } else {
             resolvedZenzaiConfig = nil
             zenzaiConverter = nil
@@ -1723,14 +1906,16 @@ struct EvalDatasetExportTests {
                 runResult = EvalDatasetExporter.evaluateMode(
                     mode: mode,
                     entries: entries,
-                    converter: converter
+                    converter: converter,
+                    useClauses: clauseRerankMode.usesClausesPath
                 )
             case .reranker:
                 let converter = try #require(rerankerConverter)
                 runResult = EvalDatasetExporter.evaluateMode(
                     mode: mode,
                     entries: entries,
-                    converter: converter
+                    converter: converter,
+                    useClauses: clauseRerankMode.usesClausesPath
                 )
             case .zenzai:
                 let converter = try #require(zenzaiConverter)
@@ -1738,6 +1923,7 @@ struct EvalDatasetExportTests {
                     mode: mode,
                     entries: entries,
                     converter: converter,
+                    useClauses: clauseRerankMode.usesClausesPath,
                     beforeEachEntry: { converter.purgeZenzaiMemoizationCache() }
                 )
                 guard !converter.isZenzaiDisabledForFallback else {
@@ -1750,6 +1936,7 @@ struct EvalDatasetExportTests {
                     mode: mode,
                     entries: entries,
                     converter: converter,
+                    useClauses: clauseRerankMode.usesClausesPath,
                     beforeEachEntry: { baseZenzai.purgeZenzaiMemoizationCache() }
                 )
                 guard !baseZenzai.isZenzaiDisabledForFallback else {
@@ -1790,6 +1977,7 @@ struct EvalDatasetExportTests {
             zenzaiInferenceLimit: zenzaiOverrides.inferenceLimit,
             zenzaiRightSideContext: effectiveRightSideContext,
             zenzaiIsCPUOnly: ZenzaiBackendAvailability.isCPUOnly,
+            clauseRerankMode: clauseRerankMode.usesClausesPath ? clauseRerankMode.rawValue : nil,
             modes: collectedMetrics
         )
         _ = try EvalDatasetExporter.writeMetricsReport(
