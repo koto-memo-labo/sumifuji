@@ -253,7 +253,8 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
 
         let leftSideContext = ContextTextExtractor.trimPreceding(
             context.precedingText,
-            maxLength: configuration.maxLeftContextLength
+            maxLength: configuration.maxLeftContextLength,
+            alignToSentenceBoundary: true
         )
 
         let versionDependentMode: ConvertRequestOptions.ZenzaiVersionDependentMode

@@ -127,6 +127,154 @@ struct ContextCollectorLogicTests {
         #expect(ContextTextExtractor.trimWindowTitle("1234567890", maxLength: 6) == "123456")
     }
 
+    @Test("trimPreceding の文境界・読点境界トリミングがエッジケースを含めて仕様どおり動作する")
+    func trimsPrecedingAtSentenceAndBoundedClauseBoundariesSafely() {
+        // 1. 40 文字以下は切り詰め未発生のため途中に句読点があっても全量保持
+        let shortWithPunct = "短い文。次の文、さらに続く。"
+        #expect(shortWithPunct.count <= 40)
+        #expect(
+            ContextTextExtractor.trimPreceding(shortWithPunct, maxLength: 40, alignToSentenceBoundary: true)
+                == shortWithPunct
+        )
+
+        // 2. 末尾のみに句点「。」がある 40 文字超の前文でも空文字にならず末尾 40 文字を保持（末尾句点保護）
+        let onlyTrailingPeriod = "そのため高度な分散処理と厳格な監視体制を備えた複数の検証環境において設定ファイルを自動生成することが義務づけられていた。"
+        #expect(onlyTrailingPeriod.count > 40)
+        let trailingProtected = ContextTextExtractor.trimPreceding(
+            onlyTrailingPeriod,
+            maxLength: 40,
+            alignToSentenceBoundary: true
+        )
+        #expect(trailingProtected == String(onlyTrailingPeriod.suffix(40)))
+        #expect(trailingProtected?.isEmpty == false)
+
+        // 3. 文境界（。/！/？/\n/\r\n）の直後から開始し、直後の半角・全角空白もスキップ
+        let multiSentence = "駅前へ出てみると、観光客を目当てにした案内所がずらりと並んでいる。焼きたてパンの香りに心が動くが、そのまま通り過ぎる。"
+        #expect(
+            ContextTextExtractor.trimPreceding(multiSentence, maxLength: 40, alignToSentenceBoundary: true)
+                == "焼きたてパンの香りに心が動くが、そのまま通り過ぎる。"
+        )
+        let withExclamationAndFullWidthSpace = "前の文がここで強く終わる！　次の段落はここから自然に始まっていく文章になっている。"
+        #expect(
+            ContextTextExtractor.trimPreceding(
+                withExclamationAndFullWidthSpace,
+                maxLength: 40,
+                alignToSentenceBoundary: true
+            ) == "次の段落はここから自然に始まっていく文章になっている。"
+        )
+        let withQuestionAndCRLF = "本当にもう準備は完了しているだろうか？\r\n  新しい運用手順について確認を進めておく。"
+        #expect(
+            ContextTextExtractor.trimPreceding(
+                withQuestionAndCRLF,
+                maxLength: 40,
+                alignToSentenceBoundary: true
+            ) == "新しい運用手順について確認を進めておく。"
+        )
+        let withNewline = "一つ目の箇条書きがかなり長く続いてここで改行される\n二つ目の項目として設計方針を確認する。"
+        #expect(
+            ContextTextExtractor.trimPreceding(withNewline, maxLength: 40, alignToSentenceBoundary: true)
+                == "二つ目の項目として設計方針を確認する。"
+        )
+
+        // 4. 鍵括弧「」・閉じ括弧処理（ウィンドウ内「。」および Step 0 切り出し直前の文境界保護）
+        let closingQuoteInWindow = "「この懐中時計と古い手帳が出てきたんです。」千尋が差し出した包みを、霧島は傷つけないよう両手で丁寧に受け取った。"
+        #expect(
+            ContextTextExtractor.trimPreceding(
+                closingQuoteInWindow,
+                maxLength: 40,
+                alignToSentenceBoundary: true
+            ) == "千尋が差し出した包みを、霧島は傷つけないよう両手で丁寧に受け取った。"
+        )
+        // Step 0: 「。」の直後の「」がちょうど 40 文字ウィンドウ先頭に掛かるケース（連続会話文）
+        let quoteNext = "「ええ、祖父の遺品を整理していたら、この懐中時計と古い手帳が出てきたんです。」"
+        let adjacentQuotes = "また白樺坂まで来てくれたのですか。」" + quoteNext
+        #expect(adjacentQuotes.suffix(40).hasPrefix("」「"))
+        #expect(
+            ContextTextExtractor.trimPreceding(adjacentQuotes, maxLength: 40, alignToSentenceBoundary: true)
+                == quoteNext
+        )
+        // Step 0: 「。」の後ろの「」がウィンドウ先頭に掛かり地の文へ続くケース
+        let narrationAfterQuote = "店内の振り子時計が穏やかな音を刻む中、霧島はゆっくりと当時の記憶を語り始めた。"
+        let quoteToNarration = "記録が書いてありました。」" + narrationAfterQuote
+        #expect(quoteToNarration.suffix(40).hasPrefix("」店内"))
+        #expect(
+            ContextTextExtractor.trimPreceding(quoteToNarration, maxLength: 40, alignToSentenceBoundary: true)
+                == narrationAfterQuote
+        )
+        // Step 0: 切り出し直前がちょうど「。」で次文がぴったり 40 文字なら読点で切らず 40 文字全量保持
+        let exactFortySentence = "住民説明会では、霞野市が示した試行期間中の連絡手順や警報の基準に質問が集中した。"
+        #expect(exactFortySentence.count == 40)
+        let precedingPlusExactForty = "前の文はここで終わる。" + exactFortySentence
+        #expect(
+            ContextTextExtractor.trimPreceding(
+                precedingPlusExactForty,
+                maxLength: 40,
+                alignToSentenceBoundary: true
+            ) == exactFortySentence
+        )
+
+        // 5. 読点境界とドロップ上限（既定 10 文字）
+        // 先頭 6 文字の短い途切れ断片（市では近年、）は除去される
+        let shortCommaPrefix = "霞野市では近年、豪雨による浸水被害が相次ぎ、排水設備の早急な整備が課題となっていた。"
+        #expect(shortCommaPrefix.suffix(40).hasPrefix("市では近年、"))
+        #expect(
+            ContextTextExtractor.trimPreceding(shortCommaPrefix, maxLength: 40, alignToSentenceBoundary: true)
+                == "豪雨による浸水被害が相次ぎ、排水設備の早急な整備が課題となっていた。"
+        )
+        // 先頭 15 文字以降にしか読点がない場合はドロップ上限超過のため 40 文字を保持
+        let longCommaPrefix = "欠けたままの部品が到着することを初期不良といい、その逆に検査を通過した製品を通常出荷という。"
+        #expect(longCommaPrefix.suffix(40).hasPrefix("部品が到着することを初期不良といい、"))
+        #expect(
+            ContextTextExtractor.trimPreceding(longCommaPrefix, maxLength: 40, alignToSentenceBoundary: true)
+                == String(longCommaPrefix.suffix(40))
+        )
+        // Step 2a: 切り出し直前が読点「、」なら先頭 10 文字以内に読点があってもそのまま 40 文字を節頭として保持
+        let exactFortyAfterComma = "政治的課題、経済的課題について議論する会合であり、毎年の首脳が集まって協議する。"
+        #expect(exactFortyAfterComma.count == 40)
+        let commaBeforeWindow = "各国の代表者、" + exactFortyAfterComma
+        #expect(
+            ContextTextExtractor.trimPreceding(commaBeforeWindow, maxLength: 40, alignToSentenceBoundary: true)
+                == exactFortyAfterComma
+        )
+
+        // 6. 残余極短ガード（文境界の後ろが 4 文字未満なら棄却し、より安全な読点境界または末尾 40 文字へフォールバック）
+        let tailGuardSentenceOnly = "これは句点まで読点が一つも存在しないままとても長く続いて末尾の直前で切れる文です。あ。"
+        #expect(tailGuardSentenceOnly.count > 40)
+        #expect(
+            ContextTextExtractor.trimPreceding(
+                tailGuardSentenceOnly,
+                maxLength: 40,
+                alignToSentenceBoundary: true
+            ) == String(tailGuardSentenceOnly.suffix(40))
+        )
+        let tailGuardFallsBackToShortComma = "前置きは省略、ここから先は読点なしで長い説明文が続いて末尾直前に短い返事がある。あ。"
+        #expect(tailGuardFallsBackToShortComma.suffix(40).hasPrefix("きは省略、"))
+        #expect(
+            ContextTextExtractor.trimPreceding(
+                tailGuardFallsBackToShortComma,
+                maxLength: 40,
+                alignToSentenceBoundary: true
+            ) == "ここから先は読点なしで長い説明文が続いて末尾直前に短い返事がある。あ。"
+        )
+
+        // 7. 句読点なし（URL・チャット・英数字列）では nil にならず suffix(maxLength) を返す
+        let urlText = "https://example.com/documentation/swift/context-text-extractor/trim-preceding-reference"
+        #expect(
+            ContextTextExtractor.trimPreceding(urlText, maxLength: 40, alignToSentenceBoundary: true)
+                == String(urlText.suffix(40))
+        )
+
+        // 8. 既定呼び出し（alignToSentenceBoundary: false）は従来の単純 suffix(maxLength) を 100% 維持
+        #expect(
+            ContextTextExtractor.trimPreceding(multiSentence, maxLength: 40)
+                == String(multiSentence.suffix(40))
+        )
+        #expect(
+            ContextTextExtractor.trimPreceding(shortCommaPrefix, maxLength: 40)
+                == String(shortCommaPrefix.suffix(40))
+        )
+    }
+
     @Test("長文向け部分取得ウィンドウの計算が相対選択範囲を正しく維持する")
     func computesPartialFetchWindowAccurately() {
         let window = ContextTextExtractor.partialFetchWindow(

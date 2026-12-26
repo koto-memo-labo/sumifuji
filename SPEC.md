@@ -9,6 +9,7 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 - **Phase 2（完了）**: 軽量ルールベース文脈リランカー（`ContextRerankingConverter`）＋ `AzooKeyKanaKanjiConverter` の Zenzai バックエンド（ローカル GGUF / Metal GPU）による Hybrid 変換統合、非同期プリウォーム＆自動昇格（`WarmupPromotingConverter`）、`zenz-v3.2-small`＋右文脈 ON の本番昇格、固定証明書署名・`ZenzBackend.framework` 同梱・インプレース配置ワークフローの実装・実機検証。
 - **Phase 3（完了）**: 文節単位変換（`ClauseSegmenter` による初回一括文節分割、`←` / `→` 注目文節フォーカス移動とプリフェッチ再変換、`Shift + ←` / `→` 文節伸縮と残余かな再分割、`ClauseContextComposer` による前後文節の文脈合成、TSM 標準属性 `mark(forStyle:at:)` による太下線／細下線表示と候補ウィンドウ 4 段フォールバック追従、実機対応の強化）、および Step 3-3 文節自動リランク後処理基盤（`ClausePostProcessor` / `AutoRerankingClausePostProcessor`）の実装・定量評価（既定 OFF 据え置き）。
 - **Phase 3.5（完了）**: 日本語文法に則った文節区切りの改善（`ClauseSegmenter` の純粋 Swift・$O(M)$ 2 段階パイプライン：Stage 1 `mid == 17` 境界またぎ連語の S1〜S4 展開＋連結不変検証、Stage 2 B0〜B3 境界判定＋過細分化防止ガード）、300 問文節診断・Oracle 診断・リランカー再検証（既定 OFF 維持）、および実機確認（171 テスト全通過）。
+- **Phase 3.6（完了）**: Zenzai 左文脈クリーン化（`ZenzaiConfiguration.enableWindowTitleAsTopic` の既定値 `false` 化、`ContextTextExtractor.trimPreceding` への文境界・読点境界トリミング `alignToSentenceBoundary` 追加と `AzooKeyConverter.resolveZenzaiMode` 適用）、3 データセット 2×2 アブレーション実測、単体テスト拡充（176 tests in 18 suites 全通過）、および実機ビルド配置・動作確認完了。
 - **Phase 4（将来検討）**: ローカル完結のパーソナライズ学習やユーザー辞書、設定 UI 拡張の検討。
 
 ---
@@ -72,7 +73,8 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   - 36 問 / Wikipedia 300 問の定量評価および Oracle 診断（セクション 5.3 参照）の結果、現行 `zenz-v3.2`＋右文脈 ON が文脈一致語をすでにほぼ取り切っており、語彙一致ベースの自動差し替えでは Exact Match 改善の理論上限が +0 件（かつ複合語分断の過補正リスクあり）と判明したため、本番既定（`WarmupPromotingConverter.makeDefaultHybrid`）は **`NoOpClausePostProcessor`（OFF）のまま維持**し、オプトイン拡張として保持する。
 - **Zenzai ニューラル変換統合（`AzooKeyConverter` + `ZenzaiConfiguration` / `ZenzaiModelLocator`）**:
   - `AzooKeyKanaKanjiConverter`（`KanaKanjiConverterModuleWithDefaultDictionary`）へオプトインで `ZenzaiConfiguration` を注入できる。
-  - デフォルト設定：`modelVersion = .v3`（`.v2` / `.v3` 対応）、`inferenceLimit = 3`、`requestRichCandidates = false`、`maxLeftContextLength = 40`、`maxRightContextLength = 40`、`enableWindowTitleAsTopic = true`（最大 25 文字）、`enableRightSideContext` はモデル URL のファイル名から自動判定（`zenz-v3.2` 系では既定 `true`、`zenz-v3.1` / `v3.0` / `v2` / 未知ファイル名へフォールバック時は安全弁として自動 `false`、明示上書き可、履歴フォールバック時は常に無効）。
+  - デフォルト設定：`modelVersion = .v3`（`.v2` / `.v3` 対応）、`inferenceLimit = 3`、`requestRichCandidates = false`、`maxLeftContextLength = 40`、`maxRightContextLength = 40`、`enableWindowTitleAsTopic = false`（Phase 3.6 にてメタタイトル誤爆・同音異義語上書き防止のため既定無効へ変更。プロパティ自体は後方互換・ベンチマーク用に最大 25 文字で維持し、タイトル語の活用は独立した `ContextRerankingConverter` の `windowTitleWeight = 2.2` へ委ねる）、`enableRightSideContext` はモデル URL のファイル名から自動判定（`zenz-v3.2` 系では既定 `true`、`zenz-v3.1` / `v3.0` / `v2` / 未知ファイル名へフォールバック時は安全弁として自動 `false`、明示上書き可、履歴フォールバック時は常に無効）。
+  - **Zenzai 左文脈の文境界・読点境界トリミング（Phase 3.6）**：`AzooKeyConverter.resolveZenzaiMode`（`.v2` / `.v3` 共通）では `ContextTextExtractor.trimPreceding(context.precedingText, maxLength: configuration.maxLeftContextLength, alignToSentenceBoundary: true)` を使用する。40 文字超の前文で単純 `suffix(40)` による単語途中断片が `\u{EE02}` へ渡るのを防ぐため、Step 0（切り出し直前の文境界・閉じ括弧保護）→ Step 1（文境界 `。`/`！`/`？`/改行＋直後の閉じ括弧・空白スキップ、残余 ≥ 4 文字）→ Step 2（読点 `、`/`，`・先頭ドロップ ≤ 10 文字限定、残余 ≥ 4 文字）→ Step 3（適切な境界がない単一長節・URL・チャット等は末尾 40 文字へフォールバック）の順で安全に整形する（既定 `alignToSentenceBoundary: false` を用いる 300 文字抽出・履歴正規化・リランカー走査経路は不変）。
   - 学習はディスクへ書き出さない設定（`learningType: .nothing`, `maxMemoryCount: 0`）。
   - 破損モデル等で実行時に Zenzai ロードに失敗した場合は `isZenzaiDisabledByRuntimeFailure` を立てて通常の辞書変換（`zenzaiMode: .off`）へ自動再変換・フォールバックする。
 - **非同期プリウォーム＆自動昇格（`WarmupPromotingConverter`）**:
@@ -157,7 +159,7 @@ koto-type/
 │       │   ├── Context/
 │       │   │   ├── InputContext.swift        # 揮発性文脈モデル（.empty / .secure / hasSessionFollowingContext）
 │       │   │   ├── CommittedHistoryBuffer.swift # メモリ上の確定履歴フォールバック（最大 300 文字）
-│       │   │   ├── ContextTextExtractor.swift   # UTF-16 安全切り出し・部分取得ウィンドウ計算・未確定文字列剥離
+│       │   │   ├── ContextTextExtractor.swift   # UTF-16 安全切り出し・文境界トリミング・部分取得ウィンドウ計算・未確定文字列剥離
 │       │   │   ├── ContextAssembler.swift       # 優先順位合成・SecureField 判定・メトリクス生成
 │       │   │   └── ClauseContextComposer.swift  # 注目文節再変換・伸縮時の前後文節文脈合成
 │       │   ├── Converter/
@@ -280,6 +282,12 @@ koto-type/
   - **文節分割品質**：読み・表記連結不変条件 `300/300 (100%)` 維持。`len >= 12` が `135 → 22 件 (-83.7%)`、`len >= 15` が `52 → 5 件 (-90.4%)`、文中読点出現が `6 → 0 回` へ改善し、`len <= 2` 割合は `4.62% → 5.02%` と過細分化なし。
   - **Oracle 診断**：誤答文節の軽量辞書ヒット率が `80.23% (69/86) → 84.88% (73/86)` へ向上し、理論上限 Exact も `90.33% (271/300) → 91.67% (275/300)`（CER `1.52% → 1.40%`）へ改善。
   - **自動リランカー（`AutoRerankingClausePostProcessor`）再検証**：OFF `213/300 (71.0%, CER 3.30%, mean 34.20 ms)` に対し ON `209/300 (69.7%, CER 3.40%, mean 39.61 ms)`（**0 Win / 4 Loss**、Both Wrong 内部分改善 2 件）。混ぜ書き・ひらがな崩れ候補の誤昇格が主因であるため、引き続き**既定 OFF（`NoOpClausePostProcessor`）を維持**する。
+- **Phase 3.6（Zenzai 左文脈クリーン化）3 データセット 2×2 アブレーション実測結果（`zenz-v3.2-small`＋右文脈 ON・`hybrid`・リランカー OFF 固定・`-c release --traits Zenzai`）**：
+  - 現行（V0：`topic = ON`＋単純 `suffix(40)`）と採用構成（V3c：`enableWindowTitleAsTopic = false`＋`alignToSentenceBoundary = true`（残余 ≥ 4 文字・読点先頭ドロップ ≤ 10 文字限定））の比較：
+    - **`eval_dataset_wiki_300.json`（300 問）**：Exact `213/300 (71.0%) → 215/300 (71.7%)`、CER `3.30% → 3.17%`（`wiki_title_hit` を含む全カテゴリで副作用なし：`wiki_title_hit` は `67/100 → 70/100` へ改善）。
+    - **`eval_dataset_longform_v1.json`（40 文）**：Exact `26/40 (65.0%) → 27/40 (67.5%)`（`tech` ジャンルがタイトル語上書き解消により `9/13 → 11/13` へ改善）。
+    - **ローカル実在小説テキスト（23 文）**：Exact `5/23 (21.7%)` 維持、CER `8.24% → 7.91%`、定常 p95 レイテンシ `78.59ms → 67.60ms`。
+  - 単体テスト `176 tests in 18 suites` 全通過および実機ビルド配置・動作確認完了。
 
 ### 5.4 検証マイルストーン進捗
 1. **M1（完了）**: コアロジック単体テスト（ローマ字変換、Shift 一時英数、`Backspace` 復帰、`AzooKeyConverter` 変換、確定履歴バッファ）。
@@ -299,5 +307,8 @@ koto-type/
 6. **Phase 3.5 実装・実機確認・300 問検証（完了）**:
    - `ClauseSegmenter` の日本語文法ベース 2 段階文節分割（Stage 1：`mid == 17` 境界またぎ連語の S1〜S4 展開＋連結不変検証、Stage 2：B0〜B3 境界判定＋過細分化防止ガード）実装と単体・統合テスト追加（171 tests in 17 suites 全通過）
    - 300 問文節診断（`len >= 12` 135→22 件、`len >= 15` 52→5 件、文中読点 6→0 回、`len <= 2` 4.62%→5.02%）、Oracle 診断（軽量辞書ヒット率 80.23%→84.88%、理論上限 Exact 90.33%→91.67%）、自動リランカー再検証（0 Win / 4 Loss のため既定 OFF 維持）、および実機体感確認完了
-7. **Phase 4（次のステップ）**:
+7. **Phase 3.6 実装・アブレーション検証・実機確認（完了）**:
+   - `ZenzaiConfiguration.enableWindowTitleAsTopic` の既定 `false` 化（`ContextRerankingConverter` の `windowTitleWeight = 2.2` は維持）と、`ContextTextExtractor.trimPreceding` への文境界・読点境界トリミング（`alignToSentenceBoundary`：Step 0〜3・残余 ≥ 4 文字・読点ドロップ ≤ 10 文字限定）実装および `AzooKeyConverter.resolveZenzaiMode` への適用
+   - 3 データセット 2×2 アブレーション実測（`wiki300` `213→215/300`・CER `3.30%→3.17%`、`longform_v1` `26→27/40`・`tech` `9→11/13`、ローカル実在小説テキスト 23 文 CER `8.24%→7.91%`・p95 `78.59ms→67.60ms`）、176 tests in 18 suites 全通過、および実機ビルド配置・動作確認完了
+8. **Phase 4（次のステップ）**:
    - ローカル完結のパーソナライズ学習やユーザー辞書、設定 UI 拡張の検討

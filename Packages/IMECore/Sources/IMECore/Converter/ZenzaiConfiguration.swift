@@ -46,7 +46,9 @@ public struct ZenzaiConfiguration: Equatable, Hashable, Sendable {
     public let maxRightContextLength: Int
     /// `v3` モデルへ右文脈（`rightSideContext`）を渡すか（`zenz-v3.2` 系では既定有効、非対応モデルでは安全弁として無効）。
     public let enableRightSideContext: Bool
-    /// `v3` モデルの `topic` としてウィンドウタイトルを注入するか。
+    /// `v3` モデルの `topic`（`\u{EE04}`）としてウィンドウタイトルを注入するか（既定 `false`）。
+    /// 実測により、メタタイトルや無関係なウィンドウタイトルの常時注入は本文変換を悪化させ得るため既定無効とし、
+    /// タイトル語の活用は `ContextRerankingConverter` 側の語彙一致リランキングへ委ねる。
     public let enableWindowTitleAsTopic: Bool
     /// 任意のプロンプト用プロフィール（空文字は `nil` 扱い）。
     public let profile: String?
@@ -98,7 +100,7 @@ public struct ZenzaiConfiguration: Equatable, Hashable, Sendable {
         maxLeftContextLength: Int = 40,
         maxRightContextLength: Int = 40,
         enableRightSideContext: Bool? = nil,
-        enableWindowTitleAsTopic: Bool = true,
+        enableWindowTitleAsTopic: Bool = false,
         profile: String? = nil,
         style: String? = nil,
         preference: String? = nil,

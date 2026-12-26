@@ -123,10 +123,58 @@ public enum ContextTextExtractor {
         )
     }
 
+    /// 文境界・読点境界トリミング時に最低限確保する残余文字数のデフォルト値。
+    public static let defaultMinimumBoundaryRemainingLength = 4
+    /// 読点境界（`、`/`，`）トリミング時に先頭から切り捨てを許容する最大文字数のデフォルト値。
+    public static let defaultMaxClauseBoundaryDropLength = 10
+
+    private static let sentenceBoundaryClosingBrackets: Set<Character> = [
+        "」", "』", "）", "】", "〉", "》", "〕", ")", "]", "”", "’",
+    ]
+
+    private static let clauseBoundaryDelimiters: Set<Character> = [
+        "、", "，",
+    ]
+
+    private static func isSentenceTerminator(_ character: Character) -> Bool {
+        character == "。" || character == "！" || character == "？" || character.isNewline
+    }
+
+    private static func hasPrecedingSentenceTerminator(
+        before index: String.Index,
+        in text: String
+    ) -> Bool {
+        var cursor = index
+        while cursor > text.startIndex {
+            cursor = text.index(before: cursor)
+            let ch = text[cursor]
+            if isSentenceTerminator(ch) {
+                return true
+            }
+            if sentenceBoundaryClosingBrackets.contains(ch) || ch.isWhitespace {
+                continue
+            }
+            return false
+        }
+        return false
+    }
+
     /// カーソル直前テキストを末尾側から最大文字数へトリミングする（空文字は `nil`）。
+    /// - Parameters:
+    ///   - text: カーソル直前テキスト。
+    ///   - maxLength: 最大文字数。
+    ///   - alignToSentenceBoundary: `true` のとき、`text.count > maxLength` で切り詰めが発生する場合に
+    ///     単語や文の途中からのブツ切りを避け、文境界（`。`/`！`/`？`/改行、直後の閉じ括弧を含む）→
+    ///     短い先頭断片に限定した読点境界（`、`/`，`）の優先順で開始位置を補正する。
+    ///     適切な境界がない場合や末尾句点等で残余が極短になる場合は末尾 `maxLength` 文字へフォールバックする。
+    ///   - minimumRemainingLength: 境界補正後に最低限確保する残余文字数（末尾句点等による空・極短化防止）。
+    ///   - maxClauseBoundaryDropLength: 読点境界トリミング時に先頭から切り捨てを許容する最大文字数。
     public static func trimPreceding(
         _ text: String?,
-        maxLength: Int = defaultMaxPrecedingLength
+        maxLength: Int = defaultMaxPrecedingLength,
+        alignToSentenceBoundary: Bool = false,
+        minimumRemainingLength: Int = defaultMinimumBoundaryRemainingLength,
+        maxClauseBoundaryDropLength: Int = defaultMaxClauseBoundaryDropLength
     ) -> String? {
         guard let text, !text.isEmpty, maxLength > 0 else {
             return nil
@@ -134,7 +182,103 @@ public enum ContextTextExtractor {
         if text.count <= maxLength {
             return text
         }
-        return String(text.suffix(maxLength))
+
+        let windowStart = text.index(text.endIndex, offsetBy: -maxLength)
+        let window = text[windowStart...]
+
+        guard alignToSentenceBoundary else {
+            return String(window)
+        }
+
+        let minRemaining = max(1, minimumRemainingLength)
+        let maxClauseDrop = max(0, maxClauseBoundaryDropLength)
+
+        // Step 0: 切り出し位置の直前がすでに文境界（閉じ括弧・空白を挟む場合を含む）なら、
+        // 先頭に残った前文の終端記号・閉じ括弧・空白のみを取り除いて文頭として保持する。
+        if hasPrecedingSentenceTerminator(before: windowStart, in: text) {
+            var start = window.startIndex
+            while start < window.endIndex {
+                let ch = window[start]
+                if isSentenceTerminator(ch)
+                    || sentenceBoundaryClosingBrackets.contains(ch)
+                    || ch.isWhitespace {
+                    start = window.index(after: start)
+                } else {
+                    break
+                }
+            }
+            let remaining = window[start...]
+            if remaining.count >= minRemaining {
+                return String(remaining)
+            }
+        }
+
+        // Step 1: ウィンドウ内で最初に見つかる文境界（。！？改行＋直後の閉じ括弧・空白）の直後から開始する。
+        var cursor = window.startIndex
+        while cursor < window.endIndex {
+            if isSentenceTerminator(window[cursor]) {
+                var candidateStart = window.index(after: cursor)
+                while candidateStart < window.endIndex {
+                    let ch = window[candidateStart]
+                    if isSentenceTerminator(ch)
+                        || sentenceBoundaryClosingBrackets.contains(ch)
+                        || ch.isWhitespace {
+                        candidateStart = window.index(after: candidateStart)
+                    } else {
+                        break
+                    }
+                }
+                let remaining = window[candidateStart...]
+                if remaining.count >= minRemaining {
+                    return String(remaining)
+                }
+                cursor = candidateStart
+            } else {
+                cursor = window.index(after: cursor)
+            }
+        }
+
+        // Step 2a: 文境界がない場合、切り出し位置の直前が読点ならそのまま節頭として採用する。
+        if windowStart > text.startIndex {
+            let prevIndex = text.index(before: windowStart)
+            if clauseBoundaryDelimiters.contains(text[prevIndex]) {
+                var start = window.startIndex
+                while start < window.endIndex && window[start].isWhitespace {
+                    start = window.index(after: start)
+                }
+                let remaining = window[start...]
+                if remaining.count >= minRemaining {
+                    return String(remaining)
+                }
+            }
+        }
+
+        // Step 2b: 読点境界（、，）は先頭の短い途切れ断片（切り捨て文字数 <= maxClauseDrop）のみ除去する。
+        if maxClauseDrop > 0 {
+            cursor = window.startIndex
+            while cursor < window.endIndex {
+                if clauseBoundaryDelimiters.contains(window[cursor]) {
+                    var candidateStart = window.index(after: cursor)
+                    while candidateStart < window.endIndex && window[candidateStart].isWhitespace {
+                        candidateStart = window.index(after: candidateStart)
+                    }
+                    let droppedCount = window.distance(from: window.startIndex, to: candidateStart)
+                    if droppedCount > maxClauseDrop {
+                        break
+                    }
+                    let remaining = window[candidateStart...]
+                    if remaining.count >= minRemaining {
+                        return String(remaining)
+                    }
+                    cursor = candidateStart
+                } else {
+                    cursor = window.index(after: cursor)
+                }
+            }
+        }
+
+        // Step 3: 適切な境界がない場合（単一長節・URL・チャット等）は末尾 maxLength 文字をそのまま保持する。
+        return String(window)
     }
 
     /// カーソル直後テキストを先頭側から最大文字数へトリミングする（空文字は `nil`）。

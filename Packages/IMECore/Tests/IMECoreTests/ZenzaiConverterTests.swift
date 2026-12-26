@@ -20,7 +20,7 @@ struct ZenzaiConverterTests {
         #expect(defaultConfig.maxLeftContextLength == 40)
         #expect(defaultConfig.maxRightContextLength == 40)
         #expect(defaultConfig.enableRightSideContext == false)
-        #expect(defaultConfig.enableWindowTitleAsTopic == true)
+        #expect(defaultConfig.enableWindowTitleAsTopic == false)
         #expect(defaultConfig.profile == nil)
         #expect(defaultConfig.style == nil)
         #expect(defaultConfig.preference == nil)
@@ -314,7 +314,7 @@ struct ZenzaiConverterTests {
             isHistoryFallback: false
         )
 
-        // v3（デフォルト: 右文脈 OFF・ウィンドウタイトルを topic 注入）
+        // v3（デフォルト: 右文脈 OFF・ウィンドウタイトル topic 注入 OFF）
         let v3DefaultConfig = ZenzaiConfiguration(modelURL: modelURL)
         let v3DefaultMode = AzooKeyConverter.resolveZenzaiMode(
             configuration: v3DefaultConfig,
@@ -323,10 +323,48 @@ struct ZenzaiConverterTests {
             isDisabledByRuntimeFailure: false,
             fileExistsValidator: { _ in true }
         )
-        let expectedLeft = ContextTextExtractor.trimPreceding(longPreceding, maxLength: 40)
+        let expectedLeft = ContextTextExtractor.trimPreceding(
+            longPreceding,
+            maxLength: 40,
+            alignToSentenceBoundary: true
+        )
         let expectedTopic = ContextTextExtractor.trimWindowTitle(longTitle, maxLength: AzooKeyConverter.maxTopicLength)
         #expect(
             v3DefaultMode == .on(
+                weight: modelURL,
+                inferenceLimit: 3,
+                requestRichCandidates: false,
+                personalizationMode: nil,
+                versionDependentMode: .v3(
+                    .init(
+                        profile: nil,
+                        topic: nil,
+                        style: nil,
+                        preference: nil,
+                        leftSideContext: expectedLeft,
+                        rightSideContext: nil,
+                        maxLeftSideContextLength: 40,
+                        maxRightSideContextLength: 40,
+                        enableAlignmentSeparator: false
+                    )
+                )
+            )
+        )
+
+        // v3（明示的に enableWindowTitleAsTopic: true を指定したときのみ topic へ注入）
+        let v3ExplicitTopicConfig = ZenzaiConfiguration(
+            modelURL: modelURL,
+            enableWindowTitleAsTopic: true
+        )
+        let v3ExplicitTopicMode = AzooKeyConverter.resolveZenzaiMode(
+            configuration: v3ExplicitTopicConfig,
+            context: context,
+            isBackendCompiled: true,
+            isDisabledByRuntimeFailure: false,
+            fileExistsValidator: { _ in true }
+        )
+        #expect(
+            v3ExplicitTopicMode == .on(
                 weight: modelURL,
                 inferenceLimit: 3,
                 requestRichCandidates: false,
@@ -418,7 +456,7 @@ struct ZenzaiConverterTests {
             )
         )
 
-        // v3.2 既定（自動右文脈 ON・履歴フォールバック時は右文脈無効）
+        // v3.2 既定（自動右文脈 ON・topic 既定 OFF・履歴フォールバック時は右文脈無効）
         let v32URL = URL(fileURLWithPath: "/tmp/zenz-v3.2-small-Q5_K_M.gguf").standardizedFileURL
         let v32AutoConfig = ZenzaiConfiguration(modelURL: v32URL)
         let v32AutoMode = AzooKeyConverter.resolveZenzaiMode(
@@ -437,7 +475,7 @@ struct ZenzaiConverterTests {
                 versionDependentMode: .v3(
                     .init(
                         profile: nil,
-                        topic: expectedTopic,
+                        topic: nil,
                         style: nil,
                         preference: nil,
                         leftSideContext: expectedLeft,
@@ -479,7 +517,7 @@ struct ZenzaiConverterTests {
             )
         )
 
-        // v3.1 既定（安全弁により右文脈 OFF）
+        // v3.1 既定（安全弁により右文脈 OFF・topic 既定 OFF）
         let v31URL = URL(fileURLWithPath: "/tmp/zenz-v3.1-small.gguf").standardizedFileURL
         let v31AutoConfig = ZenzaiConfiguration(modelURL: v31URL)
         let v31AutoMode = AzooKeyConverter.resolveZenzaiMode(
@@ -498,7 +536,7 @@ struct ZenzaiConverterTests {
                 versionDependentMode: .v3(
                     .init(
                         profile: nil,
-                        topic: expectedTopic,
+                        topic: nil,
                         style: nil,
                         preference: nil,
                         leftSideContext: expectedLeft,
@@ -535,8 +573,75 @@ struct ZenzaiConverterTests {
                 versionDependentMode: .v2(
                     .init(
                         profile: "ソフトウェア開発者",
-                        leftSideContext: ContextTextExtractor.trimPreceding(longPreceding, maxLength: 30),
+                        leftSideContext: ContextTextExtractor.trimPreceding(
+                            longPreceding,
+                            maxLength: 30,
+                            alignToSentenceBoundary: true
+                        ),
                         maxLeftSideContextLength: 30
+                    )
+                )
+            )
+        )
+
+        // 40 文字超の複数文前文では v3 / v2 ともに文境界トリミング済み leftSideContext が渡る
+        let multiSentencePreceding = "駅前へ出てみると、観光客を目当てにした案内所がずらりと並んでいる。焼きたてパンの香りに心が動くが、そのまま通り過ぎる。"
+        let expectedBoundaryLeft = "焼きたてパンの香りに心が動くが、そのまま通り過ぎる。"
+        let multiContext = InputContext(
+            windowTitle: "無関係なメタタイトル",
+            precedingText: multiSentencePreceding
+        )
+        let v3BoundaryMode = AzooKeyConverter.resolveZenzaiMode(
+            configuration: v32AutoConfig,
+            context: multiContext,
+            isBackendCompiled: true,
+            isDisabledByRuntimeFailure: false,
+            fileExistsValidator: { _ in true }
+        )
+        #expect(
+            v3BoundaryMode == .on(
+                weight: v32URL,
+                inferenceLimit: 3,
+                requestRichCandidates: false,
+                personalizationMode: nil,
+                versionDependentMode: .v3(
+                    .init(
+                        profile: nil,
+                        topic: nil,
+                        style: nil,
+                        preference: nil,
+                        leftSideContext: expectedBoundaryLeft,
+                        rightSideContext: nil,
+                        maxLeftSideContextLength: 40,
+                        maxRightSideContextLength: 40,
+                        enableAlignmentSeparator: false
+                    )
+                )
+            )
+        )
+        let v2BoundaryConfig = ZenzaiConfiguration(
+            modelURL: modelURL,
+            modelVersion: .v2,
+            maxLeftContextLength: 40
+        )
+        let v2BoundaryMode = AzooKeyConverter.resolveZenzaiMode(
+            configuration: v2BoundaryConfig,
+            context: multiContext,
+            isBackendCompiled: true,
+            isDisabledByRuntimeFailure: false,
+            fileExistsValidator: { _ in true }
+        )
+        #expect(
+            v2BoundaryMode == .on(
+                weight: modelURL,
+                inferenceLimit: 3,
+                requestRichCandidates: false,
+                personalizationMode: nil,
+                versionDependentMode: .v2(
+                    .init(
+                        profile: nil,
+                        leftSideContext: expectedBoundaryLeft,
+                        maxLeftSideContextLength: 40
                     )
                 )
             )
