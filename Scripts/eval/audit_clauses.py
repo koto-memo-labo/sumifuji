@@ -256,6 +256,11 @@ def print_report(
     cl_dist = summarize_distribution(all_clause_reading_lens)
     max_cl_dist = summarize_distribution(per_case_max_clause_lens)
 
+    total_clauses = len(all_clause_reading_lens)
+    short_clause_count = sum(1 for n in all_clause_reading_lens if n <= 2)
+    long_ge12_count = sum(1 for n in all_clause_reading_lens if n >= 12)
+    long_ge15_count = sum(1 for n in all_clause_reading_lens if n >= 15)
+
     eligible_long_cases = [
         case for case in cases if len(case["reading"]) >= fallback_min_reading_len
     ]
@@ -275,6 +280,12 @@ def print_report(
         f"- 1文節あたり読み長 clause.reading.count 分布（全展開 n={cl_dist['count']}文節）: "
         f"min={cl_dist['min']} / mean={cl_dist['mean']:.2f} / "
         f"p50={cl_dist['p50']} / p95={cl_dist['p95']} / max={cl_dist['max']}"
+    )
+    print(
+        f"- 過細分化・長大文節監視指標（全展開 n={total_clauses}文節）: "
+        f"len <= 2: {short_clause_count}件 ({format_pct(short_clause_count, total_clauses)}) / "
+        f"len >= 12: {long_ge12_count}件 ({format_pct(long_ge12_count, total_clauses)}) / "
+        f"len >= 15: {long_ge15_count}件 ({format_pct(long_ge15_count, total_clauses)})"
     )
     print(
         f"- （参考）文ごとの最大文節読み長 分布（n={max_cl_dist['count']}文）: "

@@ -8,6 +8,7 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 - **Phase 1（完了）**: 毎日使える最小の IME の器＋Google 日本語入力風の Shift 一時英数入力＋`F6`〜`F10` / `Ctrl+J/K/L` 種別変換＋ブラウザ（Chrome / Gemini 等）向け文脈コレクターと計測 CLI の実装・実機検証。
 - **Phase 2（完了）**: 軽量ルールベース文脈リランカー（`ContextRerankingConverter`）＋ `AzooKeyKanaKanjiConverter` の Zenzai バックエンド（ローカル GGUF / Metal GPU）による Hybrid 変換統合、非同期プリウォーム＆自動昇格（`WarmupPromotingConverter`）、`zenz-v3.2-small`＋右文脈 ON の本番昇格、固定証明書署名・`ZenzBackend.framework` 同梱・インプレース配置ワークフローの実装・実機検証。
 - **Phase 3（完了）**: 文節単位変換（`ClauseSegmenter` による初回一括文節分割、`←` / `→` 注目文節フォーカス移動とプリフェッチ再変換、`Shift + ←` / `→` 文節伸縮と残余かな再分割、`ClauseContextComposer` による前後文節の文脈合成、TSM 標準属性 `mark(forStyle:at:)` による太下線／細下線表示と候補ウィンドウ 4 段フォールバック追従、実機対応の強化）、および Step 3-3 文節自動リランク後処理基盤（`ClausePostProcessor` / `AutoRerankingClausePostProcessor`）の実装・定量評価（既定 OFF 据え置き）。
+- **Phase 3.5（完了）**: 日本語文法に則った文節区切りの改善（`ClauseSegmenter` の純粋 Swift・$O(M)$ 2 段階パイプライン：Stage 1 `mid == 17` 境界またぎ連語の S1〜S4 展開＋連結不変検証、Stage 2 B0〜B3 境界判定＋過細分化防止ガード）、300 問文節診断・Oracle 診断・リランカー再検証（既定 OFF 維持）、および実機確認（171 テスト全通過）。
 - **Phase 4（将来検討）**: ローカル完結のパーソナライズ学習やユーザー辞書、設定 UI 拡張の検討。
 
 ---
@@ -52,7 +53,7 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   - かな・英字混在文字列（例：`きょうはGitHub`）では、英字区間を `.alphanumeric` 固定文節として保持し、かな区間ごとに分割変換して合成する。
   - 通常入力欄では先行区間の確定／第 1 候補テキストを後続かな区間の左文脈へ連結する。機密入力欄（`InputContext.isSecureField == true`）では連結せず常に `InputContext.secure` を渡す。
 - **初回一括文節分割と文節単位の再変換・伸縮（Phase 3）**:
-  - **文節分割（`ClauseSegmenter`）**: `AzooKeyKanaKanjiConverter` の公開 API `Candidate.makePrefixClauseCandidate(data:)` を反復適用し、内部の `DicdataStore.isClause` と 100% 同一の文節境界を $O(M)$ で抽出する。読み長ズレや異常系では単一文節へ安全フォールバックする（Wikipedia 300 問診断で読み連結不変条件 300/300・表記連結不変条件 300/300・単一文節フォールバック 0/298 を確認済み）。
+  - **文節分割（`ClauseSegmenter`・Phase 3.5 改善）**: 純粋 Swift・$O(M)$ の 2 段階パイプラインを採用する。Stage 1 で辞書内の境界またぎ連語（`mid == 17`）を S1（助詞先頭・スタック助詞・前置接頭辞保持・`て/で`＋許可補助動詞 ≥ 3 文字、必要に応じ S1→S4 1 段連鎖）・S2（連体「な」）・S3（形式名詞＋助詞）・S4（1 要素融合の `動詞＋て/で＋許可補助動詞`）で展開し、展開前後の表記・カタカナ正規化読みの 100% 連結一致を検証したうえで採用する。Stage 2 で B0（`DicdataStore.isClause` 相当）・B1（Stage 1 明示境界）・B2（読点「、」直後、文頭単独読点保護付き）・B3（要素間 `て/で`＋非自立動詞、補助動詞句読み長 ≥ 3）により分割し、複合名詞（`mid != 17`）・動詞活用・複合機能語・スタック助詞誤吸収を防ぐ過細分化防止ガードを適用する。読み長ズレや異常系では単一文節へ安全フォールバックする（Wikipedia 300 問診断で読み・表記連結不変条件 300/300、`len >= 12` 135→22 件、`len >= 15` 52→5 件、文中読点 6→0 回を確認済み）。
   - **前後文節の文脈合成（`ClauseContextComposer`）**: 注目文節の再変換・文節伸縮時は、AX を再取得せずセッション開始時に保持した基準 `InputContext` へ先行文節の最新 `surface` を左文脈へ、後続文節の `surface` を右文脈へ合成する。履歴フォールバック時（`isHistoryFallback == true`）でも外部右文脈を混ぜず、セッション内後続文節のみを `hasSessionFollowingContext = true` 付きで安全に活用する。
   - **表示チラつき・遅延応答ガード**: プリフェッチ完了時は `preservingCurrentSurface: true` で表示中 `surface` を先頭維持しつつ `originalSurface` も重複排除して保持する。古い `clauseRevision`・読み不一致・種別変換中（`F6`〜`F10` 適用後）の遅延応答は安全に破棄する。
 - **軽量ルールベース文脈リランカー（`ContextRerankingConverter` / `ContextLexicalScorer`）**:
@@ -162,7 +163,7 @@ koto-type/
 │       │   ├── Converter/
 │       │   │   ├── ContextAwareConverter.swift    # 変換エンジン境界プロトコル（ClauseAwareConverter 含む）
 │       │   │   ├── AzooKeyConverter.swift         # AzooKey + Zenzai アダプタ・混在セグメント変換・軽量辞書参照
-│       │   │   ├── ClauseSegmenter.swift          # makePrefixClauseCandidate による文節分割・異常系フォールバック
+│       │   │   ├── ClauseSegmenter.swift          # 日本語文法ベース 2 段階文節分割（Stage 1/2）・異常系フォールバック
 │       │   │   ├── ClausePostProcessor.swift      # 文節後処理フックプロトコル・NoOp 実装・安全ランナー
 │       │   │   ├── ContextLexicalScorer.swift     # 文脈照合・近接係数・トークン抽出・ブースト計算の共通コア
 │       │   │   ├── ContextRerankingConverter.swift # 軽量ルールベース文脈リランカー・文節境界引き継ぎ
@@ -275,6 +276,10 @@ koto-type/
   - **1 文節チャンク逐次変換（1,537 チャンク、平均 6.46 文字、候補 1 件のみ率 68.3%、新規入力）**:
     - `zenzai` `193/300 (64.3%, CER 3.83%, 10.33 ms)` → `hybrid` `194/300 (64.7%, CER 3.77%, Win 1 / Loss 0, 10.32 ms)`。
   - **判断**: 現行 `hybrid`（`zenz-v3.2-small`＋右文脈 ON＋既存 `ContextRerankingConverter`）は全条件で追加レイテンシ実質 0.0 ms・Exact Loss 0 件かつ文脈一致語をほぼ取り切っており、Step 3-3 語彙一致自動リランクは一括・チャンク変換ともに Exact Match 改善上限 +0 件（Loss 3 件）と確認されたため、`AutoRerankingClausePostProcessor` はオプトイン拡張として保持し、**本番既定は `NoOpClausePostProcessor`（OFF）に据え置く**。軽量辞書の高い単文節カバレッジ（80.2%）は、Step 3-1 / 3-2 の注目文節フォーカス・候補展開 UI で活用する。
+- **Phase 3.5（文節区切り改善後）300 問再計測・Oracle 診断（`zenz-v3.2-small`＋右文脈 ON・`-c release`）**：
+  - **文節分割品質**：読み・表記連結不変条件 `300/300 (100%)` 維持。`len >= 12` が `135 → 22 件 (-83.7%)`、`len >= 15` が `52 → 5 件 (-90.4%)`、文中読点出現が `6 → 0 回` へ改善し、`len <= 2` 割合は `4.62% → 5.02%` と過細分化なし。
+  - **Oracle 診断**：誤答文節の軽量辞書ヒット率が `80.23% (69/86) → 84.88% (73/86)` へ向上し、理論上限 Exact も `90.33% (271/300) → 91.67% (275/300)`（CER `1.52% → 1.40%`）へ改善。
+  - **自動リランカー（`AutoRerankingClausePostProcessor`）再検証**：OFF `213/300 (71.0%, CER 3.30%, mean 34.20 ms)` に対し ON `209/300 (69.7%, CER 3.40%, mean 39.61 ms)`（**0 Win / 4 Loss**、Both Wrong 内部分改善 2 件）。混ぜ書き・ひらがな崩れ候補の誤昇格が主因であるため、引き続き**既定 OFF（`NoOpClausePostProcessor`）を維持**する。
 
 ### 5.4 検証マイルストーン進捗
 1. **M1（完了）**: コアロジック単体テスト（ローマ字変換、Shift 一時英数、`Backspace` 復帰、`AzooKeyConverter` 変換、確定履歴バッファ）。
@@ -291,5 +296,8 @@ koto-type/
    - 実機対応（AX テキストからの未確定文字列剥離、TSM 標準属性 `mark(forStyle:at:)` による太下線／細下線、候補ウィンドウ 4 段フォールバックと Spaces 切替時非追従）
    - 300 問文節分割健全性診断（不変条件 300/300、単一文節フォールバック 0/298）
    - Step 3-3 オプトイン自動リランク後処理基盤（`ClausePostProcessor` / `AutoRerankingClausePostProcessor`）実装と 36 問 / 300 問 OFF vs ON 比較＋Oracle 診断＋数文節チャンク逐次変換シミュレーションによる現行 `hybrid`（既定 OFF）維持判断
-6. **Phase 4（次のステップ）**:
+6. **Phase 3.5 実装・実機確認・300 問検証（完了）**:
+   - `ClauseSegmenter` の日本語文法ベース 2 段階文節分割（Stage 1：`mid == 17` 境界またぎ連語の S1〜S4 展開＋連結不変検証、Stage 2：B0〜B3 境界判定＋過細分化防止ガード）実装と単体・統合テスト追加（171 tests in 17 suites 全通過）
+   - 300 問文節診断（`len >= 12` 135→22 件、`len >= 15` 52→5 件、文中読点 6→0 回、`len <= 2` 4.62%→5.02%）、Oracle 診断（軽量辞書ヒット率 80.23%→84.88%、理論上限 Exact 90.33%→91.67%）、自動リランカー再検証（0 Win / 4 Loss のため既定 OFF 維持）、および実機体感確認完了
+7. **Phase 4（次のステップ）**:
    - ローカル完結のパーソナライズ学習やユーザー辞書、設定 UI 拡張の検討
