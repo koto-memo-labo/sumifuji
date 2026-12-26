@@ -26,8 +26,9 @@ DerivedData/
 *.mlmodelc
 local_data/
 
-# 評価用一時出力・外部由来／大容量データセット
+# 評価用一時出力・外部由来／大容量データセット・ローカルコーパス
 Scripts/eval/*.txt
 Scripts/eval/*_metrics.json
 Scripts/eval/outputs/
 Scripts/eval/eval_dataset_*.json
+Scripts/eval/local_corpora/
