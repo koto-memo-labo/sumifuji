@@ -700,16 +700,546 @@ struct AutoRerankingClausePostProcessorTests {
         #expect(stats.secondCandidateOriginalPassCount == 3)
     }
 
-    @Test("WarmupPromotingConverter.makeDefaultHybrid の既定は依然として NoOpClausePostProcessor のまま")
-    func keepsDefaultHybridClausePostProcessorOff() {
+    @Test("本番既定パラメータ（2,000 文字 / 減衰下限 0.50 / 2 文字部分一致 2.2）と makeDefaultHybrid 既定 ON・secure バイパスを検証する")
+    func verifiesProductionDefaultHybridAutoRerankingAndSecureBypass() {
+        // 1. AutoRerankingClausePostProcessorConfiguration.default が Phase 4B 確定パラメータと一致すること
+        let autoDefault = AutoRerankingClausePostProcessorConfiguration.default
+        #expect(autoDefault.rerankingConfiguration.maxPrecedingScanLength == 2_000)
+        #expect(autoDefault.rerankingConfiguration.proximityFloorRatio == 0.50)
+        #expect(autoDefault.minimumTwoCharPartialPromotionBoost == 2.2)
+        #expect(autoDefault.rejectMixedScriptDegradation == true)
+        #expect(autoDefault.rejectUnnaturalSahenCombination == true)
+
+        // 2. ContextRerankingConverter 本体の既定設定（300 文字 / 0.90）は責務分離のため不変であること
+        let rerankDefault = ContextRerankingConfiguration.default
+        #expect(rerankDefault.maxPrecedingScanLength == 300)
+        #expect(rerankDefault.proximityFloorRatio == 0.90)
+
+        // 3. 500 文字前（300 文字超・2,000 文字以内）に出現した同音語が本番既定で昇格すること
+        let longPreceding = "明日は汐見駅の時計台を見に行く。" + String(repeating: "あ", count: 500)
+        let processor = AutoRerankingClausePostProcessor()
+        let longScanResult = processor.process(
+            clauses: [ConversionClause(reading: "しおみ", originalSurface: "潮見")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: longPreceding),
+                fullReading: "しおみ",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "しおみ": ["潮見", "汐見"],
+                ])
+            )
+        )
+        #expect(longScanResult[0].surface == "汐見")
+        #expect(longScanResult[0].originalSurface == "潮見")
+        #expect(longScanResult[0].wasAutoReranked == true)
+
+        // 4. WarmupPromotingConverter.makeDefaultHybrid の既定で自動文節リランカーが ON であり、
+        //    InputContext.secure 時は完全にバイパスされること
         let coordinator = WarmupPromotingConverter.makeDefaultHybrid(
-            preloadDictionary: false,
+            preloadDictionary: true,
             modelURLResolver: { nil }
         )
-        let result = coordinator.convertWithClauses(
-            segments: [.kana("きょうはいいてんき")],
-            context: InputContext(precedingText: "今日はいい天気だった。")
+        let reading = "あしたまたしおみえきからあるいてきます。"
+        let contextual = coordinator.convertWithClauses(
+            segments: [.kana(reading)],
+            context: InputContext(precedingText: longPreceding)
         )
-        #expect(result.clauses.allSatisfy { !$0.wasAutoReranked })
+        #expect(contextual.clauses.map(\.reading).joined() == reading)
+        #expect(contextual.clauses.map(\.surface).joined().contains("汐見"))
+
+        let plainBase = AzooKeyConverter(preloadDictionary: true).convertWithClauses(
+            segments: [.kana(reading)],
+            context: .empty
+        )
+        let secureResult = coordinator.convertWithClauses(
+            segments: [.kana(reading)],
+            context: .secure
+        )
+        #expect(secureResult.clauses.map(\.surface) == plainBase.clauses.map(\.surface))
+        #expect(secureResult.clauses.allSatisfy { !$0.wasAutoReranked })
+    }
+
+    // MARK: - 5. Step 4B 安全ガード強化（ガード ①・②）および 3 層高速化の単体テスト
+
+    @Test("ガード ①-a/b: 混ぜ書き・ひらがな崩れと分断サブトークンすり抜けを却下し、正当な漢字/カタカナ復元は維持する")
+    func blocksMixedScriptDegradationWhileAllowingValidRestorations() {
+        let processor = AutoRerankingClausePostProcessor()
+
+        // 1. wt033 相当: 国立大学の → こくりつ大学の（漢字 4→2・ひらがな 1→5、分断トークン「大学」）
+        let kokuritsuResult = processor.process(
+            clauses: [ConversionClause(reading: "こくりつだいがくの", originalSurface: "国立大学の")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(
+                    windowTitle: "帝国大学",
+                    precedingText: "京都帝国大学設置に至るまで称された東京大学の旧称。"
+                ),
+                fullReading: "こくりつだいがくの",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "こくりつだいがくの": ["国立大学の", "こくりつ大学の"],
+                ])
+            )
+        )
+        #expect(kokuritsuResult[0].surface == "国立大学の")
+        #expect(kokuritsuResult[0].wasAutoReranked == false)
+
+        // 2. wp011 相当: 政治史、 → 政治し、（漢字 3→2・ひらがな 0→1、分断トークン「政治」）
+        let seijishiResult = processor.process(
+            clauses: [ConversionClause(reading: "せいじし、", originalSurface: "政治史、")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(
+                    windowTitle: "政治学",
+                    precedingText: "政治学は、政治に関する諸学問である。"
+                ),
+                fullReading: "せいじし、",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "せいじし": ["政治史", "政治し"],
+                ])
+            )
+        )
+        #expect(seijishiResult[0].surface == "政治史、")
+        #expect(seijishiResult[0].wasAutoReranked == false)
+
+        // 3. 3 文字熟語の先頭 1 字がひらがなに落ちるケース（漢字 3→2・ひらがな +1）
+        let headDropResult = processor.process(
+            clauses: [ConversionClause(reading: "だいとしかの", originalSurface: "大都市化の")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: "急速な都市化が進展している。"),
+                fullReading: "だいとしかの",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "だいとしかの": ["大都市化の", "だい都市化の"],
+                ])
+            )
+        )
+        #expect(headDropResult[0].surface == "大都市化の")
+        #expect(headDropResult[0].wasAutoReranked == false)
+
+        // 4. 分断サブトークンのみでの昇格禁止（仮に文字種増減が無くても元トークン包含サブトークンは加点しない）
+        let splitSubtokenResult = processor.process(
+            clauses: [ConversionClause(reading: "こくりつだいがく", originalSurface: "国立大学")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: "帝国大学と大学制度の歴史。"),
+                fullReading: "こくりつだいがく",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "こくりつだいがく": ["国立大学", "国立・大学"],
+                ])
+            )
+        )
+        #expect(splitSubtokenResult[0].surface == "国立大学")
+        #expect(splitSubtokenResult[0].wasAutoReranked == false)
+
+        // 5. 正当境界ケース（誤遮断しないこと）:
+        // 5a. カタカナ→漢字（センタイ類 → 蘚苔類: 内容文字 5→3 だがひらがな増なし）
+        let kataToKanji = processor.process(
+            clauses: [ConversionClause(reading: "せんたいるい", originalSurface: "センタイ類")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(windowTitle: "蘚苔類", precedingText: "蘚苔類の分類を説明する。"),
+                fullReading: "せんたいるい",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "せんたいるい": ["センタイ類", "蘚苔類"],
+                ])
+            )
+        )
+        #expect(kataToKanji[0].surface == "蘚苔類")
+        #expect(kataToKanji[0].wasAutoReranked == true)
+
+        // 5b. 全ひらがな→漢字（かすみの → 霞野）
+        let hiraToKanji = processor.process(
+            clauses: [ConversionClause(reading: "かすみの", originalSurface: "かすみの")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: "霞野市の防災計画を策定した。"),
+                fullReading: "かすみの",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "かすみの": ["かすみの", "霞野"],
+                ])
+            )
+        )
+        #expect(hiraToKanji[0].surface == "霞野")
+        #expect(hiraToKanji[0].wasAutoReranked == true)
+    }
+
+    @Test("ガード ②-a/c: 語尾途中切り全文一致・末尾ひらがな列破壊・1 文字漢字単独昇格を却下する")
+    func blocksTruncatedVerbStemTrailingHiraganaBreakAndSingleKanji() {
+        let processor = AutoRerankingClausePostProcessor()
+
+        // 1. wt002 相当: 繰り返し → 繰り返（文脈「繰り返される」への語尾途中切り全文一致＋送り仮名「し」消失）
+        let wt002Result = processor.process(
+            clauses: [ConversionClause(reading: "くりかえし", originalSurface: "繰り返し")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(
+                    windowTitle: "日常生活",
+                    precedingText: "日常生活は、毎日繰り返される普段の生活のこと。"
+                ),
+                fullReading: "くりかえし",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "くりかえし": ["繰り返し", "繰り返"],
+                ])
+            )
+        )
+        #expect(wt002Result[0].surface == "繰り返し")
+        #expect(wt002Result[0].wasAutoReranked == false)
+
+        // 2. 複数文字の末尾ひらがな列で最後の 1 文字だけ偶然一致する破壊候補を却下
+        let multiTailBreakResult = processor.process(
+            clauses: [ConversionClause(reading: "こうせいしている", originalSurface: "構成している")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: "原稿の校正と居る場所を確認する。"),
+                fullReading: "こうせいしている",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "こうせいしている": ["構成している", "校正して居る"],
+                ])
+            )
+        )
+        #expect(multiTailBreakResult[0].surface == "構成している")
+        #expect(multiTailBreakResult[0].wasAutoReranked == false)
+
+        // 3. 全ひらがな 3 文字 → 1 文字漢字＋ひらがな 1 文字への誤昇格を抑止
+        let singleKanjiResult = processor.process(
+            clauses: [ConversionClause(reading: "みてい", originalSurface: "みてい")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: "画面を見て確認する。"),
+                fullReading: "みてい",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "みてい": ["みてい", "見い"],
+                ])
+            )
+        )
+        #expect(singleKanjiResult[0].surface == "みてい")
+        #expect(singleKanjiResult[0].wasAutoReranked == false)
+
+        // 4. ContextLexicalScorer 単体でも「繰り返」が「繰り返される」に途中切り全文一致しないこと
+        let scorer = ContextLexicalScorer(configuration: .default)
+        let prepared = scorer.prepareContextSources(
+            from: InputContext(precedingText: "毎日繰り返される生活。")
+        )
+        let truncatedEval = scorer.evaluateBoost(
+            for: "繰り返",
+            preparedSources: prepared,
+            fixedAlphanumericTerms: [],
+            partialTokens: [],
+            allowPartialMatch: false,
+            checkTruncatedKanjiHiraganaBoundary: true
+        )
+        #expect(truncatedEval.matchedFullText == false)
+        #expect(truncatedEval.boost == 0)
+    }
+
+    @Test("ガード ②-b: 実辞書 CID および表層フォールバックで「使用して → 仕様して」を却下し、正当なサ変名詞「校正して」は許可する")
+    func blocksUnnaturalSahenCombinationAndAllowsValidSahenNounWithRealDictionary() {
+        let processor = AutoRerankingClausePostProcessor()
+
+        // 1. 実辞書 AzooKeyConverter の形態素 CID 検証
+        let realConverter = AzooKeyConverter(preloadDictionary: true)
+        let shiyouCandidates = realConverter.lookupDictionaryCandidatesWithMorphemes(
+            reading: "しようして",
+            maxCount: 8
+        )
+        let shiyouSpecCandidate = shiyouCandidates.first { $0.text == "仕様して" }
+        let shiyouUseCandidate = shiyouCandidates.first { $0.text == "使用して" }
+        if let spec = shiyouSpecCandidate {
+            #expect(
+                AutoRerankingClausePostProcessor.hasUnnaturalSahenCombination(morphemes: spec.morphemes),
+                "実辞書の「仕様して」は非サ変名詞＋サ変語尾として検知されるべき（morphemes=\(spec.morphemes)）"
+            )
+        }
+        if let use = shiyouUseCandidate {
+            #expect(
+                !AutoRerankingClausePostProcessor.hasUnnaturalSahenCombination(morphemes: use.morphemes),
+                "実辞書の「使用して」はサ変接続名詞のため不自然結合とみなしてはいけない（morphemes=\(use.morphemes)）"
+            )
+        }
+
+        // tech_03 相当: 実辞書経由で「使用して」→「仕様して」へ誤昇格しないこと
+        let tech03RealResult = processor.process(
+            clauses: [ConversionClause(reading: "しようして", originalSurface: "使用して")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(
+                    windowTitle: "分散データベースの構成変更とスキーマ移行の仕様設計",
+                    precedingText: "大規模な分散データベースのスキーマ移行では、既存の仕様との互換性を保つ設計が欠かせない。"
+                ),
+                fullReading: "しようして",
+                dictionaryLookup: realConverter
+            )
+        )
+        #expect(tech03RealResult[0].surface == "使用して")
+        #expect(tech03RealResult[0].wasAutoReranked == false)
+
+        // 正当なサ変名詞（校正: CID 1283）＋「して」は実辞書経由でも昇格を許可する
+        let kouseiCandidates = realConverter.lookupDictionaryCandidatesWithMorphemes(
+            reading: "こうせいして",
+            maxCount: 10
+        )
+        if let kouseiProofread = kouseiCandidates.first(where: { $0.text == "校正して" }) {
+            #expect(
+                !AutoRerankingClausePostProcessor.hasUnnaturalSahenCombination(morphemes: kouseiProofread.morphemes),
+                "実辞書の「校正して」は正当なサ変結合として許可されるべき（morphemes=\(kouseiProofread.morphemes)）"
+            )
+        }
+
+        // 形態素情報付きモックでの明示検証（一般名詞 1285 は却下・サ変名詞 1283 は許可）
+        final class MorphStubLookup: ClauseDictionaryLookup, @unchecked Sendable {
+            let candidates: [ClauseDictionaryCandidate]
+            init(candidates: [ClauseDictionaryCandidate]) { self.candidates = candidates }
+            func lookupDictionaryCandidates(reading: String, maxCount: Int) -> [ConversionCandidate] {
+                Array(candidates.prefix(maxCount)).map(\.candidate)
+            }
+            func lookupDictionaryCandidatesWithMorphemes(reading: String, maxCount: Int) -> [ClauseDictionaryCandidate] {
+                Array(candidates.prefix(maxCount))
+            }
+        }
+
+        let validSahenLookup = MorphStubLookup(candidates: [
+            ClauseDictionaryCandidate(
+                candidate: ConversionCandidate(text: "構成して", reading: "こうせいして"),
+                morphemes: [
+                    ClauseMorphemeInfo(word: "構成", ruby: "コウセイ", lcid: 1283, rcid: 1283, mid: 1),
+                    ClauseMorphemeInfo(word: "して", ruby: "シテ", lcid: 778, rcid: 307, mid: 1),
+                ]
+            ),
+            ClauseDictionaryCandidate(
+                candidate: ConversionCandidate(text: "校正して", reading: "こうせいして"),
+                morphemes: [
+                    ClauseMorphemeInfo(word: "校正", ruby: "コウセイ", lcid: 1283, rcid: 1283, mid: 1),
+                    ClauseMorphemeInfo(word: "して", ruby: "シテ", lcid: 778, rcid: 307, mid: 1),
+                ]
+            ),
+        ])
+        // サ変 CID ガード単体の挙動を純粋に確認するため 2 文字部分一致下限を解除して検証
+        let sahenGuardOnlyProcessor = AutoRerankingClausePostProcessor(
+            configuration: AutoRerankingClausePostProcessorConfiguration(
+                minimumTwoCharPartialPromotionBoost: nil
+            )
+        )
+        let validSahenResult = sahenGuardOnlyProcessor.process(
+            clauses: [ConversionClause(reading: "こうせいして", originalSurface: "構成して")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: "出版前に原稿の校正を丁寧に行った。"),
+                fullReading: "こうせいして",
+                dictionaryLookup: validSahenLookup
+            )
+        )
+        #expect(validSahenResult[0].surface == "校正して")
+        #expect(validSahenResult[0].wasAutoReranked == true)
+
+        // 2. 形態素情報なしスタブ（表層フォールバック）でも「使用して → 仕様して」を却下すること
+        let stubSahenResult = processor.process(
+            clauses: [ConversionClause(reading: "しようして", originalSurface: "使用して")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: "既存の仕様との互換性を保つ設計が欠かせない。"),
+                fullReading: "しようして",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "しようして": ["使用して", "仕様して"],
+                ])
+            )
+        )
+        #expect(stubSahenResult[0].surface == "使用して")
+        #expect(stubSahenResult[0].wasAutoReranked == false)
+    }
+
+    @Test("任意オプション minimumTwoCharPartialPromotionBoost が 2 文字部分一致のみを制御し全文一致・3 文字以上語を阻害しない")
+    func enforcesOptionalTwoCharPartialPromotionBoost() {
+        let strictTwoChar = AutoRerankingClausePostProcessor(
+            configuration: AutoRerankingClausePostProcessorConfiguration(
+                minimumTwoCharPartialPromotionBoost: 2.5
+            )
+        )
+
+        // 2 文字一般漢語の部分一致（ブースト約 1.28 < 2.5）は抑止される（tech_04 相当: 文脈は「移行では」で「移行を」は未出現）
+        let twoCharPartial = strictTwoChar.process(
+            clauses: [ConversionClause(reading: "いこうを", originalSurface: "意向を")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: "分散データベースのスキーマ移行では既存互換性を保つ。"),
+                fullReading: "いこうを",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "いこうを": ["意向を", "移行を"],
+                ])
+            )
+        )
+        #expect(twoCharPartial[0].surface == "意向を")
+        #expect(twoCharPartial[0].wasAutoReranked == false)
+
+        // 2 文字でも全文一致（汐見: matchedFullText == true）は阻害されず昇格する
+        let twoCharFull = strictTwoChar.process(
+            clauses: [ConversionClause(reading: "しおみ", originalSurface: "潮見")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: "明日は汐見駅の時計台を見に行く。"),
+                fullReading: "しおみ",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "しおみ": ["潮見", "汐見"],
+                ])
+            )
+        )
+        #expect(twoCharFull[0].surface == "汐見")
+        #expect(twoCharFull[0].wasAutoReranked == true)
+
+        // 3 文字以上の内容語部分一致（階差機関: 4 文字）は阻害されず昇格する
+        let multiCharPartial = strictTwoChar.process(
+            clauses: [ConversionClause(reading: "かいさきかんの", originalSurface: "開先館の")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: "バベッジの階差機関を説明する。"),
+                fullReading: "かいさきかんの",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "かいさきかんの": ["開先館の", "階差機関の"],
+                ])
+            )
+        )
+        #expect(multiCharPartial[0].surface == "階差機関の")
+        #expect(multiCharPartial[0].wasAutoReranked == true)
+    }
+
+    @Test("高速化: 無内容文脈・純機能語ひらがな文節スキップ・同一文内読みキャッシュ・優先度キャップ・2-gram 等価性を検証する")
+    func validatesSpeedOptimizationsAndBigramEquivalence() {
+        let processor = AutoRerankingClausePostProcessor()
+
+        // 1. ひらがな・記号のみの文脈では辞書引き 0 回で即返却
+        let hiraganaContextLookup = RecordingDictionaryLookup(responses: [
+            "こうせいを": ["構成を", "校正を"],
+        ])
+        let noContentResult = processor.process(
+            clauses: [ConversionClause(reading: "こうせいを", originalSurface: "構成を")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: "これはひらがなだけのぶんしょうです。！？"),
+                fullReading: "こうせいを",
+                dictionaryLookup: hiraganaContextLookup
+            )
+        )
+        #expect(noContentResult[0].surface == "構成を")
+        #expect(hiraganaContextLookup.recordedReadings.isEmpty)
+
+        // 2. 純機能語ひらがな文節は辞書引き前にスキップされ、同一読みの重複文節はキャッシュ再利用される
+        let cacheLookup = RecordingDictionaryLookup(responses: [
+            "こうせいを": ["構成を", "校正を"],
+        ])
+        let clausesWithFuncAndDup = [
+            ConversionClause(reading: "について", originalSurface: "について"),
+            ConversionClause(reading: "している", originalSurface: "している"),
+            ConversionClause(reading: "こうせいを", originalSurface: "構成を"),
+            ConversionClause(reading: "こうせいを", originalSurface: "構成を"),
+        ]
+        let cachedResult = processor.process(
+            clauses: clausesWithFuncAndDup,
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: "原稿の校正を進める。"),
+                fullReading: clausesWithFuncAndDup.map(\.reading).joined(),
+                dictionaryLookup: cacheLookup
+            )
+        )
+        #expect(cacheLookup.recordedReadings == ["こうせいを"])
+        #expect(cachedResult[2].surface == "校正を")
+        #expect(cachedResult[3].surface == "校正を")
+
+        // 3. 上限キャップ到達時は内容語を含む文節が全ひらがな文節より優先される
+        let priorityProcessor = AutoRerankingClausePostProcessor(
+            configuration: AutoRerankingClausePostProcessorConfiguration(
+                maxDictionaryLookupsPerSentence: 1
+            )
+        )
+        let priorityLookup = RecordingDictionaryLookup(responses: [
+            "あざみを": ["あざみを", "薊を"],
+            "こうせいを": ["構成を", "校正を"],
+        ])
+        let priorityResult = priorityProcessor.process(
+            clauses: [
+                ConversionClause(reading: "あざみを", originalSurface: "あざみを"),
+                ConversionClause(reading: "こうせいを", originalSurface: "構成を"),
+            ],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: "原稿の校正を進め、薊を観察する。"),
+                fullReading: "あざみをこうせいを",
+                dictionaryLookup: priorityLookup
+            )
+        )
+        #expect(priorityLookup.recordedReadings == ["こうせいを"])
+        #expect(priorityResult[1].surface == "校正を")
+
+        // 4. PreparedContextSource（2-gram 事前棄却）が全エッジケースで従来検索と一致する
+        let scorer = ContextLexicalScorer(configuration: .default)
+        let ctx = InputContext(
+            windowTitle: "Go言語とメルコスール・蘚苔類 𠮟る",
+            precedingText: "Googleの検索で構文解析器と汐見駅を調べた。" + String(repeating: "あ", count: 200)
+        )
+        let sources = scorer.buildContextSources(from: ctx)
+        let prepared = scorer.prepareContextSources(from: ctx)
+        for term in ["汐見", "構文解析器", "Go", "メル", "蘚苔類", "𠮟る", "未出現語", "Google"] {
+            let tokens = scorer.extractContentTokens(from: term, excluding: [])
+            let direct = scorer.evaluateBoost(
+                for: term,
+                sources: sources,
+                fixedAlphanumericTerms: [],
+                partialTokens: tokens,
+                allowPartialMatch: true
+            )
+            let indexed = scorer.evaluateBoost(
+                for: term,
+                preparedSources: prepared,
+                fixedAlphanumericTerms: [],
+                partialTokens: tokens,
+                allowPartialMatch: true
+            )
+            #expect(indexed == direct, "2-gram インデックス評価が従来評価と一致すべき（term=\(term)）")
+        }
+    }
+
+    @Test("AzooKeyConverter の軽量辞書専用セッション実行が通常変換・動的辞書・secure バイパスへ干渉しない")
+    func verifiesIsolatedLightweightLookupSessionDoesNotInterfere() {
+        let converter = AzooKeyConverter(
+            preloadDictionary: true,
+            dynamicKatakanaConfiguration: .enabledDefault
+        )
+        let dynamicContext = InputContext(precedingText: "未知のカタカナ語クロノヴァリアントを説明する。")
+
+        // 0. 動的辞書未使用時のベースライン軽量辞書結果を取得
+        let baselineDict = converter.lookupDictionaryCandidates(reading: "くろのゔぁりあんと", maxCount: 6)
+
+        // 1. 動的カタカナ注入ありの通常変換を実行
+        let beforeLookup = converter.convert(reading: "くろのゔぁりあんと", context: dynamicContext)
+        #expect(beforeLookup.first?.text == "クロノヴァリアント")
+
+        // 2. 軽量辞書ルックアップ（動的辞書は空・専用セッション）を実行
+        let dictCands = converter.lookupDictionaryCandidatesWithMorphemes(reading: "こうせいを", maxCount: 6)
+        #expect(!dictCands.isEmpty)
+        #expect(dictCands.contains { !$0.morphemes.isEmpty })
+        // 軽量辞書引きへ直前の動的カタカナ辞書状態が漏れていないこと（ベースラインと完全一致）
+        let isolatedCheck = converter.lookupDictionaryCandidates(reading: "くろのゔぁりあんと", maxCount: 6)
+        #expect(isolatedCheck == baselineDict)
+
+        // 3. 軽量辞書ルックアップ後も通常変換・secure 変換が完全に同一挙動であること
+        let afterLookup = converter.convert(reading: "くろのゔぁりあんと", context: dynamicContext)
+        #expect(afterLookup == beforeLookup)
+
+        let plainBase = converter.convert(reading: "こうせいを", context: .empty)
+        let secureResult = converter.convert(reading: "こうせいを", context: .secure)
+        #expect(secureResult == plainBase)
+    }
+
+    @Test("Step 4B 評価用環境変数フック（SCAN_MAX / PROXIMITY_FLOOR / TWO_CHAR_PARTIAL_MIN_BOOST）の解決と異常値検証")
+    func validatesPhase4BAutoRerankEnvironmentHooks() throws {
+        let defaultConfig = try EvalDatasetExporter.resolveAutoRerankingConfiguration(environment: [:])
+        #expect(defaultConfig.rerankingConfiguration.maxPrecedingScanLength == 2_000)
+        #expect(defaultConfig.rerankingConfiguration.proximityFloorRatio == 0.50)
+        #expect(defaultConfig.minimumTwoCharPartialPromotionBoost == 2.2)
+
+        let customConfig = try EvalDatasetExporter.resolveAutoRerankingConfiguration(environment: [
+            EvalDatasetExporter.clauseRerankScanMaxEnvKey: "300",
+            EvalDatasetExporter.clauseRerankProximityFloorEnvKey: "0.90",
+            EvalDatasetExporter.clauseRerankTwoCharPartialMinBoostEnvKey: "1.5",
+        ])
+        #expect(customConfig.rerankingConfiguration.maxPrecedingScanLength == 300)
+        #expect(customConfig.rerankingConfiguration.proximityFloorRatio == 0.90)
+        #expect(customConfig.minimumTwoCharPartialPromotionBoost == 1.5)
+
+        #expect(throws: EvalDatasetExportError.self) {
+            _ = try EvalDatasetExporter.resolveAutoRerankingConfiguration(environment: [
+                EvalDatasetExporter.clauseRerankScanMaxEnvKey: "0",
+            ])
+        }
+        #expect(throws: EvalDatasetExportError.self) {
+            _ = try EvalDatasetExporter.resolveAutoRerankingConfiguration(environment: [
+                EvalDatasetExporter.clauseRerankProximityFloorEnvKey: "1.5",
+            ])
+        }
+        #expect(throws: EvalDatasetExportError.self) {
+            _ = try EvalDatasetExporter.resolveAutoRerankingConfiguration(environment: [
+                EvalDatasetExporter.clauseRerankTwoCharPartialMinBoostEnvKey: "-0.1",
+            ])
+        }
     }
 }

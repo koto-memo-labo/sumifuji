@@ -207,7 +207,7 @@ public final class WarmupPromotingConverter: ClauseAwareConverter, @unchecked Se
     public static func makeDefaultHybrid(
         preloadDictionary: Bool = true,
         rerankingConfiguration: ContextRerankingConfiguration = .default,
-        clausePostProcessor: any ClausePostProcessor = NoOpClausePostProcessor(),
+        clausePostProcessor: any ClausePostProcessor = AutoRerankingClausePostProcessor(),
         dynamicKatakanaConfiguration: DynamicKatakanaVocabularyConfiguration = .default,
         modelURLResolver: @escaping @Sendable () -> URL? = { ZenzaiModelLocator.resolveModelURL() },
         zenzaiConfigurationBuilder: @escaping @Sendable (URL) -> ZenzaiConfiguration = { ZenzaiConfiguration(modelURL: $0) },

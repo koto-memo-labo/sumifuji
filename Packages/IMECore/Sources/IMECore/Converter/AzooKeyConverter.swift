@@ -15,6 +15,7 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
 
     private let converter: KanaKanjiConverter
     private let baseOptions: ConvertRequestOptions
+    private let dictionaryLookupBaseOptions: ConvertRequestOptions
     private let zenzaiConfiguration: ZenzaiConfiguration?
     private let dynamicKatakanaConfiguration: DynamicKatakanaVocabularyConfiguration
     private let clausePostProcessor: any ClausePostProcessor
@@ -55,6 +56,30 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             sharedContainerURL: scratchDirectory,
             textReplacer: .empty,
             specialCandidateProviders: nil,
+            zenzaiMode: .off,
+            preloadDictionary: preloadDictionary,
+            experimentalZenzaiPredictiveInput: false,
+            typoCorrectionMode: .disabled,
+            metadata: .init(versionString: "KotoType")
+        )
+        // 単文節軽量辞書ルックアップ専用オプション：
+        // 特殊候補プロバイダ（日付・時刻・メール・Unicode・バージョン・数値）を空配列で明示停止し、
+        // N_best は呼び出し時に必要最小幅へ抑えてラティス探索コストを圧縮する。
+        self.dictionaryLookupBaseOptions = ConvertRequestOptions(
+            N_best: min(clampedCount, 6),
+            requireJapanesePrediction: .disabled,
+            requireEnglishPrediction: .disabled,
+            keyboardLanguage: .ja_JP,
+            englishCandidateInRoman2KanaInput: false,
+            fullWidthRomanCandidate: false,
+            halfWidthKanaCandidate: false,
+            learningType: .nothing,
+            maxMemoryCount: 0,
+            shouldResetMemory: false,
+            memoryDirectoryURL: scratchDirectory,
+            sharedContainerURL: scratchDirectory,
+            textReplacer: .empty,
+            specialCandidateProviders: [],
             zenzaiMode: .off,
             preloadDictionary: preloadDictionary,
             experimentalZenzaiPredictiveInput: false,
@@ -178,26 +203,90 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         return InitialConversionResult(clauses: postProcessed, fullCandidates: fullCandidates)
     }
 
-    /// 軽量辞書（Zenzai オフ・文脈なし）で単文節の同音候補を取得する（Step 3-3 後処理フック用）。
+    /// 軽量辞書（Zenzai オフ・文脈なし）で単文節の同音候補を取得する（Step 3-3 / Phase 4B 後処理フック用）。
     public func lookupDictionaryCandidates(
         reading: String,
         maxCount: Int = 10
     ) -> [ConversionCandidate] {
+        lookupDictionaryCandidatesWithMorphemes(reading: reading, maxCount: maxCount)
+            .map(\.candidate)
+    }
+
+    /// 軽量辞書（Zenzai オフ・文脈なし）で形態素品詞情報（CID/MID）付きの単文節同音候補を取得する。
+    /// 専用の一時セッションで実行し、`stopComposition()` による Zenzai セッション終了呼び出しを回避する。
+    public func lookupDictionaryCandidatesWithMorphemes(
+        reading: String,
+        maxCount: Int = 10
+    ) -> [ClauseDictionaryCandidate] {
         guard !reading.isEmpty else {
             return []
         }
         let clampedMax = max(1, maxCount)
         lock.lock()
-        let execution = executeConversionLocked(reading: reading, options: baseOptions)
+        let execution = executeDictionaryLookupLocked(reading: reading, maxCount: clampedMax)
         lock.unlock()
 
-        let texts = Self.extractFullInputCandidateTexts(
-            from: execution.result.mainResults,
+        let rawCandidates = Self.extractFullInputCandidates(
+            from: execution.mainResults,
             for: execution.composingText,
-            fallbackReading: reading,
             maxCount: clampedMax
         )
-        return buildCandidateList(from: texts, fallbackReading: reading, limit: clampedMax)
+
+        var results: [ClauseDictionaryCandidate] = []
+        results.reserveCapacity(clampedMax + 1)
+        var seen = Set<String>()
+
+        if rawCandidates.isEmpty {
+            let fallbackTexts = Self.fallbackFullTexts(for: reading, maxCount: clampedMax)
+            for text in fallbackTexts where !text.isEmpty && seen.insert(text).inserted {
+                results.append(
+                    ClauseDictionaryCandidate(
+                        candidate: ConversionCandidate(text: text, reading: reading),
+                        morphemes: []
+                    )
+                )
+                if results.count >= clampedMax {
+                    break
+                }
+            }
+        } else {
+            for raw in rawCandidates {
+                let text = raw.text
+                guard !text.isEmpty, seen.insert(text).inserted else {
+                    continue
+                }
+                let morphemes = raw.data.map { element in
+                    ClauseMorphemeInfo(
+                        word: element.word,
+                        ruby: element.ruby,
+                        lcid: element.lcid,
+                        rcid: element.rcid,
+                        mid: element.mid
+                    )
+                }
+                results.append(
+                    ClauseDictionaryCandidate(
+                        candidate: ConversionCandidate(text: text, reading: reading),
+                        morphemes: morphemes
+                    )
+                )
+                if results.count >= clampedMax {
+                    break
+                }
+            }
+        }
+
+        // 元の未変換文字列をフォールバック候補として選択可能に保つ（buildCandidateList と同一契約）。
+        if seen.insert(reading).inserted {
+            results.append(
+                ClauseDictionaryCandidate(
+                    candidate: ConversionCandidate(text: reading, reading: reading),
+                    morphemes: []
+                )
+            )
+        }
+
+        return results
     }
 
     /// 全文候補とそれぞれに対応する文節列を生成する（`ContextRerankingConverter` のリランク連携用）。
@@ -807,6 +896,32 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         }
 
         return results
+    }
+
+    private func executeDictionaryLookupLocked(
+        reading: String,
+        maxCount: Int
+    ) -> (mainResults: [Candidate], composingText: ComposingText) {
+        var options = dictionaryLookupBaseOptions
+        options.N_best = min(max(1, maxCount), 6)
+        var composingText = ComposingText()
+        composingText.insertAtCursorPosition(reading, inputStyle: .direct)
+
+        let sessionID = converter.createSession()
+        defer {
+            converter.removeSession(sessionID)
+        }
+
+        let mainResults: [Candidate]
+        do {
+            let result = try converter.withSession(sessionID) {
+                converter.requestCandidates(composingText, options: options)
+            }
+            mainResults = result.mainResults
+        } catch {
+            mainResults = []
+        }
+        return (mainResults, composingText)
     }
 
     private func executeConversionLocked(

@@ -241,6 +241,9 @@ struct LongformBenchmarkReport: Codable, Equatable, Sendable {
     let dynamicKatakanaIncludeTitle: Bool?
     let dynamicKatakanaMinLength: Int?
     let dynamicKatakanaBaseValue: Float?
+    let clauseRerankScanMax: Int?
+    let clauseRerankProximityFloor: Double?
+    let clauseRerankTwoCharPartialMinBoost: Double?
     let conditions: [LongformConditionRunReport]
     let oracleCondB: LongformOracleReport
 
@@ -260,6 +263,9 @@ struct LongformBenchmarkReport: Codable, Equatable, Sendable {
         case dynamicKatakanaIncludeTitle = "dynamic_katakana_include_title"
         case dynamicKatakanaMinLength = "dynamic_katakana_min_length"
         case dynamicKatakanaBaseValue = "dynamic_katakana_base_value"
+        case clauseRerankScanMax = "clause_rerank_scan_max"
+        case clauseRerankProximityFloor = "clause_rerank_proximity_floor"
+        case clauseRerankTwoCharPartialMinBoost = "clause_rerank_two_char_partial_min_boost"
         case conditions
         case oracleCondB = "oracle_cond_b"
     }
@@ -1247,6 +1253,7 @@ struct LongformEvalBenchmarkTests {
 
         let zenzaiOverrides = try EvalDatasetExporter.resolveZenzaiOverrides(environment: environment)
         let dynamicKatakanaConfig = try EvalDatasetExporter.resolveDynamicKatakanaConfiguration(environment: environment)
+        let autoRerankConfig = try EvalDatasetExporter.resolveAutoRerankingConfiguration(environment: environment)
         let historyMax = try LongformEvalRunner.resolveHistoryMaxCharacters(environment: environment)
         let zenzaiConfig = ZenzaiConfiguration(
             modelURL: modelURL,
@@ -1267,13 +1274,14 @@ struct LongformEvalBenchmarkTests {
             throw LongformEvalError.zenzaiWarmupFailed(modelFileName: modelURL.lastPathComponent)
         }
 
+        let autoRerankProcessor = AutoRerankingClausePostProcessor(configuration: autoRerankConfig)
         let hybridOff = ContextRerankingConverter(
             base: baseZenzai,
             clausePostProcessor: NoOpClausePostProcessor()
         )
         let hybridOn = ContextRerankingConverter(
             base: baseZenzai,
-            clausePostProcessor: AutoRerankingClausePostProcessor()
+            clausePostProcessor: autoRerankProcessor
         )
 
         // 計測開始前の定常化ウォームアップ（Metal カーネル・辞書キャッシュの初回スパイクを除外）
@@ -1331,7 +1339,8 @@ struct LongformEvalBenchmarkTests {
             dataset: dataset,
             condB: execB,
             condC: execC,
-            lookup: baseZenzai
+            lookup: baseZenzai,
+            postProcessor: autoRerankProcessor
         )
 
         let report = LongformBenchmarkReport(
@@ -1350,6 +1359,9 @@ struct LongformEvalBenchmarkTests {
             dynamicKatakanaIncludeTitle: dynamicKatakanaConfig.includeWindowTitle,
             dynamicKatakanaMinLength: dynamicKatakanaConfig.minimumLength,
             dynamicKatakanaBaseValue: dynamicKatakanaConfig.baseEntryValue,
+            clauseRerankScanMax: autoRerankConfig.rerankingConfiguration.maxPrecedingScanLength,
+            clauseRerankProximityFloor: autoRerankConfig.rerankingConfiguration.proximityFloorRatio,
+            clauseRerankTwoCharPartialMinBoost: autoRerankConfig.minimumTwoCharPartialPromotionBoost,
             conditions: [execA.report, execB.report, execC.report],
             oracleCondB: oracleCondB
         )
@@ -1387,6 +1399,7 @@ struct LongformEvalBenchmarkTests {
                 + "historyMax=\(report.historyWindowMaxCharacters) | "
                 + "zenzaiLeftMax=\(report.zenzaiMaxLeftContextLength) | "
                 + "dynamicKatakana=\(dynamicKatakanaConfig.isEnabled)(title=\(dynamicKatakanaConfig.includeWindowTitle),minLen=\(dynamicKatakanaConfig.minimumLength),val=\(dynamicKatakanaConfig.baseEntryValue)) | "
+                + "clauseRerank(scan=\(autoRerankConfig.rerankingConfiguration.maxPrecedingScanLength),floor=\(String(format: "%.2f", autoRerankConfig.rerankingConfiguration.proximityFloorRatio)),twoCharMin=\(autoRerankConfig.minimumTwoCharPartialPromotionBoost.map { String(format: "%.2f", $0) } ?? "nil")) | "
                 + "output=\(reportURL.lastPathComponent)"
         )
     }

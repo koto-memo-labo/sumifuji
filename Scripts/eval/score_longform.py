@@ -200,6 +200,60 @@ KATAKANA_BAND_LABELS = (
 )
 
 
+def _script_profile(text: str) -> tuple[int, int]:
+    """内容語文字（漢字・カタカナ・英字）数とひらがな文字数を返す。"""
+    content = 0
+    hiragana = 0
+    for ch in text:
+        cp = ord(ch)
+        if (
+            (0x4E00 <= cp <= 0x9FFF)
+            or (0x3400 <= cp <= 0x4DBF)
+            or (0xF900 <= cp <= 0xFAFF)
+            or cp == 0x3005
+            or (0x30A1 <= cp <= 0x30FA)
+            or cp in (0x30FC, 0xFF70)
+            or (0x0041 <= cp <= 0x005A)
+            or (0x0061 <= cp <= 0x007A)
+            or (0xFF21 <= cp <= 0xFF3A)
+            or (0xFF41 <= cp <= 0xFF5A)
+        ):
+            content += 1
+        elif 0x3041 <= cp <= 0x3096:
+            hiragana += 1
+    return content, hiragana
+
+
+def _trailing_hiragana(text: str) -> str:
+    idx = len(text)
+    while idx > 0 and 0x3041 <= ord(text[idx - 1]) <= 0x3096:
+        idx -= 1
+    return text[idx:]
+
+
+def classify_rerank_clause_anonymously(orig_raw: str, surf_raw: str) -> str:
+    """プライバシー保護のため語彙を出さずに文節リランク変化の構造を匿名分類する。"""
+    orig = orig_raw.rstrip("、。！？")
+    surf = surf_raw.rstrip("、。！？")
+    oc, oh = _script_profile(orig)
+    sc, sh = _script_profile(surf)
+    if sc < oc and sh > oh:
+        return "mixed_script_hiragana_degradation"
+    ot = _trailing_hiragana(orig)
+    st = _trailing_hiragana(surf)
+    if ot != st:
+        if not st:
+            return "trailing_hiragana_dropped"
+        return "trailing_hiragana_mismatch"
+    if sc <= 1:
+        return "single_content_char_change"
+    if ot.startswith(("して", "した", "する", "され", "しない", "します")):
+        return "sahen_or_verb_stem_swap"
+    if ot:
+        return f"same_tail_content_swap(c={sc},t={len(ot)})"
+    return f"full_content_swap(c={sc})"
+
+
 def classify_diff_reason(expected: str, base: str, target: str) -> str:
     """プライバシー保護のため本文を出さずに差分傾向を匿名カテゴリ分類する。"""
     exp_kata = extract_katakana_terms(expected)
@@ -547,7 +601,10 @@ def main():
         f"inferenceLimit={results['zenzai_inference_limit']} | "
         f"richCandidates={results['zenzai_rich_candidates']} | "
         f"historyMax={results['history_window_max_characters']} | "
-        f"zenzaiLeftMax={results['zenzai_max_left_context_length']}"
+        f"zenzaiLeftMax={results['zenzai_max_left_context_length']} | "
+        f"clauseRerankScan={results.get('clause_rerank_scan_max')} | "
+        f"clauseRerankFloor={results.get('clause_rerank_proximity_floor')} | "
+        f"twoCharMinBoost={results.get('clause_rerank_two_char_partial_min_boost')}"
     )
 
     # 1. 全体・ジャンル別比較表
@@ -603,12 +660,57 @@ def main():
 
         if target_id == "cond_c_context_on":
             m = cond_meta[target_id]
+            b_lat = [float(s["latency_ms"]) for s in cond_map["cond_b_context_off"]]
+            c_lat = [float(s["latency_ms"]) for s in cond_map["cond_c_context_on"]]
+            b_mean = sum(b_lat) / len(b_lat) if b_lat else 0.0
+            c_mean = sum(c_lat) / len(c_lat) if c_lat else 0.0
+            b_p50 = percentile(b_lat, 0.50)
+            c_p50 = percentile(c_lat, 0.50)
+            b_p95 = percentile(b_lat, 0.95)
+            c_p95 = percentile(c_lat, 0.95)
             print(
                 f"  [Cond C 発火/不変条件] 発火文={m['triggered_sentence_count']}/{m['total_sentences']}, "
                 f"発火文節={m['triggered_clause_count']}/{m['total_clauses']}, "
                 f"読み連結不変={m['reading_invariant_pass_count']}/{m['total_sentences']}, "
                 f"第2候補元1位保持={m['second_candidate_original_pass_count']}/{m['triggered_clause_count']}"
             )
+            print(
+                f"  [Cond B->C レイテンシ差分] "
+                f"Mean={c_mean - b_mean:+.2f}ms ({b_mean:.2f}->{c_mean:.2f}), "
+                f"p50={c_p50 - b_p50:+.2f}ms ({b_p50:.2f}->{c_p50:.2f}), "
+                f"p95={c_p95 - b_p95:+.2f}ms ({b_p95:.2f}->{c_p95:.2f})"
+            )
+
+        if args.anonymize:
+            bw_imp = sum(1 for d in bw_diffs if d["target_dist"] < d["base_dist"])
+            bw_deg = sum(1 for d in bw_diffs if d["target_dist"] > d["base_dist"])
+            bw_eq = sum(1 for d in bw_diffs if d["target_dist"] == d["base_dist"])
+            win_cats = Counter(
+                classify_rerank_clause_anonymously(o, s)
+                for w in wins
+                for (_, o, s) in w["target_triggered_clauses"]
+            )
+            loss_cats = Counter(
+                classify_rerank_clause_anonymously(o, s)
+                for l in losses
+                for (_, o, s) in l["target_triggered_clauses"]
+            )
+            bw_imp_cats = Counter(
+                classify_rerank_clause_anonymously(o, s)
+                for d in bw_diffs if d["target_dist"] < d["base_dist"]
+                for (_, o, s) in d["target_triggered_clauses"]
+            )
+            bw_deg_cats = Counter(
+                classify_rerank_clause_anonymously(o, s)
+                for d in bw_diffs if d["target_dist"] > d["base_dist"]
+                for (_, o, s) in d["target_triggered_clauses"]
+            )
+            print(
+                f"  [匿名内訳] Win={len(wins)} ({dict(win_cats)}) | "
+                f"Loss={len(losses)} ({dict(loss_cats)}) | "
+                f"BW_diff={len(bw_diffs)} (改善={bw_imp} {dict(bw_imp_cats)}, 悪化={bw_deg} {dict(bw_deg_cats)}, 同等={bw_eq})"
+            )
+            continue
 
         print(f"\n  [Win 一覧: {len(wins)}件]")
         for w in wins:
@@ -638,6 +740,19 @@ def main():
             print(f"        target:   {d['target']}")
             if d["target_triggered_clauses"]:
                 print(f"        reranked: {d['target_triggered_clauses']}")
+
+    if args.anonymize:
+        oracle = results["oracle_cond_b"]
+        drop_counts = Counter(w["primary_drop_reason"] for w in oracle["wrong_clauses"])
+        print("\n--- 3. Oracle 匿名集計（--anonymize: 本文・語彙非表示） ---")
+        print(
+            f"  Cond B 正解={oracle['cond_b_correct_count']}/{oracle['total_sentences']}, "
+            f"誤答={oracle['cond_b_wrong_count']}, "
+            f"評価誤答文節={oracle['evaluated_wrong_clause_count']} "
+            f"(Top-5={oracle['in_top5_count']}, Top-20={oracle['in_top20_count']})"
+        )
+        print(f"  主脱落理由内訳: {dict(drop_counts)}")
+        return
 
     # 3. target_terms 初出 vs 2回目以降の正答率
     term_stats, term_details = evaluate_target_terms(dataset, cond_map)

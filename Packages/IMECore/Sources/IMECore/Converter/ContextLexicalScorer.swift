@@ -18,6 +18,71 @@ internal struct ContextLexicalScorer: Sendable {
         let proximity: ProximityDirection
     }
 
+    /// 1 文あたりの文脈照合を O(1) 事前棄却で高速化するための揮発性インデックス。
+    /// メソッドローカルの一時処理のみで使用し、キャッシュやディスク保存は一切行わない。
+    internal struct PreparedContextSource: Sendable {
+        let source: ContextSource
+        /// 隣接 2 `UnicodeScalar` ペアのビットパック集合（`.literal` 一致の必要条件チェック用）。
+        let scalarBigrams: Set<UInt64>
+        /// ソース内に 1 文字以上の内容語スカラ（漢字・カタカナ・英字）が含まれるか。
+        let hasContentCharacters: Bool
+
+        init(source: ContextSource) {
+            self.source = source
+            var bigrams = Set<UInt64>()
+            var hasContent = false
+            var previousValue: UInt32?
+            for scalar in source.text.unicodeScalars {
+                let value = scalar.value
+                if ContextLexicalScorer.isContentScalar(scalar) {
+                    hasContent = true
+                }
+                if let prev = previousValue {
+                    bigrams.insert((UInt64(prev) << 32) | UInt64(value))
+                }
+                previousValue = value
+            }
+            self.scalarBigrams = bigrams
+            self.hasContentCharacters = hasContent
+        }
+
+        /// `term` がソースに `.literal` 部分一致し得るかを先頭・末尾 2-gram で O(1) 判定する。
+        /// 2 スカラ未満の語は常に `true` を返し、後続の厳密照合へ委譲する。
+        func mayContain(_ term: String) -> Bool {
+            let scalars = term.unicodeScalars
+            guard let first = scalars.first else {
+                return false
+            }
+            let secondIndex = scalars.index(after: scalars.startIndex)
+            guard secondIndex < scalars.endIndex else {
+                return true
+            }
+            let second = scalars[secondIndex]
+            let headBigram = (UInt64(first.value) << 32) | UInt64(second.value)
+            guard scalarBigrams.contains(headBigram) else {
+                return false
+            }
+            let thirdIndex = scalars.index(after: secondIndex)
+            if thirdIndex < scalars.endIndex {
+                let lastIndex = scalars.index(before: scalars.endIndex)
+                let beforeLastIndex = scalars.index(before: lastIndex)
+                let tailBigram = (UInt64(scalars[beforeLastIndex].value) << 32) | UInt64(scalars[lastIndex].value)
+                guard scalarBigrams.contains(tailBigram) else {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
+    /// 候補・元表記の文字種構成サマリー（混ぜ書き・ひらがな崩れ判定用）。
+    internal struct ScriptProfile: Equatable, Sendable {
+        /// 漢字（`々` 含む）・カタカナ（長音含む）・英字の総スカラ数。
+        let contentCharCount: Int
+        /// ひらがなの総スカラ数。
+        let hiraganaCharCount: Int
+    }
+
     /// 1 候補に対する文脈ブースト評価の詳細結果。
     internal struct BoostEvaluation: Equatable, Sendable {
         /// `maxBoost` キャップ適用後の文脈ブースト値。
@@ -120,6 +185,14 @@ internal struct ContextLexicalScorer: Sendable {
         return sources
     }
 
+    func prepareContextSources(
+        from context: InputContext,
+        includeHistoryFallback: Bool = true
+    ) -> [PreparedContextSource] {
+        buildContextSources(from: context, includeHistoryFallback: includeHistoryFallback)
+            .map(PreparedContextSource.init(source:))
+    }
+
     // MARK: - スコア計算
 
     /// 実質的な比較対象候補（非フォールバックかつ内容語トークンを1個以上持つ候補）が 2 件以上ある場合、
@@ -158,12 +231,32 @@ internal struct ContextLexicalScorer: Sendable {
         sources: [ContextSource],
         fixedAlphanumericTerms: Set<String>,
         partialTokens: [String],
-        allowPartialMatch: Bool
+        allowPartialMatch: Bool,
+        checkTruncatedKanjiHiraganaBoundary: Bool = false
+    ) -> BoostEvaluation {
+        let prepared = sources.map(PreparedContextSource.init(source:))
+        return evaluateBoost(
+            for: text,
+            preparedSources: prepared,
+            fixedAlphanumericTerms: fixedAlphanumericTerms,
+            partialTokens: partialTokens,
+            allowPartialMatch: allowPartialMatch,
+            checkTruncatedKanjiHiraganaBoundary: checkTruncatedKanjiHiraganaBoundary
+        )
+    }
+
+    func evaluateBoost(
+        for text: String,
+        preparedSources: [PreparedContextSource],
+        fixedAlphanumericTerms: Set<String>,
+        partialTokens: [String],
+        allowPartialMatch: Bool,
+        checkTruncatedKanjiHiraganaBoundary: Bool = false
     ) -> BoostEvaluation {
         let totalPartialCharacters = allowPartialMatch
             ? partialTokens.reduce(0) { $0 + $1.count }
             : 0
-        guard !text.isEmpty, configuration.maxBoost > 0, !sources.isEmpty else {
+        guard !text.isEmpty, configuration.maxBoost > 0, !preparedSources.isEmpty else {
             return BoostEvaluation(
                 boost: 0,
                 matchedFullText: false,
@@ -177,9 +270,14 @@ internal struct ContextLexicalScorer: Sendable {
         var matchedFullText = false
         var matchedTokens = Set<String>()
 
-        for source in sources {
-            if canMatchFullText, let proximityFactor = findProximityFactor(of: text, in: source) {
-                totalBoost += source.weight * proximityFactor
+        for prepared in preparedSources {
+            if canMatchFullText,
+               let proximityFactor = findProximityFactor(
+                   of: text,
+                   in: prepared,
+                   checkTruncatedKanjiHiraganaBoundary: checkTruncatedKanjiHiraganaBoundary
+               ) {
+                totalBoost += prepared.source.weight * proximityFactor
                 matchedFullText = true
                 continue
             }
@@ -190,7 +288,11 @@ internal struct ContextLexicalScorer: Sendable {
 
             var weightedMatchedCharacters = 0.0
             for token in partialTokens {
-                if let proximityFactor = findProximityFactor(of: token, in: source) {
+                if let proximityFactor = findProximityFactor(
+                    of: token,
+                    in: prepared,
+                    checkTruncatedKanjiHiraganaBoundary: false
+                ) {
                     weightedMatchedCharacters += Double(token.count) * proximityFactor
                     matchedTokens.insert(token)
                 }
@@ -201,7 +303,7 @@ internal struct ContextLexicalScorer: Sendable {
                 let saturationFactor = denominator > 0
                     ? (weightedMatchedCharacters / denominator)
                     : 0.0
-                totalBoost += source.weight * configuration.partialMatchDiscount * saturationFactor
+                totalBoost += prepared.source.weight * configuration.partialMatchDiscount * saturationFactor
             }
         }
 
@@ -212,6 +314,22 @@ internal struct ContextLexicalScorer: Sendable {
             matchedPartialCharacters: matchedPartialCharacters,
             totalPartialCharacters: totalPartialCharacters
         )
+    }
+
+    func computeBoost(
+        for candidate: ConversionCandidate,
+        preparedSources: [PreparedContextSource],
+        fixedAlphanumericTerms: Set<String>,
+        partialTokens: [String],
+        allowPartialMatch: Bool
+    ) -> Double {
+        evaluateBoost(
+            for: candidate.text,
+            preparedSources: preparedSources,
+            fixedAlphanumericTerms: fixedAlphanumericTerms,
+            partialTokens: partialTokens,
+            allowPartialMatch: allowPartialMatch
+        ).boost
     }
 
     func computeBoost(
@@ -316,14 +434,21 @@ internal struct ContextLexicalScorer: Sendable {
 
     // MARK: - 照合・近接係数・境界チェック
 
-    private func findProximityFactor(of term: String, in source: ContextSource) -> Double? {
-        guard !term.isEmpty, !source.text.isEmpty else {
+    private func findProximityFactor(
+        of term: String,
+        in prepared: PreparedContextSource,
+        checkTruncatedKanjiHiraganaBoundary: Bool
+    ) -> Double? {
+        let source = prepared.source
+        guard !term.isEmpty, !source.text.isEmpty, prepared.mayContain(term) else {
             return nil
         }
 
         let needsLeadingAsciiBoundary = term.unicodeScalars.first.map(Self.isAsciiAlphanumeric) ?? false
         let needsTrailingAsciiBoundary = term.unicodeScalars.last.map(Self.isAsciiAlphanumeric) ?? false
         let needsShortKatakanaBoundary = Self.isShortKatakanaTerm(term)
+        let needsTruncatedStemBoundary = checkTruncatedKanjiHiraganaBoundary
+            && Self.isMixedKanjiHiraganaEndingWithKanji(term)
 
         let searchBackwards = (source.proximity == .preferEnd)
         let options: String.CompareOptions = searchBackwards ? [.literal, .backwards] : .literal
@@ -342,8 +467,10 @@ internal struct ContextLexicalScorer: Sendable {
             )
             let katakanaOK = !needsShortKatakanaBoundary
                 || satisfiesKatakanaBoundaries(matchRange, in: source.text)
+            let stemBoundaryOK = !needsTruncatedStemBoundary
+                || satisfiesNonHiraganaFollowingBoundary(matchRange, in: source.text)
 
-            if asciiOK && katakanaOK {
+            if asciiOK && katakanaOK && stemBoundaryOK {
                 return proximityFactor(for: matchRange, in: source)
             }
 
@@ -363,6 +490,35 @@ internal struct ContextLexicalScorer: Sendable {
         }
 
         return nil
+    }
+
+    /// 漢字とひらがなが混在し、かつ末尾が漢字で終わる語（例: `"繰り返"` のような送り仮名欠落語幹）かを判定する。
+    private static func isMixedKanjiHiraganaEndingWithKanji(_ term: String) -> Bool {
+        guard let lastScalar = term.unicodeScalars.last, isKanji(lastScalar) else {
+            return false
+        }
+        var hasHiragana = false
+        for scalar in term.unicodeScalars {
+            if isHiragana(scalar) {
+                hasHiragana = true
+                break
+            }
+        }
+        return hasHiragana
+    }
+
+    /// マッチ直後がひらがな（活用語尾・送り仮名続き）でないことを検証する。
+    private func satisfiesNonHiraganaFollowingBoundary(
+        _ range: Range<String.Index>,
+        in text: String
+    ) -> Bool {
+        guard range.upperBound < text.endIndex else {
+            return true
+        }
+        guard let nextScalar = text[range.upperBound].unicodeScalars.first else {
+            return true
+        }
+        return !Self.isHiragana(nextScalar)
     }
 
     private static func isShortKatakanaTerm(_ term: String) -> Bool {
@@ -472,6 +628,42 @@ internal struct ContextLexicalScorer: Sendable {
             return (.alphanumeric, false)
         }
         return nil
+    }
+
+    // MARK: - 文字種プロファイル・末尾ひらがな抽出ヘルパー
+
+    internal static func scriptProfile(of text: String) -> ScriptProfile {
+        var contentCount = 0
+        var hiraganaCount = 0
+        for scalar in text.unicodeScalars {
+            if isContentScalar(scalar)
+                || isKanjiIterationMark(scalar)
+                || isProlongedSoundMark(scalar) {
+                contentCount += 1
+            } else if isHiragana(scalar) {
+                hiraganaCount += 1
+            }
+        }
+        return ScriptProfile(
+            contentCharCount: contentCount,
+            hiraganaCharCount: hiraganaCount
+        )
+    }
+
+    internal static func trailingHiraganaSuffix(of text: String) -> String {
+        var splitIndex = text.endIndex
+        while splitIndex > text.startIndex {
+            let prevIndex = text.index(before: splitIndex)
+            if isHiraganaCharacter(text[prevIndex]) {
+                splitIndex = prevIndex
+            } else {
+                break
+            }
+        }
+        if splitIndex == text.endIndex {
+            return ""
+        }
+        return String(text[splitIndex...])
     }
 
     // MARK: - Unicode スカラ判定ヘルパー

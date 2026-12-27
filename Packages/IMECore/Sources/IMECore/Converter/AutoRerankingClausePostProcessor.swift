@@ -16,6 +16,8 @@ public struct AutoRerankingClausePostProcessorConfiguration: Equatable, Hashable
     public let maxDictionaryRank: Int
     /// 自動差し替えを発火させる最小文脈ブースト閾値（元 1 位ブースト 0 必須のため実質スコア差）。
     public let minimumPromotionBoost: Double
+    /// 2 文字内容語トークンのみの部分一致時に適用する最小ブースト閾値（`nil` 時は `minimumPromotionBoost` を共用）。
+    public let minimumTwoCharPartialPromotionBoost: Double?
     /// 部分一致時に要求する差分内容語トークンの最小カバー率（0.0〜1.0）。
     public let minimumContentTokenCoverage: Double
     /// 自動付与全文カタカナ候補の全文完全一致を許可する最小文字数。
@@ -24,22 +26,41 @@ public struct AutoRerankingClausePostProcessorConfiguration: Equatable, Hashable
     public let allowHistoryFallbackOnly: Bool
     /// 最高ブーストで複数候補が同点となった場合に差し替えを見送るか。
     public let requireUniqueTopCandidate: Bool
+    /// 混ぜ書き・ひらがな崩れ候補および元 1 位トークン分断サブトークンの昇格を禁止するか（ガード ①）。
+    public let rejectMixedScriptDegradation: Bool
+    /// 非サ変名詞への不自然なサ変結合候補の昇格を禁止するか（ガード ②-b）。
+    public let rejectUnnaturalSahenCombination: Bool
 
-    /// 過補正防止を最優先したデフォルト設定。
+    /// 自動文節リランカー専用の直前テキスト最大走査文字数（`ContextRerankingConfiguration.default` の 300 文字とは独立）。
+    public static let defaultMaxPrecedingScanLength = ContextTextExtractor.defaultMaxPrecedingLength
+    /// 自動文節リランカー専用の距離減衰下限（2,000 文字窓での遠距離話題ドリフト抑止用）。
+    public static let defaultProximityFloorRatio: Double = 0.50
+    /// 2 文字内容語トークンのみの部分一致に対するデフォルト最小ブースト閾値（一般 2 文字漢語の誤上書き抑止用）。
+    public static let defaultMinimumTwoCharPartialPromotionBoost: Double = 2.2
+    /// 自動文節リランカー用の既定文脈スコアリング設定（走査幅 2,000 文字・距離減衰下限 0.50）。
+    public static let defaultRerankingConfiguration = ContextRerankingConfiguration(
+        proximityFloorRatio: defaultProximityFloorRatio,
+        maxPrecedingScanLength: defaultMaxPrecedingScanLength
+    )
+
+    /// 過補正防止を最優先した本番既定設定（Phase 4B 確定パラメータ）。
     public static let `default` = AutoRerankingClausePostProcessorConfiguration()
 
     public init(
-        rerankingConfiguration: ContextRerankingConfiguration = .default,
+        rerankingConfiguration: ContextRerankingConfiguration = AutoRerankingClausePostProcessorConfiguration.defaultRerankingConfiguration,
         minCoreReadingLength: Int = 3,
         maxCoreReadingLength: Int = 12,
         maxDictionaryLookupsPerSentence: Int = 8,
-        dictionaryCandidateLimit: Int = 8,
+        dictionaryCandidateLimit: Int = 6,
         maxDictionaryRank: Int = 5,
         minimumPromotionBoost: Double = 1.0,
         minimumContentTokenCoverage: Double = 0.50,
         minimumFullKatakanaLength: Int = 3,
         allowHistoryFallbackOnly: Bool = false,
-        requireUniqueTopCandidate: Bool = true
+        requireUniqueTopCandidate: Bool = true,
+        minimumTwoCharPartialPromotionBoost: Double? = AutoRerankingClausePostProcessorConfiguration.defaultMinimumTwoCharPartialPromotionBoost,
+        rejectMixedScriptDegradation: Bool = true,
+        rejectUnnaturalSahenCombination: Bool = true
     ) {
         self.rerankingConfiguration = rerankingConfiguration
         let normalizedMinLength = max(1, minCoreReadingLength)
@@ -54,6 +75,9 @@ public struct AutoRerankingClausePostProcessorConfiguration: Equatable, Hashable
         self.minimumFullKatakanaLength = max(1, minimumFullKatakanaLength)
         self.allowHistoryFallbackOnly = allowHistoryFallbackOnly
         self.requireUniqueTopCandidate = requireUniqueTopCandidate
+        self.minimumTwoCharPartialPromotionBoost = minimumTwoCharPartialPromotionBoost.map { max(0, $0) }
+        self.rejectMixedScriptDegradation = rejectMixedScriptDegradation
+        self.rejectUnnaturalSahenCombination = rejectUnnaturalSahenCombination
     }
 }
 
@@ -61,7 +85,7 @@ public struct AutoRerankingClausePostProcessorConfiguration: Equatable, Hashable
 /// 文脈と高確度一致した候補がある場合のみ 1 位を自動差し替えする `ClausePostProcessor` 具象実装。
 /// - 機密入力欄（`InputContext.isSecureField == true`）および文脈ソース空時は辞書引きを一切行わず即座に無変更返却する。
 /// - 元の Zenzai 1 位（`originalSurface`）は必ず第 2 候補（インデックス 1）として保持し、即座に戻せる安全性を維持する。
-/// - 取得文脈はメモリ上の一時処理のみで使用し、キャッシュ・ディスク保存・ログ出力は一切行わない。
+/// - 取得文脈および一時インデックスはメモリ上の一時処理のみで使用し、キャッシュ・ディスク保存・ログ出力は一切行わない。
 public struct AutoRerankingClausePostProcessor: ClausePostProcessor, Equatable, Hashable, Sendable {
     /// 文節末尾から一時分離・復元する句読点・終端記号の集合。
     private static let trailingPunctuationCharacters: Set<Character> = ["、", "。", "！", "？"]
@@ -69,6 +93,55 @@ public struct AutoRerankingClausePostProcessor: ClausePostProcessor, Equatable, 
     private static let internalPunctuationCharacters: Set<Character> = ["、", "。"]
     /// 同点タイ判定用の浮動小数点許容誤差。
     private static let tieTolerance: Double = 1e-9
+
+    /// IPADic のサ変接続名詞 CID（`ClauseSegmenter.sahenNounCID` と同一）。
+    private static let sahenNounCID = 1283
+    /// IPADic の非サ変名詞（一般名詞・形容動詞語幹・固有名詞・人名・組織・地名・数等）の CID 帯。
+    private static let nonSahenNounCIDRange = 1284...1296
+    /// IPADic の動詞・非自立動詞・接尾動詞 CID 帯。
+    private static let verbCIDRange = 561...1280
+    /// IPADic の助動詞 CID 帯。
+    private static let auxiliaryVerbCIDRange = 369...554
+    /// IPADic の連語（境界またぎ融合要素）MID。
+    private static let collocationMID = 17
+
+    /// サ変動詞の代表的な活用語尾プレフィックス（表層フォールバック・形態素判定共用）。
+    private static let sahenEndingPrefixes: [String] = [
+        "している", "していた", "していて", "しています", "していました",
+        "していない", "してる", "してた",
+        "される", "された", "されて", "されない", "されます", "されました", "され",
+        "しない", "します", "しました", "しよう", "すれば", "せず", "し得る", "しうる",
+        "して", "した", "する",
+    ]
+    /// 形態素レベルでサ変動詞活用の開始とみなす表層語（`prev` のサ変接続可否を検証対象にする）。
+    private static let sahenVerbMorphemeWords: Set<String> = [
+        "し", "して", "した", "する", "され", "される", "された",
+        "せず", "せ", "す", "しろ", "せよ", "しよう", "しない", "します",
+    ]
+
+    /// 元 1 位が全ひらがなの純機能語・補助動詞・接続表現である場合に辞書引きを事前スキップする集合。
+    /// ひらがな落ちした自立語（固有名詞・和語名詞等）を誤遮断しないよう純機能表現のみに厳密限定する。
+    private static let pureFunctionHiraganaClauses: Set<String> = [
+        "している", "していた", "していて", "しています", "していました", "していない", "していなかった",
+        "ている", "ていた", "ていて", "ています", "ていました", "ていない",
+        "てしまう", "てしまった", "てしまって", "てしまいます",
+        "ておく", "ておいた", "てくる", "てきた", "ていく", "ていった",
+        "について", "についての", "については", "についても",
+        "における", "において", "によって", "により", "による",
+        "として", "としては", "としても", "としての",
+        "ことである", "ことで", "ことが", "ことを", "ことは", "ことも",
+        "という", "といった", "ように", "ような", "ようで", "ようだ",
+        "ために", "ための", "ためにも",
+        "られる", "られた", "られて", "られている", "られていた",
+        "される", "された", "されて", "されている", "されていた",
+        "ならない", "なければ", "なければならない", "なかった",
+        "だった", "である", "であり", "であった", "だろう", "でしょう",
+        "かもしれない", "かもしれません",
+        "ところ", "ところに", "ところが",
+        "それから", "しかし", "ただし", "そして", "または", "あるいは", "および", "ならびに",
+        "ながら", "ながらの", "ながらも", "ばかり", "ばかりで",
+        "だけ", "だけで", "だけではなく", "のみならず", "くらい", "ぐらい",
+    ]
 
     public let configuration: AutoRerankingClausePostProcessorConfiguration
 
@@ -89,50 +162,103 @@ public struct AutoRerankingClausePostProcessor: ClausePostProcessor, Equatable, 
         }
 
         let scorer = ContextLexicalScorer(configuration: configuration.rerankingConfiguration)
-        let sources = scorer.buildContextSources(
+        let preparedSources = scorer.prepareContextSources(
             from: context.inputContext,
             includeHistoryFallback: configuration.allowHistoryFallbackOnly
         )
-        guard !sources.isEmpty else {
+        // 文脈が空、または内容語（漢字・カタカナ・英字）を 1 文字も含まない場合は辞書引き 0 回で即返却
+        guard !preparedSources.isEmpty,
+              preparedSources.contains(where: \.hasContentCharacters) else {
             return clauses
         }
 
-        var result: [ConversionClause] = []
-        result.reserveCapacity(clauses.count)
-        var lookupCount = 0
+        // 2. 全文節を軽量事前検査し、辞書引き対象のみ抽出する（内容語を含む文節を優先して上限枠を配分）
+        var preparedTargets: [PreparedClauseTarget] = []
+        preparedTargets.reserveCapacity(clauses.count)
 
-        for clause in clauses {
-            guard lookupCount < configuration.maxDictionaryLookupsPerSentence else {
-                result.append(clause)
-                continue
-            }
-
-            guard let processed = processSingleClause(
+        for (index, clause) in clauses.enumerated() {
+            if let target = prepareClauseTarget(
                 clause,
-                sources: sources,
-                scorer: scorer,
-                dictionaryLookup: dictionaryLookup,
-                didLookupDictionary: &lookupCount
-            ) else {
-                result.append(clause)
+                clauseIndex: index,
+                preparedSources: preparedSources,
+                scorer: scorer
+            ) {
+                preparedTargets.append(target)
+            }
+        }
+
+        guard !preparedTargets.isEmpty else {
+            return clauses
+        }
+
+        // 上限枠を超える場合は、内容語を含む文節を優先（各グループ内は元の文節出現順を維持）
+        let orderedTargets: [PreparedClauseTarget]
+        if preparedTargets.count > configuration.maxDictionaryLookupsPerSentence {
+            let contentPriority = preparedTargets.filter { $0.originalProfile.contentCharCount > 0 }
+            let hiraganaOnly = preparedTargets.filter { $0.originalProfile.contentCharCount == 0 }
+            orderedTargets = contentPriority + hiraganaOnly
+        } else {
+            orderedTargets = preparedTargets
+        }
+
+        var result = clauses
+        var lookupCount = 0
+        // 同一文内の重複読みキャッシュ（メソッドローカル揮発性・非永続）
+        var lookupCache: [String: [ClauseDictionaryCandidate]] = [:]
+
+        for target in orderedTargets {
+            let dictionaryCandidates: [ClauseDictionaryCandidate]
+            if let cached = lookupCache[target.coreReading] {
+                dictionaryCandidates = cached
+            } else {
+                guard lookupCount < configuration.maxDictionaryLookupsPerSentence else {
+                    continue
+                }
+                lookupCount += 1
+                let fetched = dictionaryLookup.lookupDictionaryCandidatesWithMorphemes(
+                    reading: target.coreReading,
+                    maxCount: configuration.dictionaryCandidateLimit
+                )
+                lookupCache[target.coreReading] = fetched
+                dictionaryCandidates = fetched
+            }
+
+            guard !dictionaryCandidates.isEmpty else {
                 continue
             }
 
-            result.append(processed)
+            if let processed = evaluatePreparedClause(
+                target,
+                dictionaryCandidates: dictionaryCandidates,
+                preparedSources: preparedSources,
+                scorer: scorer
+            ) {
+                result[target.clauseIndex] = processed
+            }
         }
 
         return result
     }
 
-    // MARK: - 文節単位の処理
+    // MARK: - 文節単位の事前検査・評価
 
-    private func processSingleClause(
+    private struct PreparedClauseTarget {
+        let clauseIndex: Int
+        let clause: ConversionClause
+        let coreReading: String
+        let trailingPunctuation: String
+        let coreOriginalSurface: String
+        let originalTokens: [String]
+        let originalProfile: ContextLexicalScorer.ScriptProfile
+        let originalTrailingHiragana: String
+    }
+
+    private func prepareClauseTarget(
         _ clause: ConversionClause,
-        sources: [ContextLexicalScorer.ContextSource],
-        scorer: ContextLexicalScorer,
-        dictionaryLookup: any ClauseDictionaryLookup,
-        didLookupDictionary lookupCount: inout Int
-    ) -> ConversionClause? {
+        clauseIndex: Int,
+        preparedSources: [ContextLexicalScorer.PreparedContextSource],
+        scorer: ContextLexicalScorer
+    ) -> PreparedClauseTarget? {
         // 固定英字文節は対象外
         guard clause.kind == .kana else {
             return nil
@@ -162,51 +288,79 @@ public struct AutoRerankingClausePostProcessor: ClausePostProcessor, Equatable, 
             return nil
         }
 
+        let originalProfile = ContextLexicalScorer.scriptProfile(of: coreOriginalSurface)
+        // 元 1 位が純機能語・補助動詞のひらがな文節であれば辞書引き前にスキップ
+        if originalProfile.contentCharCount == 0,
+           Self.pureFunctionHiraganaClauses.contains(coreOriginalSurface) {
+            return nil
+        }
+
         // ガード 1: 元の Zenzai 1 位自体が既に文脈と一致している場合は辞書引き自体をスキップ
         let originalTokens = scorer.extractContentTokens(from: coreOriginalSurface, excluding: [])
         let originalEvaluation = scorer.evaluateBoost(
             for: coreOriginalSurface,
-            sources: sources,
+            preparedSources: preparedSources,
             fixedAlphanumericTerms: [],
             partialTokens: originalTokens,
-            allowPartialMatch: true
+            allowPartialMatch: true,
+            checkTruncatedKanjiHiraganaBoundary: true
         )
         guard originalEvaluation.boost <= 0 else {
             return nil
         }
 
-        // 軽量辞書（Zenzai オフ）で同音候補を補完
-        lookupCount += 1
-        let dictionaryCandidates = dictionaryLookup.lookupDictionaryCandidates(
-            reading: coreReading,
-            maxCount: configuration.dictionaryCandidateLimit
+        let originalTrailingHiragana = ContextLexicalScorer.trailingHiraganaSuffix(of: coreOriginalSurface)
+        return PreparedClauseTarget(
+            clauseIndex: clauseIndex,
+            clause: clause,
+            coreReading: coreReading,
+            trailingPunctuation: trailingPunctuation,
+            coreOriginalSurface: coreOriginalSurface,
+            originalTokens: originalTokens,
+            originalProfile: originalProfile,
+            originalTrailingHiragana: originalTrailingHiragana
         )
-        guard !dictionaryCandidates.isEmpty else {
-            return nil
-        }
+    }
 
-        let fullKatakanaOfCore = CharacterTransformer.toFullWidthKatakana(coreReading)
-        let originalTokenSet = Set(originalTokens)
-        let originalLastHiragana: Character? = coreOriginalSurface.last.flatMap {
-            ContextLexicalScorer.isHiraganaCharacter($0) ? $0 : nil
-        }
+    private func evaluatePreparedClause(
+        _ target: PreparedClauseTarget,
+        dictionaryCandidates: [ClauseDictionaryCandidate],
+        preparedSources: [ContextLexicalScorer.PreparedContextSource],
+        scorer: ContextLexicalScorer
+    ) -> ConversionClause? {
+        let fullKatakanaOfCore = CharacterTransformer.toFullWidthKatakana(target.coreReading)
+        let originalTokenSet = Set(target.originalTokens)
+        let originalHasSahenEnding = Self.hasSahenEndingPrefix(target.originalTrailingHiragana)
 
         // 評価対象となる上位候補を重複排除しつつスコアリング
-        var seenCores = Set<String>([coreOriginalSurface])
+        var seenCores = Set<String>([target.coreOriginalSurface])
         var bestCandidateCore: String?
         var bestBoost: Double = 0
         var hasTieForBest = false
 
         let rankedSlice = dictionaryCandidates.prefix(configuration.maxDictionaryRank)
-        for candidate in rankedSlice {
-            let candidateCore = candidate.text
+        for dictCandidate in rankedSlice {
+            let candidateCore = dictCandidate.text
             guard !candidateCore.isEmpty,
                   seenCores.insert(candidateCore).inserted else {
                 continue
             }
 
-            // ガード 2: 未変換読み・ひらがなのみ候補を除外
-            if candidateCore == coreReading || Self.isHiraganaOrNeutralOnly(candidateCore) {
+            // ガード 2: 未変換読み・ひらがなのみ候補・内容語 1 文字以下候補を除外
+            if candidateCore == target.coreReading || Self.isHiraganaOrNeutralOnly(candidateCore) {
+                continue
+            }
+
+            let candidateProfile = ContextLexicalScorer.scriptProfile(of: candidateCore)
+            // 内容語文字が 1 文字以下の候補（例: 全ひらがな→1文字漢字+ひらがな）は誤昇格リスクが高いため除外
+            guard candidateProfile.contentCharCount >= 2 else {
+                continue
+            }
+
+            // ガード ①-a: 混ぜ書き・ひらがな崩れ禁止（元 1 位より内容語が減少し、かつひらがな増加する劣化候補を却下）
+            if configuration.rejectMixedScriptDegradation,
+               candidateProfile.contentCharCount < target.originalProfile.contentCharCount,
+               candidateProfile.hiraganaCharCount > target.originalProfile.hiraganaCharCount {
                 continue
             }
 
@@ -215,17 +369,32 @@ public struct AutoRerankingClausePostProcessor: ClausePostProcessor, Equatable, 
                 continue
             }
 
-            // ガード 3 & 5: 既存境界チェック継承＋元 1 位との共通トークン除外
-            let candidateTokens = scorer.extractContentTokens(
+            // ガード ②-b（形態素 CID）: 非サ変名詞への不自然なサ変結合候補（例: 仕様＋して）を却下
+            if configuration.rejectUnnaturalSahenCombination,
+               Self.hasUnnaturalSahenCombination(morphemes: dictCandidate.morphemes) {
+                continue
+            }
+
+            // ガード 3, ①-b & 5: 既存境界チェック継承＋元 1 位との共通トークンおよび分断サブトークン除外
+            var candidateTokens = scorer.extractContentTokens(
                 from: candidateCore,
                 excluding: originalTokenSet
             )
+            if configuration.rejectMixedScriptDegradation, !target.originalTokens.isEmpty {
+                candidateTokens = candidateTokens.filter { token in
+                    !target.originalTokens.contains { originalToken in
+                        originalToken.contains(token)
+                    }
+                }
+            }
+
             let evaluation = scorer.evaluateBoost(
                 for: candidateCore,
-                sources: sources,
+                preparedSources: preparedSources,
                 fixedAlphanumericTerms: [],
                 partialTokens: candidateTokens,
-                allowPartialMatch: !isFullKatakana
+                allowPartialMatch: !isFullKatakana,
+                checkTruncatedKanjiHiraganaBoundary: true
             )
 
             // ガード 6: 高確度スコア閾値チェック（元 1 位は 0 のため boost == boostDelta）
@@ -233,10 +402,40 @@ public struct AutoRerankingClausePostProcessor: ClausePostProcessor, Equatable, 
                 continue
             }
 
-            // ガード 4: 末尾ひらがな（付属語・活用語尾）の整合性チェック（全文完全一致のみ例外許可）
-            if let requiredLastHiragana = originalLastHiragana,
+            // 任意ガード: 2 文字内容語トークンのみの部分一致に対する追加ブースト閾値
+            if let twoCharMinBoost = configuration.minimumTwoCharPartialPromotionBoost,
                !evaluation.matchedFullText,
-               candidateCore.last != requiredLastHiragana {
+               evaluation.matchedPartialCharacters <= 2,
+               evaluation.boost < twoCharMinBoost {
+                continue
+            }
+
+            // ガード ②-a（旧ガード 4 強化）: 末尾連続ひらがな列（付属語・活用語尾）の厳密整合チェック
+            // 例外許可は以下 2 件のみ：
+            //   1) 3 文字以上カタカナ固有名詞の全文一致（例: 毛得る → ケール）
+            //   2) 元 1 位が全ひらがな（内容語 0 文字）から 2 文字以上の内容語全文一致へ復元される場合（例: かすみの → 霞野）
+            let candidateTrailingHiragana = ContextLexicalScorer.trailingHiraganaSuffix(of: candidateCore)
+            let isFullHiraganaToContentFullMatch = target.originalProfile.contentCharCount == 0
+                && evaluation.matchedFullText
+                && candidateProfile.contentCharCount >= 2
+            if !target.originalTrailingHiragana.isEmpty,
+               !(isFullKatakana && evaluation.matchedFullText),
+               !isFullHiraganaToContentFullMatch {
+                let exactTailMatch = (candidateTrailingHiragana == target.originalTrailingHiragana)
+                let restoredContentSuffixMatch = !candidateTrailingHiragana.isEmpty
+                    && target.originalTrailingHiragana.hasSuffix(candidateTrailingHiragana)
+                    && candidateProfile.contentCharCount > target.originalProfile.contentCharCount
+                guard exactTailMatch || restoredContentSuffixMatch else {
+                    continue
+                }
+            }
+
+            // ガード ②-b（表層フォールバック）: 形態素情報がないスタブ等でも、
+            // サ変活用語尾文節への「語幹名詞のみの部分一致（活用形なし）」による誤昇格を抑止する。
+            if configuration.rejectUnnaturalSahenCombination,
+               dictCandidate.morphemes.isEmpty,
+               !evaluation.matchedFullText,
+               originalHasSahenEnding || Self.hasSahenEndingPrefix(candidateTrailingHiragana) {
                 continue
             }
 
@@ -261,17 +460,17 @@ public struct AutoRerankingClausePostProcessor: ClausePostProcessor, Equatable, 
         }
 
         // 末尾句読点を復元し、元の originalSurface を必ず第 2 候補へ保持して差し替える
-        let promotedSurface = promotedCore + trailingPunctuation
-        let restoredCandidates = dictionaryCandidates.compactMap { candidate -> ConversionCandidate? in
-            guard !candidate.text.isEmpty else {
+        let promotedSurface = promotedCore + target.trailingPunctuation
+        let restoredCandidates = dictionaryCandidates.compactMap { dictCandidate -> ConversionCandidate? in
+            guard !dictCandidate.text.isEmpty else {
                 return nil
             }
             return ConversionCandidate(
-                text: candidate.text + trailingPunctuation,
-                reading: clause.reading
+                text: dictCandidate.text + target.trailingPunctuation,
+                reading: target.clause.reading
             )
         }
-        return clause.replacingPrimarySurfaceWithAutoRerank(
+        return target.clause.replacingPrimarySurfaceWithAutoRerank(
             promotedSurface,
             additionalCandidates: restoredCandidates
         )
@@ -293,6 +492,51 @@ public struct AutoRerankingClausePostProcessor: ClausePostProcessor, Equatable, 
             return (text, "")
         }
         return (String(text[..<splitIndex]), String(text[splitIndex...]))
+    }
+
+    internal static func hasSahenEndingPrefix(_ trailingHiragana: String) -> Bool {
+        guard !trailingHiragana.isEmpty else {
+            return false
+        }
+        return sahenEndingPrefixes.contains { trailingHiragana.hasPrefix($0) }
+    }
+
+    /// 形態素列内に「非サ変名詞（一般名詞・固有名詞等）＋サ変動詞語尾」の不自然な結合が含まれるかを判定する。
+    internal static func hasUnnaturalSahenCombination(morphemes: [ClauseMorphemeInfo]) -> Bool {
+        guard morphemes.count >= 2 else {
+            return false
+        }
+
+        for index in 0..<(morphemes.count - 1) {
+            let prev = morphemes[index]
+            let next = morphemes[index + 1]
+
+            guard isSahenVerbContinuation(next) else {
+                continue
+            }
+            // 直前がサ変接続名詞（1283）や動詞・連語であれば自然な接続
+            if prev.rcid == sahenNounCID || verbCIDRange.contains(prev.rcid) || prev.mid == collocationMID {
+                continue
+            }
+            // 非サ変名詞（一般名詞 1285・固有名詞 1288...1293・数 1295 等）の直後にサ変語尾が続く場合は不自然結合
+            if nonSahenNounCIDRange.contains(prev.rcid) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    private static func isSahenVerbContinuation(_ morpheme: ClauseMorphemeInfo) -> Bool {
+        let isVerbOrAuxCID = verbCIDRange.contains(morpheme.lcid)
+            || auxiliaryVerbCIDRange.contains(morpheme.lcid)
+        guard isVerbOrAuxCID else {
+            return false
+        }
+        if sahenVerbMorphemeWords.contains(morpheme.word) {
+            return true
+        }
+        return sahenEndingPrefixes.contains { morpheme.word.hasPrefix($0) }
     }
 
     private static func isHiraganaOrNeutralOnly(_ text: String) -> Bool {

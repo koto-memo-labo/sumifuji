@@ -194,8 +194,8 @@ public struct ContextRerankingConverter: ClauseAwareConverter, Sendable {
         }
 
         let scorer = ContextLexicalScorer(configuration: configuration)
-        let sources = scorer.buildContextSources(from: context)
-        guard !sources.isEmpty else {
+        let preparedSources = scorer.prepareContextSources(from: context)
+        guard !preparedSources.isEmpty else {
             return Array(baseCandidates.indices)
         }
 
@@ -254,7 +254,7 @@ public struct ContextRerankingConverter: ClauseAwareConverter, Sendable {
 
             let boost = scorer.computeBoost(
                 for: candidate,
-                sources: sources,
+                preparedSources: preparedSources,
                 fixedAlphanumericTerms: fixedAlphanumericTerms,
                 partialTokens: effectiveTokens,
                 allowPartialMatch: !isNonPrimaryFallbackFlags[index]

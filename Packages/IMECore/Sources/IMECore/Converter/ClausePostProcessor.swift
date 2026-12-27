@@ -1,10 +1,68 @@
 import Foundation
 
+/// 軽量辞書ルックアップで得られる 1 形態素の品詞・表層メタデータ（揮発性・メモリ内のみ）。
+public struct ClauseMorphemeInfo: Equatable, Hashable, Sendable {
+    public let word: String
+    public let ruby: String
+    public let lcid: Int
+    public let rcid: Int
+    public let mid: Int
+
+    public init(
+        word: String,
+        ruby: String,
+        lcid: Int,
+        rcid: Int,
+        mid: Int
+    ) {
+        self.word = word
+        self.ruby = ruby
+        self.lcid = lcid
+        self.rcid = rcid
+        self.mid = mid
+    }
+}
+
+/// 形態素情報付きの軽量辞書候補。
+public struct ClauseDictionaryCandidate: Equatable, Hashable, Sendable {
+    public let candidate: ConversionCandidate
+    /// 構成形態素列（形態素情報を持たないスタブ実装等では空配列）。
+    public let morphemes: [ClauseMorphemeInfo]
+
+    public var text: String { candidate.text }
+    public var reading: String { candidate.reading }
+
+    public init(
+        candidate: ConversionCandidate,
+        morphemes: [ClauseMorphemeInfo] = []
+    ) {
+        self.candidate = candidate
+        self.morphemes = morphemes
+    }
+}
+
 /// 軽量辞書（Zenzai オフ）で単文節の同音候補を補完するための最小プロトコル。
-/// 将来の Step 3-3（自動リランク補正フック）から利用する。
+/// Step 3-3 / Phase 4B の自動リランク補正フックから利用する。
 public protocol ClauseDictionaryLookup: Sendable {
     /// 指定したかな読みに対して、Zenzai を使用せず軽量辞書のみで同音候補を取得する。
     func lookupDictionaryCandidates(reading: String, maxCount: Int) -> [ConversionCandidate]
+
+    /// 指定したかな読みに対して、形態素品詞情報（CID/MID）付きの同音候補を取得する。
+    func lookupDictionaryCandidatesWithMorphemes(
+        reading: String,
+        maxCount: Int
+    ) -> [ClauseDictionaryCandidate]
+}
+
+public extension ClauseDictionaryLookup {
+    func lookupDictionaryCandidatesWithMorphemes(
+        reading: String,
+        maxCount: Int
+    ) -> [ClauseDictionaryCandidate] {
+        lookupDictionaryCandidates(reading: reading, maxCount: maxCount).map {
+            ClauseDictionaryCandidate(candidate: $0, morphemes: [])
+        }
+    }
 }
 
 /// 文節後処理フックへ渡すコンテキスト。

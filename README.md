@@ -14,10 +14,10 @@ macOS 専用の完全ローカル・無通信・文脈認識型日本語 IME で
 - **ローマ字入力 & スペースキー変換**（ライブ変換は行わず、明示的なスペース変換を採用）
 - **Google 日本語入力風の Shift 一時英数入力**：未確定のまま `Shift + 英字` で一時英数モードへ移行し、`Space`（変換開始）／`Enter`（確定）／`Backspace`（英字部分全削除）でかな入力へ復帰（例：`きょうはGitHub`）
 - **種別変換ショートカット**：`F6`〜`F10` および `Ctrl + J / K / L` によるひらがな・カタカナ・英数変換（生ローマ字保持による復元対応）
-- **文脈認識 Hybrid 変換（Phase 2 / 3.6 / 4A）**：
+- **文脈認識 Hybrid 変換（Phase 2 / 3.6 / 4A / 4B）**：
   - Accessibility API（オプトイン）でアクティブアプリのウィンドウタイトル（最大 200 文字）とカーソル前後テキスト（直前最大 **2,000 文字**・直後最大 200 文字）を取得（Chrome / Chromium 系 PWA 向け `AXManualAccessibility` 対応・3,000 文字超での `AXStringForRange` 部分取得（UTF-16 倍率 2）・$O(\text{limit})$ 局所スライス・10 万文字超 `AXValue` フォールバック安全弁・AX テキストからの未確定文字列剥離）
   - 権限未許可・Canvas アプリ・空欄時はメモリ上の確定履歴バッファ（最大 **2,000 文字**）へ自動フォールバック
-  - **層別独立トリミング**：Zenzai ニューラル変換（既定 `zenz-v3.2-small`＋右文脈 ON・直前 40 文字の文境界／読点境界クリーン化済み左文脈・`topic` 注入は既定 OFF）と、軽量ルールベースリランカー（直前 300 文字独立維持・`windowTitleWeight = 2.2` を含む語彙一致評価）を組み合わせた Hybrid 候補生成
+  - **層別独立トリミング**：Zenzai ニューラル変換（既定 `zenz-v3.2-small`＋右文脈 ON・直前 40 文字の文境界／読点境界クリーン化済み左文脈・`topic` 注入は既定 OFF）、軽量ルールベース全文リランカー（直前 300 文字独立維持・`windowTitleWeight = 2.2` を含む語彙一致評価）、および安全ガード強化済み **自動文節リランカー（`AutoRerankingClausePostProcessor`・Phase 4B 既定 ON：走査幅 2,000 文字・距離減衰下限 `0.50`・2 文字部分一致下限 `2.2`）** を組み合わせた Hybrid 候補生成
   - 周囲テキスト（直前最大 2,000 文字・近傍優先収集による 48 枠枯渇防止）およびウィンドウタイトル由来のカタカナ語をステートレスに抽出し、入力読みに一致する語のみ変換前に動的辞書へ一時注入・`defer` で即時クリアする **動的カタカナ辞書注入（Phase 4A Step 4A-1 / 4A-2）**（完全メモリ完結・`InputContext.secure` 完全バイパス）
 - **文節単位の変換・フォーカス移動・伸縮（Phase 3 / 3.5）**：
   - 初回一括変換で日本語文法に則った 2 段階パイプライン（`ClauseSegmenter`）により文節分割し、複数文節時は注目文節に太下線・非注目文節に細下線（TSM 標準属性 `mark(forStyle:at:)` 準拠）を表示（単一文節時は初回から候補ウィンドウ表示）
@@ -45,17 +45,17 @@ InputController (IMKInputController / TSM mark(forStyle:at:))
        ├─ ClauseContextComposer（注目文節再変換・伸縮時の前後文節文脈合成）
        └─ WarmupPromotingConverter（非同期プリウォーム・自動昇格）
             ├─ [起動直後 / モデル未配置 / 破損時]
-            │    ContextRerankingConverter（+ ClausePostProcessor 既定 NoOp）
+            │    ContextRerankingConverter（+ AutoRerankingClausePostProcessor 既定 ON）
             │      └─ AzooKeyConverter（デフォルト辞書 + ClauseSegmenter）
             └─ [バックグラウンド warmUpZenzai() 完了後に自動昇格]
-                 ContextRerankingConverter（+ ClausePostProcessor 既定 NoOp）
+                 ContextRerankingConverter（+ AutoRerankingClausePostProcessor 既定 ON）
                    └─ AzooKeyConverter（デフォルト辞書 + Zenzai / Metal + ClauseSegmenter）
                       ※昇格完了後、旧フォールバック変換器の参照を解放し辞書二重常駐を防止
 ```
 
-- **`ContextRerankingConverter`**：直前テキスト・直後テキスト・ウィンドウタイトル・確定履歴フォールバックを用いた軽量ルールベースリランカー（平均 1ms 未満）。有理飽和式の部分一致スコアと共通トークン除外・境界チェックを備え、リランク後 1 位候補の文節境界をそのまま保持します。
+- **`ContextRerankingConverter`**：直前テキスト（300 文字独立維持）・直後テキスト・ウィンドウタイトル・確定履歴フォールバックを用いた軽量ルールベースリランカー（平均 1ms 未満）。有理飽和式の部分一致スコアと共通トークン除外・境界チェックを備え、リランク後 1 位候補の文節境界をそのまま保持します。
 - **`AzooKeyConverter` + Zenzai + `ClauseSegmenter`**：`ZenzaiConfiguration` / `ZenzaiModelLocator` を通じてローカル GGUF モデルで文脈連想を含むニューラル変換を行います（`ContextTextExtractor.trimPreceding(..., alignToSentenceBoundary: true)` による文境界・読点境界クリーン化済み左文脈、`zenz-v3.2` 系での右文脈自動有効化、メタタイトル誤爆防止のため `enableWindowTitleAsTopic` は既定 `false`・オプトイン維持、非対応モデルへの安全弁および破損モデル等でロード失敗時は通常辞書変換へ自動フォールバック）。初回一括変換結果は `ClauseSegmenter` で文節列（`[ConversionClause]`）へ分割します。
-- **`ClausePostProcessor` / `AutoRerankingClausePostProcessor`（Step 3-3 オプトイン拡張）**：初回一括変換・文節分割の直後に差し込める拡張フックです。軽量辞書（Zenzai オフ）で同音候補を補完し高確度一致時のみ 1 位を差し替える `AutoRerankingClausePostProcessor`（元 1 位を必ず第 2 候補に保持）を実装済みですが、定量検証の結果に基づき本番既定（`WarmupPromotingConverter.makeDefaultHybrid`）は `NoOpClausePostProcessor`（OFF）のまま維持しています（詳細は下記ベンチマーク参照）。
+- **`ClausePostProcessor` / `AutoRerankingClausePostProcessor`（Phase 4B 安全ガード強化・高速化・本番既定 ON）**：初回一括変換・文節分割の直後に、軽量辞書（Zenzai オフ・独立セッション・特殊候補プロバイダ無効化）で形態素 CID 付き同音候補を補完し、文脈（走査幅 2,000 文字・距離減衰下限 `0.50`）と高確度一致した候補のみ 1 位を差し替えます（元 1 位を必ず第 2 候補に保持）。混ぜ書き・ひらがな崩れ禁止（ガード ①）、末尾連続ひらがな整合・形態素 CID による非サ変名詞サ変結合抑制・1 文字漢字単独抑制・2 文字部分一致下限 `2.2`（ガード ②）、および 2-gram 事前インデックス `PreparedContextSource`・事前スキップ・同一文内重複読みキャッシュにより、3 データセットすべてで Exact Loss 0・BW 悪化 0 を達成したため `WarmupPromotingConverter.makeDefaultHybrid` で本番既定 ON としました。
 - **`WarmupPromotingConverter`**：変換リクエスト時はロックをアクティブ変換器参照の取り出しのみに使用するため、バックグラウンドのプリウォーム中も入力を待たせません。
 - **機密入力欄バイパス**：`InputContext.isSecureField == true`（`InputContext.secure`）のときは、すべての層で文脈解析・動的カタカナ辞書注入・Zenzai 推論・リランキング・文節文脈合成（`ClauseContextComposer`）・文節後処理フック（`ClausePostProcessorRunner`）・履歴記録を完全にスキップします。
 
@@ -228,6 +228,25 @@ cp /path/to/zenz-v3.2-small-Q5_K_M.gguf "$HOME/Library/Application Support/KotoT
   - Chrome 機密入力状態：`status=secureSkipped` / `precedingLen=0` / 定常 `0.01〜0.04 ms`
 - 単体テストは **194 tests in 19 suites 全通過** です。
 
+### Phase 4B（自動文節リランカーの安全ガード強化・3 層高速化・本番既定 ON 化）検証サマリー
+
+Step 3-3 時点で既定 OFF としていた `AutoRerankingClausePostProcessor` に対し、既知 Loss パターンを根絶する安全ガード ①② と 3 層高速化を導入し、`WarmupPromotingConverter.makeDefaultHybrid` で本番既定 ON 化しました（`ContextRerankingConfiguration.default` の 300 文字・`proximityFloorRatio = 0.90` は独立維持）。
+
+- **確定本番既定パラメータ**：走査幅 `maxPrecedingScanLength = 2_000`、`proximityFloorRatio = 0.50`、`minimumTwoCharPartialPromotionBoost = 2.2`
+- **安全ガード強化**：
+  - **ガード ①**：元 1 位より内容語文字（漢字・カタカナ・英字）が減少しひらがなが増加する混ぜ書き・ひらがな崩れ候補を禁止し、元 1 位内容語トークンの真の部分文字列となる分断サブトークンを加点対象から除外
+  - **ガード ②**：末尾連続ひらがな列（付属語・活用語尾）の厳密整合、形態素 CID（`ClauseMorphemeInfo`）による非サ変名詞への不自然なサ変結合抑制（表層フォールバック併用）、日本語混在語の語尾途中切り全文一致防止、内容語 1 文字以下候補の単独昇格抑制、2 文字内容語部分一致の下限ブースト `2.2`
+- **3 層高速化**：軽量辞書専用 `ConvertRequestOptions`（`specialCandidateProviders: []`, `N_best <= 6`）と独立一時セッションによる `zenz?.endSession()` 回避、揮発性 2-gram 事前インデックス `PreparedContextSource`（O(1) 事前棄却）、無内容文脈・純機能語ひらがな文節スキップ・同一文内重複読みキャッシュ・内容語文節優先キャップ
+- **3 データセット検証結果（`zenz-v3.2-small`＋右文脈 ON・動的カタカナ辞書 ON・履歴 2,000 文字・`-c release --traits Zenzai`）**：
+
+| データセット | OFF / Cond B | ON / Cond C（確定設定） | Win / Loss | BW 改善/悪化 | CER 変化 | 読み連結 / 第 2 候補保持 |
+|---|---:|---:|---:|---:|---:|---:|
+| **`eval_dataset_wiki_300.json`** (300) | 215/300 (71.7%) | **215/300 (71.7%)** | **0 / 0** | **1 / 0** | `3.17% → 3.15%` (-0.02pt) | 300/300・1/1 (100%) |
+| **`eval_dataset_longform_v1.json`** (40) | 27/40 (67.5%) | **28/40 (70.0%)** | **1 / 0** | **2 / 0** | `2.35% → 2.16%` (-0.19pt) | 40/40・3/3 (100%) |
+| **ローカル長文コーパス** (178, `--anonymize`) | 89/178 (50.0%) | **92/178 (51.7%)** | **3 / 0** | **3 / 0** | `4.60% → 4.36%` (-0.24pt) | 178/178・7/7 (100%) |
+
+- **合算結果**：3 データセットすべてで **Exact Loss = 0・BW 悪化 = 0**、合算 **Net Exact +4 / BW 改善 6 件**、全データセットで CER 改善、読み連結不変条件および第 2 候補（元 1 位）保持 **100%**。単体テスト **201 tests in 19 suites 全通過**、実機ビルド配置・体感確認完了済みです。
+
 ### 文脈取得の実機計測（本文非出力 CLI）
 
 ウィンドウタイトルや入力本文を 1 文字も出力せず、取得成否・文字数・`AXSecureTextField` 判定・所要時間（ms）のみを確認できます。
@@ -261,7 +280,8 @@ cp /path/to/zenz-v3.2-small-Q5_K_M.gguf "$HOME/Library/Application Support/KotoT
 - [x] **Phase 3.6**：Zenzai 左文脈クリーン化（`enableWindowTitleAsTopic` 既定 `false` 化、`ContextTextExtractor.trimPreceding` の文境界・読点ドロップ ≤ 10 文字トリミング追加と `AzooKeyConverter.resolveZenzaiMode` 適用、3 データセット 2×2 アブレーション実測・全 176 テスト通過・実機確認完了）
 - [x] **Phase 4A（Step 4A-1）**：周囲テキスト・ウィンドウタイトル由来カタカナ語のステートレス・入力読みスコープ動的辞書注入（`ContextKatakanaExtractor`＋`AzooKeyConverter` 一時注入＆`defer` 即時クリア・`InputContext.secure` 完全バイパス、3 データセット全 Loss 0・ローカル実在小説テキスト 300 文字窓内カタカナ再登場語 `50%→100%` / CER `-0.64pt`・全 189 テスト通過）
 - [x] **Phase 4A（Step 4A-2）**：カーソル前文脈の取得幅・履歴フォールバック上限の 2,000 文字拡張と層別独立トリミング（Zenzai 40 文字＋文境界、リランカー 300 文字維持、動的カタカナ辞書 2,000 文字・近傍優先収集で 48 枠枯渇防止）、AX 部分取得最適化（閾値 3,000・UTF-16 倍率 2・$O(\text{limit})$ 局所スライス・10 万文字超 `AXValue` 安全弁）、長文コーパス `301〜2,000 文字` 帯域 `78.6%→100.0%`（Win 4 / Loss 0・CER `-0.19pt`）・実機 `probe_context.sh` 計測確認（`precedingLen=2000` 定常 `1.03〜2.29 ms`）・全 194 テスト通過
-- [ ] **Phase 4（以降検討）**：自動文節リランカーの安全ガード強化（Step 4B）、ローカル完結のパーソナライズ学習やユーザー辞書、設定 UI 拡張の検討
+- [x] **Phase 4B**：自動文節リランカー（`AutoRerankingClausePostProcessor`）の安全ガード強化（ガード ① 混ぜ書き禁止・分断サブトークン除外、ガード ② 末尾連続ひらがな整合・形態素 CID 非サ変結合抑制・1 文字漢字単独抑制・2 文字部分一致下限 `2.2`）、3 層高速化（軽量辞書専用オプション・独立セッション・2-gram 事前インデックス `PreparedContextSource`・事前スキップ・同一文内キャッシュ）、本番既定 ON 化（走査幅 2,000 文字・`proximityFloorRatio = 0.50`・`minimumTwoCharPartialPromotionBoost = 2.2`、全文リランカー本体は 300 文字維持）、3 データセット全 Exact Loss 0・BW 悪化 0・合算 Net Exact +4・全 201 テスト通過・実機確認完了
+- [ ] **Phase 4C（以降検討）**：ローカル完結のユーザー辞書導線、パーソナライズ学習、設定 UI 拡張の検討
 
 ---
 

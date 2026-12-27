@@ -182,6 +182,9 @@ struct EvalMetricsReport: Codable, Equatable, Sendable {
     let zenzaiRightSideContext: Bool
     let zenzaiIsCPUOnly: Bool
     let clauseRerankMode: String?
+    let clauseRerankScanMax: Int?
+    let clauseRerankProximityFloor: Double?
+    let clauseRerankTwoCharPartialMinBoost: Double?
     let dynamicKatakanaEnabled: Bool?
     let dynamicKatakanaIncludeTitle: Bool?
     let dynamicKatakanaMinLength: Int?
@@ -196,6 +199,9 @@ struct EvalMetricsReport: Codable, Equatable, Sendable {
         zenzaiRightSideContext: Bool,
         zenzaiIsCPUOnly: Bool,
         clauseRerankMode: String?,
+        clauseRerankScanMax: Int? = nil,
+        clauseRerankProximityFloor: Double? = nil,
+        clauseRerankTwoCharPartialMinBoost: Double? = nil,
         dynamicKatakanaEnabled: Bool? = nil,
         dynamicKatakanaIncludeTitle: Bool? = nil,
         dynamicKatakanaMinLength: Int? = nil,
@@ -209,6 +215,9 @@ struct EvalMetricsReport: Codable, Equatable, Sendable {
         self.zenzaiRightSideContext = zenzaiRightSideContext
         self.zenzaiIsCPUOnly = zenzaiIsCPUOnly
         self.clauseRerankMode = clauseRerankMode
+        self.clauseRerankScanMax = clauseRerankScanMax
+        self.clauseRerankProximityFloor = clauseRerankProximityFloor
+        self.clauseRerankTwoCharPartialMinBoost = clauseRerankTwoCharPartialMinBoost
         self.dynamicKatakanaEnabled = dynamicKatakanaEnabled
         self.dynamicKatakanaIncludeTitle = dynamicKatakanaIncludeTitle
         self.dynamicKatakanaMinLength = dynamicKatakanaMinLength
@@ -231,6 +240,7 @@ enum EvalDatasetExportError: Error, Equatable, CustomStringConvertible, Sendable
     case invalidInferenceLimitSpecification(String)
     case invalidRightContextSpecification(String)
     case invalidClauseRerankSpecification(String)
+    case invalidClauseRerankOptionSpecification(key: String, raw: String)
     case invalidDynamicKatakanaSpecification(key: String, raw: String)
     case invalidModelPath(String)
     case unsafeDefaultOutputOverwrite(datasetPath: String, outputDirectoryPath: String)
@@ -257,6 +267,8 @@ enum EvalDatasetExportError: Error, Equatable, CustomStringConvertible, Sendable
             return "KOTOTYPE_EVAL_RIGHT_CONTEXT の指定が不正です: \"\(raw)\"（1 / true / 0 / false を指定してください）"
         case .invalidClauseRerankSpecification(let raw):
             return "KOTOTYPE_EVAL_CLAUSE_RERANK の指定が不正です: \"\(raw)\"（1 / true / 0 / false を指定してください）"
+        case .invalidClauseRerankOptionSpecification(let key, let raw):
+            return "\(key) の指定が不正です: \"\(raw)\""
         case .invalidDynamicKatakanaSpecification(let key, let raw):
             return "\(key) の指定が不正です: \"\(raw)\""
         case .invalidModelPath(let raw):
@@ -288,6 +300,9 @@ enum EvalDatasetExporter {
     static let inferenceLimitEnvKey = "KOTOTYPE_EVAL_INFERENCE_LIMIT"
     static let rightContextEnvKey = "KOTOTYPE_EVAL_RIGHT_CONTEXT"
     static let clauseRerankEnvKey = "KOTOTYPE_EVAL_CLAUSE_RERANK"
+    static let clauseRerankScanMaxEnvKey = "KOTOTYPE_EVAL_CLAUSE_RERANK_SCAN_MAX"
+    static let clauseRerankProximityFloorEnvKey = "KOTOTYPE_EVAL_CLAUSE_RERANK_PROXIMITY_FLOOR"
+    static let clauseRerankTwoCharPartialMinBoostEnvKey = "KOTOTYPE_EVAL_CLAUSE_RERANK_TWO_CHAR_PARTIAL_MIN_BOOST"
     static let dynamicKatakanaEnvKey = "KOTOTYPE_EVAL_DYNAMIC_KATAKANA"
     static let dynamicKatakanaIncludeTitleEnvKey = "KOTOTYPE_EVAL_DYNAMIC_KATAKANA_INCLUDE_TITLE"
     static let dynamicKatakanaMinLengthEnvKey = "KOTOTYPE_EVAL_DYNAMIC_KATAKANA_MIN_LENGTH"
@@ -563,6 +578,94 @@ enum EvalDatasetExporter {
         default:
             throw EvalDatasetExportError.invalidClauseRerankSpecification(raw)
         }
+    }
+
+    /// 環境変数から評価専用の自動文節リランカー詳細パラメータを解決する。
+    /// - `KOTOTYPE_EVAL_CLAUSE_RERANK_SCAN_MAX`: 1 以上の整数（未指定時は本番既定 2,000）
+    /// - `KOTOTYPE_EVAL_CLAUSE_RERANK_PROXIMITY_FLOOR`: `0.0...1.0` の浮動小数点数（未指定時は本番既定 0.50）
+    /// - `KOTOTYPE_EVAL_CLAUSE_RERANK_TWO_CHAR_PARTIAL_MIN_BOOST`: `0.0` 以上の浮動小数点数（未指定時は本番既定 2.2）
+    static func resolveAutoRerankingConfiguration(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> AutoRerankingClausePostProcessorConfiguration {
+        let baseAuto = AutoRerankingClausePostProcessorConfiguration.default
+        let baseRerank = baseAuto.rerankingConfiguration
+
+        let scanMax: Int
+        if let rawScan = nonEmptyTrimmed(environment[clauseRerankScanMaxEnvKey]) {
+            guard let parsed = Int(rawScan), parsed >= 1 else {
+                throw EvalDatasetExportError.invalidClauseRerankOptionSpecification(
+                    key: clauseRerankScanMaxEnvKey,
+                    raw: rawScan
+                )
+            }
+            scanMax = parsed
+        } else {
+            scanMax = baseRerank.maxPrecedingScanLength
+        }
+
+        let proximityFloor: Double
+        if let rawFloor = nonEmptyTrimmed(environment[clauseRerankProximityFloorEnvKey]) {
+            guard let parsed = Double(rawFloor),
+                  parsed.isFinite,
+                  parsed >= 0.0,
+                  parsed <= 1.0 else {
+                throw EvalDatasetExportError.invalidClauseRerankOptionSpecification(
+                    key: clauseRerankProximityFloorEnvKey,
+                    raw: rawFloor
+                )
+            }
+            proximityFloor = parsed
+        } else {
+            proximityFloor = baseRerank.proximityFloorRatio
+        }
+
+        let twoCharMinBoost: Double?
+        if let rawTwoChar = nonEmptyTrimmed(environment[clauseRerankTwoCharPartialMinBoostEnvKey]) {
+            guard let parsed = Double(rawTwoChar),
+                  parsed.isFinite,
+                  parsed >= 0.0 else {
+                throw EvalDatasetExportError.invalidClauseRerankOptionSpecification(
+                    key: clauseRerankTwoCharPartialMinBoostEnvKey,
+                    raw: rawTwoChar
+                )
+            }
+            twoCharMinBoost = parsed
+        } else {
+            twoCharMinBoost = baseAuto.minimumTwoCharPartialPromotionBoost
+        }
+
+        let rerankConfig = ContextRerankingConfiguration(
+            precedingTextWeight: baseRerank.precedingTextWeight,
+            followingTextWeight: baseRerank.followingTextWeight,
+            windowTitleWeight: baseRerank.windowTitleWeight,
+            historyFallbackWeight: baseRerank.historyFallbackWeight,
+            rankPenaltyStep: baseRerank.rankPenaltyStep,
+            maxBoost: baseRerank.maxBoost,
+            partialMatchDiscount: baseRerank.partialMatchDiscount,
+            proximityFloorRatio: proximityFloor,
+            minimumTermLength: baseRerank.minimumTermLength,
+            maxPrecedingScanLength: scanMax,
+            maxFollowingScanLength: baseRerank.maxFollowingScanLength,
+            maxWindowTitleScanLength: baseRerank.maxWindowTitleScanLength,
+            partialMatchSaturationLength: baseRerank.partialMatchSaturationLength
+        )
+
+        return AutoRerankingClausePostProcessorConfiguration(
+            rerankingConfiguration: rerankConfig,
+            minCoreReadingLength: baseAuto.minCoreReadingLength,
+            maxCoreReadingLength: baseAuto.maxCoreReadingLength,
+            maxDictionaryLookupsPerSentence: baseAuto.maxDictionaryLookupsPerSentence,
+            dictionaryCandidateLimit: baseAuto.dictionaryCandidateLimit,
+            maxDictionaryRank: baseAuto.maxDictionaryRank,
+            minimumPromotionBoost: baseAuto.minimumPromotionBoost,
+            minimumContentTokenCoverage: baseAuto.minimumContentTokenCoverage,
+            minimumFullKatakanaLength: baseAuto.minimumFullKatakanaLength,
+            allowHistoryFallbackOnly: baseAuto.allowHistoryFallbackOnly,
+            requireUniqueTopCandidate: baseAuto.requireUniqueTopCandidate,
+            minimumTwoCharPartialPromotionBoost: twoCharMinBoost,
+            rejectMixedScriptDegradation: baseAuto.rejectMixedScriptDegradation,
+            rejectUnnaturalSahenCombination: baseAuto.rejectUnnaturalSahenCombination
+        )
     }
 
     /// 環境変数から評価専用の動的カタカナ辞書注入設定を解決する。
@@ -2007,9 +2110,10 @@ struct EvalDatasetExportTests {
         let resolvedModelURL = try EvalDatasetExporter.resolveModelURL(environment: environment)
         let zenzaiOverrides = try EvalDatasetExporter.resolveZenzaiOverrides(environment: environment)
         let clauseRerankMode = try EvalDatasetExporter.resolveClauseRerankMode(environment: environment)
+        let autoRerankConfig = try EvalDatasetExporter.resolveAutoRerankingConfiguration(environment: environment)
         let dynamicKatakanaConfig = try EvalDatasetExporter.resolveDynamicKatakanaConfiguration(environment: environment)
         let clausePostProcessor: any ClausePostProcessor = clauseRerankMode.isAutoRerankEnabled
-            ? AutoRerankingClausePostProcessor()
+            ? AutoRerankingClausePostProcessor(configuration: autoRerankConfig)
             : NoOpClausePostProcessor()
         let modes = try EvalDatasetExporter.resolveModes(
             rawValue: environment[EvalDatasetExporter.modesEnvKey],
@@ -2149,6 +2253,9 @@ struct EvalDatasetExportTests {
             zenzaiRightSideContext: effectiveRightSideContext,
             zenzaiIsCPUOnly: ZenzaiBackendAvailability.isCPUOnly,
             clauseRerankMode: clauseRerankMode.usesClausesPath ? clauseRerankMode.rawValue : nil,
+            clauseRerankScanMax: clauseRerankMode.isAutoRerankEnabled ? autoRerankConfig.rerankingConfiguration.maxPrecedingScanLength : nil,
+            clauseRerankProximityFloor: clauseRerankMode.isAutoRerankEnabled ? autoRerankConfig.rerankingConfiguration.proximityFloorRatio : nil,
+            clauseRerankTwoCharPartialMinBoost: clauseRerankMode.isAutoRerankEnabled ? autoRerankConfig.minimumTwoCharPartialPromotionBoost : nil,
             dynamicKatakanaEnabled: dynamicKatakanaConfig.isEnabled,
             dynamicKatakanaIncludeTitle: dynamicKatakanaConfig.includeWindowTitle,
             dynamicKatakanaMinLength: dynamicKatakanaConfig.minimumLength,
