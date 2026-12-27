@@ -25,11 +25,15 @@ public struct DynamicKatakanaVocabularyConfiguration: Equatable, Hashable, Senda
     public let baseEntryValue: Float
     /// 3 文字以下の短語へ追加適用するコスト調整値（既定 `-1.0`：既存高頻度漢字語の上書きを抑止）。
     public let shortEntryValuePenalty: Float
+    /// カーソル直前テキストから走査対象とする防御的最大文字数（既定 2,000 文字）。
+    public let maxPrecedingScanLength: Int
 
     /// `DicdataStore.maxlength` と整合する最大読み長。
     public static let engineMaxReadingLength = 20
     /// `DicdataStore.threshold (-17)` を確実に上回る最小コスト下限。
     public static let minimumSafeEntryValue: Float = -16.5
+    /// カーソル直前テキストのデフォルト最大走査文字数。
+    public static let defaultMaxPrecedingScanLength = ContextTextExtractor.defaultMaxPrecedingLength
 
     /// 動的カタカナ語注入を無効化した設定（テスト・評価切替用）。
     public static let disabled = DynamicKatakanaVocabularyConfiguration(isEnabled: false)
@@ -37,7 +41,7 @@ public struct DynamicKatakanaVocabularyConfiguration: Equatable, Hashable, Senda
     /// 推奨パラメータで動的カタカナ語注入を有効化した設定。
     public static let enabledDefault = DynamicKatakanaVocabularyConfiguration(isEnabled: true)
 
-    /// 本番既定設定（Phase 4A Step 4A-1 確定パラメータ）。
+    /// 本番既定設定（Phase 4A 確定パラメータ）。
     public static let `default` = DynamicKatakanaVocabularyConfiguration.enabledDefault
 
     public init(
@@ -51,7 +55,8 @@ public struct DynamicKatakanaVocabularyConfiguration: Equatable, Hashable, Senda
         enableVuBaFallback: Bool = true,
         enableNakaguroConcatenatedReading: Bool = false,
         baseEntryValue: Float = -10.0,
-        shortEntryValuePenalty: Float = -1.0
+        shortEntryValuePenalty: Float = -1.0,
+        maxPrecedingScanLength: Int = DynamicKatakanaVocabularyConfiguration.defaultMaxPrecedingScanLength
     ) {
         let clampedMin = min(max(2, minimumLength), Self.engineMaxReadingLength)
         let clampedMax = min(max(clampedMin, maximumLength), Self.engineMaxReadingLength)
@@ -66,6 +71,7 @@ public struct DynamicKatakanaVocabularyConfiguration: Equatable, Hashable, Senda
         self.enableNakaguroConcatenatedReading = enableNakaguroConcatenatedReading
         self.baseEntryValue = Self.clampEntryValue(baseEntryValue)
         self.shortEntryValuePenalty = min(0.0, shortEntryValuePenalty)
+        self.maxPrecedingScanLength = max(0, maxPrecedingScanLength)
     }
 
     /// 対象表記の文字数に応じた有効コストを返す。
@@ -113,6 +119,10 @@ public struct DynamicKatakanaEntry: Equatable, Hashable, Sendable {
 /// - 機密入力欄（`InputContext.isSecureField == true`）では即座に空配列を返す。
 /// - メモリ上の一時処理のみで完結し、ディスク保存・永続キャッシュ・ログ出力を一切行わない。
 public enum ContextKatakanaExtractor: Sendable {
+    /// `precedingText` 内で直後テキスト・ウィンドウタイトルより優先して収集するカーソル近傍幅（文字数）。
+    /// 2,000 文字拡張時にカタカナ密集文書で 48 枠が枯渇し、`followingText` / `windowTitle` が落ちるのを防ぐ。
+    internal static let nearPrecedingPriorityWindow = 300
+
     /// `InputContext` から動的辞書候補のカタカナ語列を優先順位順（カーソル近傍優先）で抽出する。
     public static func extract(
         from context: InputContext,
@@ -160,6 +170,30 @@ public enum ContextKatakanaExtractor: Sendable {
             }
         }
 
+        func appendPairs(
+            _ pairs: [(word: String, katakanaReading: String)],
+            reverseOrder: Bool
+        ) {
+            guard results.count < configuration.maxExtractedEntries, !pairs.isEmpty else {
+                return
+            }
+            if reverseOrder {
+                for pair in pairs.reversed() {
+                    if results.count >= configuration.maxExtractedEntries {
+                        break
+                    }
+                    appendCandidate(word: pair.word, katakanaReading: pair.katakanaReading)
+                }
+            } else {
+                for pair in pairs {
+                    if results.count >= configuration.maxExtractedEntries {
+                        break
+                    }
+                    appendCandidate(word: pair.word, katakanaReading: pair.katakanaReading)
+                }
+            }
+        }
+
         func collect(from rawText: String?, reverseOrder: Bool) {
             guard results.count < configuration.maxExtractedEntries,
                   let rawText,
@@ -167,21 +201,31 @@ public enum ContextKatakanaExtractor: Sendable {
                 return
             }
             let spans = extractCandidatePairs(from: rawText, configuration: configuration)
-            let orderedSpans: [(word: String, katakanaReading: String)] = reverseOrder
-                ? Array(spans.reversed())
-                : spans
-            for pair in orderedSpans {
-                if results.count >= configuration.maxExtractedEntries {
-                    break
-                }
-                appendCandidate(word: pair.word, katakanaReading: pair.katakanaReading)
-            }
+            appendPairs(spans, reverseOrder: reverseOrder)
         }
 
-        // 優先順位 1: カーソル直前テキスト（末尾＝直近出現優先）
-        if !(context.isHistoryFallback && !configuration.allowHistoryFallback) {
-            collect(from: context.precedingText, reverseOrder: true)
+        // カーソル直前テキストは防御的上限（既定 2,000 文字）で切り出した全体から 1 回だけスパン抽出し、
+        // 境界またぎ語を分断せずに「直前 300 文字」と「301〜上限文字」の 2 帯域へ振り分ける。
+        let precedingBuckets: (
+            near: [(word: String, katakanaReading: String)],
+            far: [(word: String, katakanaReading: String)]
+        )
+        if !(context.isHistoryFallback && !configuration.allowHistoryFallback),
+           let trimmedPreceding = ContextTextExtractor.trimPreceding(
+               context.precedingText,
+               maxLength: configuration.maxPrecedingScanLength
+           ) {
+            precedingBuckets = extractPrecedingCandidatePairsPartitioned(
+                from: trimmedPreceding,
+                nearWindowLength: Self.nearPrecedingPriorityWindow,
+                configuration: configuration
+            )
+        } else {
+            precedingBuckets = ([], [])
         }
+
+        // 優先順位 1: カーソル直前テキスト近傍（直前 300 文字・末尾＝直近出現優先）
+        appendPairs(precedingBuckets.near, reverseOrder: true)
 
         // 優先順位 2: カーソル直後テキスト（先頭＝カーソル近傍優先。履歴フォールバック時の外部右文脈は除外）
         if !context.isHistoryFallback || context.hasSessionFollowingContext {
@@ -192,6 +236,9 @@ public enum ContextKatakanaExtractor: Sendable {
         if configuration.includeWindowTitle {
             collect(from: context.windowTitle, reverseOrder: false)
         }
+
+        // 優先順位 4: カーソル直前テキスト拡張帯（301〜最大走査幅・末尾＝直近出現優先）
+        appendPairs(precedingBuckets.far, reverseOrder: true)
 
         return results
     }
@@ -311,6 +358,61 @@ public enum ContextKatakanaExtractor: Sendable {
     private struct EntryKey: Hashable {
         let word: String
         let katakanaReading: String
+    }
+
+    private static func extractPrecedingCandidatePairsPartitioned(
+        from rawText: String,
+        nearWindowLength: Int,
+        configuration: DynamicKatakanaVocabularyConfiguration
+    ) -> (
+        near: [(word: String, katakanaReading: String)],
+        far: [(word: String, katakanaReading: String)]
+    ) {
+        let normalized = rawText.precomposedStringWithCanonicalMapping
+        let nearStartIndex: String.Index
+        if nearWindowLength <= 0 {
+            nearStartIndex = normalized.endIndex
+        } else {
+            nearStartIndex = normalized.index(
+                normalized.endIndex,
+                offsetBy: -nearWindowLength,
+                limitedBy: normalized.startIndex
+            ) ?? normalized.startIndex
+        }
+
+        var nearPairs: [(word: String, katakanaReading: String)] = []
+        var farPairs: [(word: String, katakanaReading: String)] = []
+        var currentScalars: [UnicodeScalar] = []
+
+        func flushRawSpan(endingAt endIndex: String.Index) {
+            guard !currentScalars.isEmpty else {
+                return
+            }
+            defer {
+                currentScalars.removeAll(keepingCapacity: true)
+            }
+            let rawSpan = String(String.UnicodeScalarView(currentScalars))
+            if endIndex > nearStartIndex {
+                appendValidatedPairs(fromRawSpan: rawSpan, configuration: configuration, into: &nearPairs)
+            } else {
+                appendValidatedPairs(fromRawSpan: rawSpan, configuration: configuration, into: &farPairs)
+            }
+        }
+
+        let scalars = normalized.unicodeScalars
+        var cursor = scalars.startIndex
+        while cursor < scalars.endIndex {
+            let scalar = scalars[cursor]
+            if isSpanScalar(scalar) {
+                currentScalars.append(scalar)
+            } else {
+                flushRawSpan(endingAt: cursor)
+            }
+            cursor = scalars.index(after: cursor)
+        }
+        flushRawSpan(endingAt: scalars.endIndex)
+
+        return (nearPairs, farPairs)
     }
 
     private static func extractCandidatePairs(

@@ -136,18 +136,21 @@ def prune_contained_terms(terms: set[str]) -> list[str]:
 def evaluate_katakana_reappearance(
     dataset: dict,
     pred_lookup: dict[str, str],
-    window_chars: int = 300,
+    near_window_chars: int = 300,
+    wide_window_chars: int = 2000,
     ignore_trailing_period: bool = True,
 ):
     """
     ドキュメント内で再登場する 3 文字以上カタカナ語（ストップワード除外）の正答率を
-    「300文字窓内」「300文字超のみ」「タイトルのみ」「窓内+タイトル」「全既出合算」に分けて集計する。
+    固定距離帯域（「300文字以内」「301〜2,000文字」「2,000文字超」「タイトルのみ」
+    「2,000文字以内+タイトル」「全既出合算」）に分けて集計する。
     """
     bucket_keys = (
         "within_300",
-        "beyond_300_only",
+        "band_301_2000",
+        "beyond_2000_only",
         "title_only",
-        "within_300_or_title",
+        "within_2000_or_title",
         "all_reappearing",
     )
     stats = {k: {"hit": 0, "total": 0, "sents": 0} for k in bucket_keys}
@@ -162,14 +165,16 @@ def evaluate_katakana_reappearance(
             exp_terms = extract_katakana_terms(exp)
 
             if exp_terms:
-                win_terms = extract_katakana_terms(prior_all[-window_chars:]) if prior_all else set()
+                near_terms = extract_katakana_terms(prior_all[-near_window_chars:]) if prior_all else set()
+                wide_terms = extract_katakana_terms(prior_all[-wide_window_chars:]) if prior_all else set()
                 all_prior_terms = extract_katakana_terms(prior_all) if prior_all else set()
 
                 by_bucket = {
-                    "within_300": prune_contained_terms(exp_terms & win_terms),
-                    "beyond_300_only": prune_contained_terms((exp_terms & all_prior_terms) - win_terms),
+                    "within_300": prune_contained_terms(exp_terms & near_terms),
+                    "band_301_2000": prune_contained_terms((exp_terms & wide_terms) - near_terms),
+                    "beyond_2000_only": prune_contained_terms((exp_terms & all_prior_terms) - wide_terms),
                     "title_only": prune_contained_terms((exp_terms & title_terms) - all_prior_terms),
-                    "within_300_or_title": prune_contained_terms(exp_terms & (win_terms | title_terms)),
+                    "within_2000_or_title": prune_contained_terms(exp_terms & (wide_terms | title_terms)),
                     "all_reappearing": prune_contained_terms(exp_terms & (all_prior_terms | title_terms)),
                 }
                 for key, term_list in by_bucket.items():
@@ -183,6 +188,16 @@ def evaluate_katakana_reappearance(
             prior_all += sent["expected"]
 
     return stats
+
+
+KATAKANA_BAND_LABELS = (
+    ("within_300", "300文字以内既出"),
+    ("band_301_2000", "301〜2,000文字既出"),
+    ("beyond_2000_only", "2,000文字超のみ既出"),
+    ("title_only", "タイトルのみ既出"),
+    ("within_2000_or_title", "2,000文字以内+タイトル"),
+    ("all_reappearing", "全既出合算"),
+)
 
 
 def classify_diff_reason(expected: str, base: str, target: str) -> str:
@@ -399,13 +414,15 @@ def run_pair_results_comparison(
     print(f"=== Longform Results Comparison ({condition_id}) ===")
     print(f"Dataset: {base_results['dataset_file_name']} ({base_results['total_sentence_count']} sentences)")
     print(
-        f"Base   dynamicKatakana={base_results.get('dynamic_katakana_enabled')} "
+        f"Base   historyMax={base_results.get('history_window_max_characters')} | "
+        f"dynamicKatakana={base_results.get('dynamic_katakana_enabled')} "
         f"(title={base_results.get('dynamic_katakana_include_title')}, "
         f"minLen={base_results.get('dynamic_katakana_min_length')}, "
         f"val={base_results.get('dynamic_katakana_base_value')})"
     )
     print(
-        f"Target dynamicKatakana={target_results.get('dynamic_katakana_enabled')} "
+        f"Target historyMax={target_results.get('history_window_max_characters')} | "
+        f"dynamicKatakana={target_results.get('dynamic_katakana_enabled')} "
         f"(title={target_results.get('dynamic_katakana_include_title')}, "
         f"minLen={target_results.get('dynamic_katakana_min_length')}, "
         f"val={target_results.get('dynamic_katakana_base_value')})"
@@ -433,28 +450,25 @@ def run_pair_results_comparison(
 
     base_lookup = {s["id"]: s["prediction"] for s in base_sents}
     target_lookup = {s["id"]: s["prediction"] for s in target_sents}
-    win_chars = int(base_results.get("history_window_max_characters", 300))
     base_kata = evaluate_katakana_reappearance(
-        dataset, base_lookup, window_chars=win_chars, ignore_trailing_period=ignore_trailing_period
+        dataset, base_lookup, ignore_trailing_period=ignore_trailing_period
     )
     target_kata = evaluate_katakana_reappearance(
-        dataset, target_lookup, window_chars=win_chars, ignore_trailing_period=ignore_trailing_period
+        dataset, target_lookup, ignore_trailing_period=ignore_trailing_period
     )
 
-    print(f"\n--- 2. カタカナ再登場語正答率（窓={win_chars}文字） ---")
-    for key, label in (
-        ("within_300", "300文字窓内既出"),
-        ("beyond_300_only", "300文字超のみ既出"),
-        ("title_only", "タイトルのみ既出"),
-        ("within_300_or_title", "300文字窓内+タイトル"),
-        ("all_reappearing", "全既出合算"),
-    ):
+    print(
+        f"\n--- 2. カタカナ再登場語正答率（固定帯域別 | "
+        f"Base historyMax={base_results.get('history_window_max_characters')} -> "
+        f"Target historyMax={target_results.get('history_window_max_characters')}） ---"
+    )
+    for key, label in KATAKANA_BAND_LABELS:
         b = base_kata[key]
         t = target_kata[key]
         b_rate = (b["hit"] / b["total"] * 100.0) if b["total"] else 0.0
         t_rate = (t["hit"] / t["total"] * 100.0) if t["total"] else 0.0
         print(
-            f"  {label:<20}: Base {b['hit']}/{b['total']} ({b_rate:.1f}%) -> "
+            f"  {label:<22}: Base {b['hit']}/{b['total']} ({b_rate:.1f}%) -> "
             f"Target {t['hit']}/{t['total']} ({t_rate:.1f}%) [diff={t['hit'] - b['hit']:+d}, 対象文={t['sents']}]"
         )
 
@@ -654,32 +668,25 @@ def main():
                 f"C={'OK' if h['cond_c_context_on'] else 'NG'}"
             )
 
-    # 3b. カタカナ再登場語正答率（300文字窓内 / 300文字超 / タイトル）
-    win_chars = int(results.get("history_window_max_characters", 300))
-    print(f"\n--- 3b. カタカナ再登場語正答率（窓={win_chars}文字） ---")
+    # 3b. カタカナ再登場語正答率（固定帯域別: <=300 / 301-2000 / >2000 / タイトル）
+    win_chars = int(results.get("history_window_max_characters", 2000))
+    print(f"\n--- 3b. カタカナ再登場語正答率（固定帯域別 | historyMax={win_chars}文字） ---")
     kata_by_cond = {
         cid: evaluate_katakana_reappearance(
             dataset,
             {s["id"]: s["prediction"] for s in cond_map[cid]},
-            window_chars=win_chars,
             ignore_trailing_period=ignore_trailing_period,
         )
         for cid in cond_order
     }
-    for bkey, blabel in (
-        ("within_300", "300文字窓内既出"),
-        ("beyond_300_only", "300文字超のみ既出"),
-        ("title_only", "タイトルのみ既出"),
-        ("within_300_or_title", "300文字窓内+タイトル"),
-        ("all_reappearing", "全既出合算"),
-    ):
+    for bkey, blabel in KATAKANA_BAND_LABELS:
         parts = []
         sents_n = kata_by_cond[cond_order[0]][bkey]["sents"]
         for cid in cond_order:
             st = kata_by_cond[cid][bkey]
             rate = (st["hit"] / st["total"] * 100.0) if st["total"] else 0.0
             parts.append(f"{cid[5].upper()}={st['hit']}/{st['total']} ({rate:.1f}%)")
-        print(f"    {blabel:<20}: " + " | ".join(parts) + f" [対象文={sents_n}]")
+        print(f"    {blabel:<22}: " + " | ".join(parts) + f" [対象文={sents_n}]")
 
     # 4. 条件 C で発火した全ケース詳細
     print("\n--- 4. 条件 C 自動リランカー発火文節 全一覧 ---")

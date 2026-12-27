@@ -216,12 +216,101 @@ struct ContextKatakanaExtractorTests {
         #expect(config.isEnabled == true)
         #expect(config.minimumLength == 3)
         #expect(config.maximumLength == 20)
+        #expect(config.maxExtractedEntries == 48)
+        #expect(config.maxInjectedEntries == 16)
+        #expect(config.maxPrecedingScanLength == 2_000)
         #expect(config.baseEntryValue == -10.0)
         #expect(config.shortEntryValuePenalty == -1.0)
         #expect(config.includeWindowTitle == true)
         #expect(config.enableVuBaFallback == true)
         #expect(config.enableNakaguroConcatenatedReading == false)
         #expect(DynamicKatakanaVocabularyConfiguration.disabled.isEnabled == false)
+    }
+
+    @Test("301〜2,000 文字前の既出カタカナ語を抽出しつつ、2,000 文字超は防御的に除外する")
+    func extractsUpTo2000CharsPrecedingAndTrimsBeyondLimit() {
+        // 2,500 文字超の直前テキストを構築:
+        // - 2,000 文字超（先頭側）: 「ハルカカナタ」
+        // - 301〜2,000 文字帯: 「エンキョリゴ」
+        // - 直前 300 文字帯: 「キンボウゴ」
+        let beyondWord = "ハルカカナタ"
+        let farWord = "エンキョリゴ"
+        let nearWord = "キンボウゴ"
+        let preceding = beyondWord
+            + String(repeating: "あ", count: 600)
+            + farWord
+            + String(repeating: "い", count: 1_500)
+            + nearWord
+            + String(repeating: "う", count: 50)
+
+        let context = InputContext(precedingText: preceding)
+        let extracted = ContextKatakanaExtractor.extract(from: context, configuration: .enabledDefault)
+        let words = extracted.map(\.word)
+
+        #expect(words.contains(nearWord))
+        #expect(words.contains(farWord))
+        #expect(!words.contains(beyondWord))
+
+        let matchedFar = ContextKatakanaExtractor.extractMatching(
+            from: context,
+            forReading: "えんきょりごをよぶ",
+            configuration: .enabledDefault
+        )
+        #expect(matchedFar.map(\.word) == [farWord])
+    }
+
+    @Test("300 文字境界をまたぐカタカナ語が分断されず、密集文書でも直後・タイトルが 48 枠枯渇で落ちない")
+    func preservesBoundarySpanAndPreventsFollowingOrTitleStarvation() {
+        // 1. 300 文字境界をまたぐ複合語が分断されず 1 語として近傍帯へ抽出される
+        let straddlingWord = "キョウカイマタギ"
+        let boundaryPreceding = "サキノゴ"
+            + String(repeating: "あ", count: 100)
+            + straddlingWord
+            + String(repeating: "い", count: 296) // 末尾 300 文字境界が straddlingWord の途中を通る
+        let boundaryContext = InputContext(
+            windowTitle: "タイトルゴ",
+            precedingText: boundaryPreceding,
+            followingText: "チョクゴノゴ"
+        )
+        let boundaryWords = ContextKatakanaExtractor.extract(
+            from: boundaryContext,
+            configuration: .enabledDefault
+        ).map(\.word)
+        #expect(boundaryWords == [straddlingWord, "チョクゴノゴ", "タイトルゴ", "サキノゴ"])
+
+        // 2. 拡張帯（301〜2,000 文字）に 55 語のユニークカタカナ語が密集しても、
+        //    直前 300 文字・直後 200 文字・タイトルの語が 48 枠枯渇で押し出されない
+        let prefixes = ["ア", "イ", "ウ", "エ", "オ", "カ", "キ", "ク", "ケ", "コ"]
+        let suffixes = ["サ", "シ", "ス", "セ", "ソ", "タ"]
+        var denseFarWords: [String] = []
+        for p in prefixes {
+            for s in suffixes {
+                denseFarWords.append("\(p)\(s)ノミヤ")
+                if denseFarWords.count >= 55 {
+                    break
+                }
+            }
+            if denseFarWords.count >= 55 {
+                break
+            }
+        }
+        let densePreceding = denseFarWords.joined(separator: "、")
+            + String(repeating: "あ", count: 310)
+            + "チョクゼンゴ"
+        let denseContext = InputContext(
+            windowTitle: "タイトルホゴ",
+            precedingText: densePreceding,
+            followingText: "チョクゴホゴ"
+        )
+        let denseEntries = ContextKatakanaExtractor.extract(
+            from: denseContext,
+            configuration: .enabledDefault
+        )
+        let denseWords = denseEntries.map(\.word)
+        #expect(denseEntries.count == 48)
+        #expect(denseWords.prefix(3) == ["チョクゼンゴ", "チョクゴホゴ", "タイトルホゴ"])
+        // 残余 45 枠は 301〜2,000 文字帯の直近側から順に埋まる
+        #expect(denseWords[3] == denseFarWords.last)
     }
 
     @Test("InputContext.secure および disabled 設定時は抽出・スコープ絞込を完全にスキップする")

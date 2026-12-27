@@ -277,6 +277,13 @@ struct ContextCollectorLogicTests {
 
     @Test("長文向け部分取得ウィンドウの計算が相対選択範囲を正しく維持する")
     func computesPartialFetchWindowAccurately() {
+        #expect(ContextTextExtractor.defaultMaxPrecedingLength == 2_000)
+        #expect(ContextTextExtractor.defaultMaxFollowingLength == 200)
+        #expect(ContextTextExtractor.defaultMaxWindowTitleLength == 200)
+        #expect(ContextTextExtractor.defaultPartialFetchThreshold == 3_000)
+        #expect(ContextTextExtractor.defaultPartialFetchUTF16MarginMultiplier == 2)
+        #expect(ContextTextExtractor.utf16FetchBudget(forCharacterLimit: 2_000) == 4_000)
+
         let window = ContextTextExtractor.partialFetchWindow(
             totalUTF16Length: 10_000,
             selectedUTF16Range: UTF16Range(location: 5_000, length: 10),
@@ -286,10 +293,51 @@ struct ContextCollectorLogicTests {
 
         #expect(window != nil)
         if let window {
-            // 100 * 4 = 400 前から、50 * 4 = 200 後まで
-            #expect(window.fetchRange == UTF16Range(location: 4_600, length: 610))
-            #expect(window.relativeSelectedRange == UTF16Range(location: 400, length: 10))
+            // 100 * 2 = 200 前から、50 * 2 = 100 後まで
+            #expect(window.fetchRange == UTF16Range(location: 4_800, length: 310))
+            #expect(window.relativeSelectedRange == UTF16Range(location: 200, length: 10))
         }
+
+        // デフォルト 2,000 / 200 文字での部分取得ウィンドウ
+        let defaultWindow = ContextTextExtractor.partialFetchWindow(
+            totalUTF16Length: 20_000,
+            selectedUTF16Range: UTF16Range(location: 10_000, length: 0)
+        )
+        #expect(defaultWindow?.fetchRange == UTF16Range(location: 6_000, length: 4_400))
+        #expect(defaultWindow?.relativeSelectedRange == UTF16Range(location: 4_000, length: 0))
+    }
+
+    @Test("数万文字ドキュメントでもデフォルト 2,000 文字直前・200 文字直後を局所スライスで正確に抽出できる")
+    func extractsDefault2000PrecedingAnd200FollowingFromVeryLargeText() {
+        let prefixNoise = String(repeating: "あ", count: 40_000)
+        let targetPreceding = "先頭印" + String(repeating: "い", count: 1_994) + "末尾印"
+        let targetFollowing = "直後頭" + String(repeating: "う", count: 194) + "直後尾"
+        let suffixNoise = String(repeating: "え", count: 10_000)
+        let marked = "みかくてい"
+        let fullText = prefixNoise + targetPreceding + marked + targetFollowing + suffixNoise
+
+        let caretUTF16 = (prefixNoise + targetPreceding + marked).utf16.count
+        let slice = ContextTextExtractor.extract(
+            from: fullText,
+            selectedUTF16Range: UTF16Range(location: caretUTF16, length: 0),
+            excludingMarkedText: marked
+        )
+
+        #expect(slice.precedingText?.count == 2_000)
+        #expect(slice.precedingText == targetPreceding)
+        #expect(slice.followingText?.count == 200)
+        #expect(slice.followingText == targetFollowing)
+
+        // selectedUTF16Range == nil 時も末尾から 2,000 文字＋未確定剥離が正しく動作する
+        let tailOnly = prefixNoise + targetPreceding + marked
+        let nilRangeSlice = ContextTextExtractor.extract(
+            from: tailOnly,
+            selectedUTF16Range: nil,
+            excludingMarkedText: marked
+        )
+        #expect(nilRangeSlice.precedingText?.count == 2_000)
+        #expect(nilRangeSlice.precedingText == targetPreceding)
+        #expect(nilRangeSlice.followingText == nil)
     }
 
     // MARK: - ContextAssembler（フォールバック優先順位）

@@ -267,13 +267,16 @@ struct LongformBenchmarkReport: Codable, Equatable, Sendable {
 
 // MARK: - 連続文脈評価ランナー
 
-enum LongformEvalError: Error, CustomStringConvertible, Sendable {
+enum LongformEvalError: Error, Equatable, CustomStringConvertible, Sendable {
+    case invalidHistoryMaxSpecification(String)
     case zenzaiUnavailable(isCompiled: Bool, hasModel: Bool)
     case zenzaiWarmupFailed(modelFileName: String)
     case zenzaiFellBack(condition: String, sentenceId: String)
 
     var description: String {
         switch self {
+        case .invalidHistoryMaxSpecification(let raw):
+            return "KOTOTYPE_LONGFORM_HISTORY_MAX の指定が不正です: \"\(raw)\"（1 以上の正の整数を指定してください）"
         case .zenzaiUnavailable(let isCompiled, let hasModel):
             return "Zenzai を利用できません（isCompiled=\(isCompiled), hasModel=\(hasModel)）。--traits Zenzai と GGUF モデル配置を確認してください。"
         case .zenzaiWarmupFailed(let modelFileName):
@@ -289,6 +292,20 @@ enum LongformEvalRunner {
     static let ablationEnabledEnvKey = "KOTOTYPE_RUN_LONGFORM_ABLATION"
     static let datasetEnvKey = "KOTOTYPE_LONGFORM_DATASET"
     static let outputDirEnvKey = "KOTOTYPE_LONGFORM_OUTPUT_DIR"
+    static let historyMaxEnvKey = "KOTOTYPE_LONGFORM_HISTORY_MAX"
+
+    static func resolveHistoryMaxCharacters(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> Int {
+        guard let raw = environment[historyMaxEnvKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return CommittedHistoryBuffer.defaultMaxCharacterCount
+        }
+        guard let parsed = Int(raw), parsed >= 1 else {
+            throw LongformEvalError.invalidHistoryMaxSpecification(raw)
+        }
+        return parsed
+    }
 
     static var isEnabled: Bool {
         ProcessInfo.processInfo.environment[runEnabledEnvKey]?
@@ -354,7 +371,7 @@ enum LongformEvalRunner {
 
     /// 連続文脈シミュレーションで各文に供給する `InputContext` 列を構築する。
     /// - `useContext == false`（条件 A）: 常に `precedingText = ""`・`windowTitle = ""`。
-    /// - `useContext == true`（条件 B / C）: ドキュメント先頭で `CommittedHistoryBuffer`（上限 300 文字）を初期化し、
+    /// - `useContext == true`（条件 B / C）: ドキュメント先頭で `CommittedHistoryBuffer`（既定 2,000 文字）を初期化し、
     ///   1 文ごとに前文までの正解テキスト（`expected`）を連結して `precedingText` へ渡す。
     static func buildDocumentContexts(
         document: LongformEvalDocument,
@@ -1136,22 +1153,74 @@ struct LongformEvalBenchmarkTests {
             #expect(ctx.isHistoryFallback == false)
         }
 
-        // 条件 B / C（連続文脈あり・上限 300 文字）
-        let withCtx = LongformEvalRunner.buildDocumentContexts(
+        // 条件 B / C（連続文脈あり・明示上限 300 文字）
+        let withCtx300 = LongformEvalRunner.buildDocumentContexts(
             document: doc,
             useContext: true,
-            maxHistoryCharacters: CommittedHistoryBuffer.defaultMaxCharacterCount
+            maxHistoryCharacters: 300
         )
-        #expect(withCtx.count == 3)
-        #expect(withCtx[0].windowTitle == "テスト記事タイトル")
-        #expect(withCtx[0].precedingText == "")
-        #expect(withCtx[1].precedingText == String(repeating: "あ", count: 200))
+        #expect(withCtx300.count == 3)
+        #expect(withCtx300[0].windowTitle == "テスト記事タイトル")
+        #expect(withCtx300[0].precedingText == "")
+        #expect(withCtx300[1].precedingText == String(repeating: "あ", count: 200))
         // 200 + 150 = 350 文字 → 上限 300 文字に丸められ、先頭 50 文字の「あ」が落ちる
-        #expect(withCtx[2].precedingText?.count == 300)
+        #expect(withCtx300[2].precedingText?.count == 300)
         #expect(
-            withCtx[2].precedingText
+            withCtx300[2].precedingText
                 == String(repeating: "あ", count: 150) + String(repeating: "い", count: 150)
         )
+
+        // デフォルト上限（2,000 文字）では 350 文字が全量保持され、2,000 文字超過時のみ末尾保持される
+        let longDoc = LongformEvalDocument(
+            id: "doc_long_test",
+            genre: "tech",
+            title: "長文テスト",
+            sentences: [
+                LongformEvalSentence(id: "l1", reading: "あいう", expected: String(repeating: "あ", count: 1_200), targetTerms: nil),
+                LongformEvalSentence(id: "l2", reading: "えおか", expected: String(repeating: "い", count: 1_100), targetTerms: nil),
+                LongformEvalSentence(id: "l3", reading: "きくけ", expected: "ううう", targetTerms: nil),
+            ]
+        )
+        let withDefaultCtx = LongformEvalRunner.buildDocumentContexts(
+            document: longDoc,
+            useContext: true
+        )
+        #expect(withDefaultCtx[1].precedingText?.count == 1_200)
+        #expect(withDefaultCtx[2].precedingText?.count == 2_000)
+        #expect(
+            withDefaultCtx[2].precedingText
+                == String(repeating: "あ", count: 900) + String(repeating: "い", count: 1_100)
+        )
+    }
+
+    @Test("KOTOTYPE_LONGFORM_HISTORY_MAX 環境変数の解決と異常値バリデーションが正しく動作する")
+    func resolvesHistoryMaxCharactersFromEnvironment() throws {
+        #expect(try LongformEvalRunner.resolveHistoryMaxCharacters(environment: [:]) == 2_000)
+        #expect(
+            try LongformEvalRunner.resolveHistoryMaxCharacters(
+                environment: [LongformEvalRunner.historyMaxEnvKey: "  "]
+            ) == 2_000
+        )
+        #expect(
+            try LongformEvalRunner.resolveHistoryMaxCharacters(
+                environment: [LongformEvalRunner.historyMaxEnvKey: "300"]
+            ) == 300
+        )
+        #expect(
+            try LongformEvalRunner.resolveHistoryMaxCharacters(
+                environment: [LongformEvalRunner.historyMaxEnvKey: "1000"]
+            ) == 1_000
+        )
+        #expect(throws: LongformEvalError.invalidHistoryMaxSpecification("0")) {
+            _ = try LongformEvalRunner.resolveHistoryMaxCharacters(
+                environment: [LongformEvalRunner.historyMaxEnvKey: "0"]
+            )
+        }
+        #expect(throws: LongformEvalError.invalidHistoryMaxSpecification("abc")) {
+            _ = try LongformEvalRunner.resolveHistoryMaxCharacters(
+                environment: [LongformEvalRunner.historyMaxEnvKey: "abc"]
+            )
+        }
     }
 
     // MARK: - 環境変数 KOTOTYPE_RUN_LONGFORM_EVAL=1 指定時のみ実行される実推論ベンチマーク
@@ -1178,6 +1247,7 @@ struct LongformEvalBenchmarkTests {
 
         let zenzaiOverrides = try EvalDatasetExporter.resolveZenzaiOverrides(environment: environment)
         let dynamicKatakanaConfig = try EvalDatasetExporter.resolveDynamicKatakanaConfiguration(environment: environment)
+        let historyMax = try LongformEvalRunner.resolveHistoryMaxCharacters(environment: environment)
         let zenzaiConfig = ZenzaiConfiguration(
             modelURL: modelURL,
             inferenceLimit: zenzaiOverrides.inferenceLimit,
@@ -1221,6 +1291,7 @@ struct LongformEvalBenchmarkTests {
             .condANoContext,
             dataset: dataset,
             converter: hybridOff,
+            maxHistoryCharacters: historyMax,
             beforeEachSentence: { baseZenzai.purgeZenzaiMemoizationCache() },
             afterEachSentence: { sid in
                 if baseZenzai.isZenzaiDisabledForFallback {
@@ -1233,6 +1304,7 @@ struct LongformEvalBenchmarkTests {
             .condBContextOff,
             dataset: dataset,
             converter: hybridOff,
+            maxHistoryCharacters: historyMax,
             beforeEachSentence: { baseZenzai.purgeZenzaiMemoizationCache() },
             afterEachSentence: { sid in
                 if baseZenzai.isZenzaiDisabledForFallback {
@@ -1245,6 +1317,7 @@ struct LongformEvalBenchmarkTests {
             .condCContextOn,
             dataset: dataset,
             converter: hybridOn,
+            maxHistoryCharacters: historyMax,
             beforeEachSentence: { baseZenzai.purgeZenzaiMemoizationCache() },
             afterEachSentence: { sid in
                 if baseZenzai.isZenzaiDisabledForFallback {
@@ -1266,7 +1339,7 @@ struct LongformEvalBenchmarkTests {
             datasetName: dataset.name,
             documentCount: dataset.documents.count,
             totalSentenceCount: dataset.totalSentenceCount,
-            historyWindowMaxCharacters: CommittedHistoryBuffer.defaultMaxCharacterCount,
+            historyWindowMaxCharacters: historyMax,
             zenzaiModelFileName: modelURL.lastPathComponent,
             zenzaiInferenceLimit: zenzaiConfig.inferenceLimit,
             zenzaiRichCandidates: zenzaiConfig.requestRichCandidates,
@@ -1339,6 +1412,7 @@ struct LongformEvalBenchmarkTests {
         }
 
         let zenzaiOverrides = try EvalDatasetExporter.resolveZenzaiOverrides(environment: environment)
+        let historyMax = try LongformEvalRunner.resolveHistoryMaxCharacters(environment: environment)
         let zenzaiConfig = ZenzaiConfiguration(
             modelURL: modelURL,
             inferenceLimit: zenzaiOverrides.inferenceLimit,
@@ -1385,6 +1459,7 @@ struct LongformEvalBenchmarkTests {
                 dataset: dataset,
                 converter: hybridOff,
                 zenzaiConfig: zenzaiConfig,
+                maxHistoryCharacters: historyMax,
                 beforeEachSentence: { baseZenzai.purgeZenzaiMemoizationCache() },
                 afterEachSentence: { sid in
                     if baseZenzai.isZenzaiDisabledForFallback {
@@ -1400,7 +1475,7 @@ struct LongformEvalBenchmarkTests {
             datasetName: dataset.name,
             documentCount: dataset.documents.count,
             totalSentenceCount: dataset.totalSentenceCount,
-            historyWindowMaxCharacters: CommittedHistoryBuffer.defaultMaxCharacterCount,
+            historyWindowMaxCharacters: historyMax,
             zenzaiModelFileName: modelURL.lastPathComponent,
             zenzaiMaxTopicLength: AzooKeyConverter.maxTopicLength,
             zenzaiMaxLeftContextLength: zenzaiConfig.maxLeftContextLength,

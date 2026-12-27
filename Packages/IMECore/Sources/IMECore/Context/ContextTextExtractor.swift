@@ -48,15 +48,26 @@ public struct PartialFetchWindow: Equatable, Hashable, Sendable {
 /// サロゲートペア・結合文字境界や範囲外オフセットでもクラッシュせず安全に丸める。
 public enum ContextTextExtractor {
     /// カーソル直前テキストのデフォルト最大文字数。
-    public static let defaultMaxPrecedingLength = 300
+    public static let defaultMaxPrecedingLength = 2_000
     /// カーソル直後テキストのデフォルト最大文字数。
     public static let defaultMaxFollowingLength = 200
     /// ウィンドウタイトルのデフォルト最大文字数。
     public static let defaultMaxWindowTitleLength = 200
     /// 部分取得（`AXStringForRange`）へ切り替える文字数しきい値。
-    public static let defaultPartialFetchThreshold = 2_000
-    /// 1文字あたり UTF-16 コード単位の見積り倍率（絵文字・結合文字の余裕分）。
-    private static let utf16MarginMultiplier = 4
+    public static let defaultPartialFetchThreshold = 3_000
+    /// 部分取得時の 1 文字あたり UTF-16 コード単位の見積り倍率（サロゲートペア・結合文字の余裕分）。
+    public static let defaultPartialFetchUTF16MarginMultiplier = 2
+
+    /// 文字数上限から `AXStringForRange` 用の UTF-16 取得バジェットを算出する。
+    public static func utf16FetchBudget(
+        forCharacterLimit characterLimit: Int,
+        marginMultiplier: Int = defaultPartialFetchUTF16MarginMultiplier
+    ) -> Int {
+        let clampedLimit = max(0, characterLimit)
+        let clampedMultiplier = max(1, marginMultiplier)
+        let (product, overflow) = clampedLimit.multipliedReportingOverflow(by: clampedMultiplier)
+        return overflow ? Int.max : product
+    }
 
     /// 文字列全体と UTF-16 ベースの選択範囲からカーソル前後テキストを抽出・トリミングする。
     /// - Parameters:
@@ -80,7 +91,15 @@ public enum ContextTextExtractor {
         let followingLimit = max(0, maxFollowingLength)
 
         guard let range = selectedUTF16Range else {
-            var rawPreceding = text
+            let markedMargin = (excludingMarkedText?.isEmpty == false)
+                ? ((excludingMarkedText?.count ?? 0) + 1)
+                : 0
+            let precedingSliceStart = text.index(
+                text.endIndex,
+                offsetBy: -(precedingLimit + markedMargin),
+                limitedBy: text.startIndex
+            ) ?? text.startIndex
+            var rawPreceding = String(text[precedingSliceStart...])
             if let marked = excludingMarkedText,
                !marked.isEmpty,
                let suffixRange = rawPreceding.range(of: marked, options: [.literal, .backwards, .anchored]) {
@@ -106,8 +125,22 @@ public enum ContextTextExtractor {
             endIndex = startIndex
         }
 
-        var rawPreceding = String(text[..<startIndex])
-        var rawFollowing = String(text[endIndex...])
+        let markedMargin = (clampedLength == 0 && excludingMarkedText?.isEmpty == false)
+            ? ((excludingMarkedText?.count ?? 0) + 1)
+            : 0
+        let precedingSliceStart = text.index(
+            startIndex,
+            offsetBy: -(precedingLimit + markedMargin),
+            limitedBy: text.startIndex
+        ) ?? text.startIndex
+        let followingSliceEnd = text.index(
+            endIndex,
+            offsetBy: followingLimit + markedMargin,
+            limitedBy: text.endIndex
+        ) ?? text.endIndex
+
+        var rawPreceding = String(text[precedingSliceStart..<startIndex])
+        var rawFollowing = String(text[endIndex..<followingSliceEnd])
 
         if clampedLength == 0, let marked = excludingMarkedText, !marked.isEmpty {
             if let suffixRange = rawPreceding.range(of: marked, options: [.literal, .backwards, .anchored]) {
@@ -179,11 +212,13 @@ public enum ContextTextExtractor {
         guard let text, !text.isEmpty, maxLength > 0 else {
             return nil
         }
-        if text.count <= maxLength {
+        guard let windowStart = text.index(
+            text.endIndex,
+            offsetBy: -maxLength,
+            limitedBy: text.startIndex
+        ), windowStart > text.startIndex else {
             return text
         }
-
-        let windowStart = text.index(text.endIndex, offsetBy: -maxLength)
         let window = text[windowStart...]
 
         guard alignToSentenceBoundary else {
@@ -289,10 +324,14 @@ public enum ContextTextExtractor {
         guard let text, !text.isEmpty, maxLength > 0 else {
             return nil
         }
-        if text.count <= maxLength {
+        guard let windowEnd = text.index(
+            text.startIndex,
+            offsetBy: maxLength,
+            limitedBy: text.endIndex
+        ), windowEnd < text.endIndex else {
             return text
         }
-        return String(text.prefix(maxLength))
+        return String(text[..<windowEnd])
     }
 
     /// ウィンドウタイトルを正規化（前後空白除去・改行の単一スペース化・上限トリミング）する。
@@ -323,7 +362,8 @@ public enum ContextTextExtractor {
         totalUTF16Length: Int,
         selectedUTF16Range: UTF16Range,
         maxPrecedingLength: Int = defaultMaxPrecedingLength,
-        maxFollowingLength: Int = defaultMaxFollowingLength
+        maxFollowingLength: Int = defaultMaxFollowingLength,
+        utf16MarginMultiplier: Int = defaultPartialFetchUTF16MarginMultiplier
     ) -> PartialFetchWindow? {
         guard totalUTF16Length > 0 else {
             return nil
@@ -333,8 +373,14 @@ public enum ContextTextExtractor {
         let clampedLength = min(max(0, selectedUTF16Range.length), totalUTF16Length - clampedLocation)
         let selectionEnd = clampedLocation + clampedLength
 
-        let precedingUTF16Budget = max(0, maxPrecedingLength) * utf16MarginMultiplier
-        let followingUTF16Budget = max(0, maxFollowingLength) * utf16MarginMultiplier
+        let precedingUTF16Budget = utf16FetchBudget(
+            forCharacterLimit: maxPrecedingLength,
+            marginMultiplier: utf16MarginMultiplier
+        )
+        let followingUTF16Budget = utf16FetchBudget(
+            forCharacterLimit: maxFollowingLength,
+            marginMultiplier: utf16MarginMultiplier
+        )
 
         let fetchStart = max(0, clampedLocation - precedingUTF16Budget)
         let fetchEnd = min(totalUTF16Length, selectionEnd + followingUTF16Budget)

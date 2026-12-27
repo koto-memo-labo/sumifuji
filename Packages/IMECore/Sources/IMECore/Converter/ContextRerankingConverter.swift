@@ -29,6 +29,10 @@ public struct ContextRerankingConfiguration: Equatable, Hashable, Sendable {
     /// リランカー側で走査するウィンドウタイトルの防御的最大文字数。
     public let maxWindowTitleScanLength: Int
 
+    /// リランカー側で走査する直前テキスト（および履歴）のデフォルト最大文字数。
+    /// `ContextTextExtractor.defaultMaxPrecedingLength` とは独立させ、話題ドリフトと走査コスト増を抑止する。
+    public static let defaultMaxPrecedingScanLength = 300
+
     /// デフォルト設定（カーソル直前 > カーソル直後 > ウィンドウタイトル > 確定履歴バッファ）。
     public static let `default` = ContextRerankingConfiguration()
 
@@ -42,7 +46,7 @@ public struct ContextRerankingConfiguration: Equatable, Hashable, Sendable {
         partialMatchDiscount: Double = 0.85,
         proximityFloorRatio: Double = 0.90,
         minimumTermLength: Int = 2,
-        maxPrecedingScanLength: Int = ContextTextExtractor.defaultMaxPrecedingLength,
+        maxPrecedingScanLength: Int = ContextRerankingConfiguration.defaultMaxPrecedingScanLength,
         maxFollowingScanLength: Int = ContextTextExtractor.defaultMaxFollowingLength,
         maxWindowTitleScanLength: Int = ContextTextExtractor.defaultMaxWindowTitleLength,
         partialMatchSaturationLength: Double = 2.5

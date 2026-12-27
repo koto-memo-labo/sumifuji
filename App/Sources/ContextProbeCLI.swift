@@ -15,6 +15,7 @@ enum ContextProbeCLI {
         var count: Int = 1
         var hasExplicitCount = false
         var timeoutMilliseconds: Double = ContextCollector.defaultBudgetSeconds * 1000.0
+        var maxPrecedingLength: Int = ContextTextExtractor.defaultMaxPrecedingLength
         var withDummyHistory = false
     }
 
@@ -69,6 +70,7 @@ enum ContextProbeCLI {
                 + "interval=\(formatDecimal(parsed.intervalSeconds))s "
                 + "count=\(totalSamples == 0 ? "unlimited" : "\(totalSamples)") "
                 + "timeoutMs=\(formatDecimal(parsed.timeoutMilliseconds)) "
+                + "maxPreceding=\(parsed.maxPrecedingLength) "
                 + "dummyHistory=\(parsed.withDummyHistory ? "30chars" : "off")\n"
         )
 
@@ -90,7 +92,8 @@ enum ContextProbeCLI {
                 appSnapshot: appSnapshot,
                 isSecureEventInput: isSecureEventInput,
                 dummyHistory: dummyHistory,
-                budgetSeconds: budgetSeconds
+                budgetSeconds: budgetSeconds,
+                maxPrecedingLength: parsed.maxPrecedingLength
             )
 
             writeStdout(formatMetricsLine(index: sampleIndex, metrics: metrics) + "\n")
@@ -109,7 +112,8 @@ enum ContextProbeCLI {
         appSnapshot: FrontmostAppSnapshot,
         isSecureEventInput: Bool,
         dummyHistory: String?,
-        budgetSeconds: TimeInterval
+        budgetSeconds: TimeInterval,
+        maxPrecedingLength: Int
     ) -> ContextCollectionMetrics {
         let semaphore = DispatchSemaphore(value: 0)
         let box = ResultBox()
@@ -118,7 +122,8 @@ enum ContextProbeCLI {
             appSnapshot: appSnapshot,
             isSecureEventInput: isSecureEventInput,
             historyFallbackProvider: { dummyHistory },
-            budgetSeconds: budgetSeconds
+            budgetSeconds: budgetSeconds,
+            maxPrecedingLength: maxPrecedingLength
         ) { assemblyResult in
             // テキスト本文を持つ `assemblyResult.context` は一切参照せず、メトリクスのみ保持する。
             box.set(assemblyResult.metrics)
@@ -198,6 +203,12 @@ enum ContextProbeCLI {
                 }
                 options.timeoutMilliseconds = value
                 index += 2
+            case "--max-preceding":
+                guard index + 1 < arguments.count, let value = Int(arguments[index + 1]), value >= 0 else {
+                    return .failure(ParseError(message: "--max-preceding には 0 以上の整数を指定してください。"))
+                }
+                options.maxPrecedingLength = value
+                index += 2
             default:
                 return .failure(ParseError(message: "不明なオプションです: \(arg)"))
             }
@@ -265,6 +276,7 @@ enum ContextProbeCLI {
           --interval <秒>        連続計測の間隔秒数（デフォルト: 1.0）
           --count <回数>         計測回数（0 で Ctrl-C まで継続）
           --timeout-ms <ms>      文脈取得タイムアウト上限（デフォルト: 50）
+          --max-preceding <文字数> カーソル直前テキストの取得上限文字数（デフォルト: \(ContextTextExtractor.defaultMaxPrecedingLength)）
           --with-dummy-history   30文字のダミー履歴を仮セットしてフォールバック動作を確認
           -h, --help             このヘルプを表示
 

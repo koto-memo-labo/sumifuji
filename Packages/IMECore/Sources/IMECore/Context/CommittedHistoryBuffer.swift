@@ -4,7 +4,7 @@ import Foundation
 /// 履歴はメモリ上のみで保持し、最大文字数を超えた古い文字は先頭から切り捨てる。
 public struct CommittedHistoryBuffer: Equatable, Sendable {
     /// デフォルトの最大保持文字数。
-    public static let defaultMaxCharacterCount = 300
+    public static let defaultMaxCharacterCount = 2_000
 
     /// 保持する最大文字数。
     public let maxCharacterCount: Int

@@ -70,6 +70,22 @@ struct CommittedHistoryBufferTests {
         #expect(zeroHistory.isEmpty)
     }
 
+    @Test("デフォルト最大保持文字数が 2,000 文字で先頭切り詰めが正しく動作する")
+    func defaultsTo2000Characters() {
+        #expect(CommittedHistoryBuffer.defaultMaxCharacterCount == 2_000)
+
+        var history = CommittedHistoryBuffer()
+        #expect(history.maxCharacterCount == 2_000)
+
+        let head = String(repeating: "あ", count: 500)
+        let tail = String(repeating: "い", count: 2_000)
+        history.append(head)
+        history.append(tail)
+
+        #expect(history.count == 2_000)
+        #expect(history.currentText == tail)
+    }
+
     @Test("InputContext は機密入力欄フラグが真のときタイトルと前後テキストを保持しない")
     func inputContextSanitizesSecureField() {
         let normal = InputContext(

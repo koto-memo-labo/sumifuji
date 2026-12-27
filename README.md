@@ -14,11 +14,11 @@ macOS 専用の完全ローカル・無通信・文脈認識型日本語 IME で
 - **ローマ字入力 & スペースキー変換**（ライブ変換は行わず、明示的なスペース変換を採用）
 - **Google 日本語入力風の Shift 一時英数入力**：未確定のまま `Shift + 英字` で一時英数モードへ移行し、`Space`（変換開始）／`Enter`（確定）／`Backspace`（英字部分全削除）でかな入力へ復帰（例：`きょうはGitHub`）
 - **種別変換ショートカット**：`F6`〜`F10` および `Ctrl + J / K / L` によるひらがな・カタカナ・英数変換（生ローマ字保持による復元対応）
-- **文脈認識 Hybrid 変換（Phase 2 / 3.6）**：
-  - Accessibility API（オプトイン）でアクティブアプリのウィンドウタイトルとカーソル前後テキストを取得（Chrome / Chromium 系 PWA 向け `AXManualAccessibility` 対応・長文時の `AXStringForRange` 部分取得・AX テキストからの未確定文字列剥離）
-  - 権限未許可・Canvas アプリ・空欄時はメモリ上の確定履歴バッファ（最大 300 文字）へ自動フォールバック
-  - Zenzai ニューラル変換（既定 `zenz-v3.2-small`＋右文脈 ON・文境界／読点境界クリーン化済み左文脈・`topic` 注入は既定 OFF）と軽量ルールベースリランカー（`windowTitleWeight = 2.2` を含む語彙一致評価）を組み合わせた Hybrid 候補生成
-  - 周囲テキストおよびウィンドウタイトル由来のカタカナ語をステートレスに抽出し、入力読みに一致する語のみ変換前に動的辞書へ一時注入・`defer` で即時クリアする **動的カタカナ辞書注入（Phase 4A Step 4A-1）**（完全メモリ完結・`InputContext.secure` 完全バイパス）
+- **文脈認識 Hybrid 変換（Phase 2 / 3.6 / 4A）**：
+  - Accessibility API（オプトイン）でアクティブアプリのウィンドウタイトル（最大 200 文字）とカーソル前後テキスト（直前最大 **2,000 文字**・直後最大 200 文字）を取得（Chrome / Chromium 系 PWA 向け `AXManualAccessibility` 対応・3,000 文字超での `AXStringForRange` 部分取得（UTF-16 倍率 2）・$O(\text{limit})$ 局所スライス・10 万文字超 `AXValue` フォールバック安全弁・AX テキストからの未確定文字列剥離）
+  - 権限未許可・Canvas アプリ・空欄時はメモリ上の確定履歴バッファ（最大 **2,000 文字**）へ自動フォールバック
+  - **層別独立トリミング**：Zenzai ニューラル変換（既定 `zenz-v3.2-small`＋右文脈 ON・直前 40 文字の文境界／読点境界クリーン化済み左文脈・`topic` 注入は既定 OFF）と、軽量ルールベースリランカー（直前 300 文字独立維持・`windowTitleWeight = 2.2` を含む語彙一致評価）を組み合わせた Hybrid 候補生成
+  - 周囲テキスト（直前最大 2,000 文字・近傍優先収集による 48 枠枯渇防止）およびウィンドウタイトル由来のカタカナ語をステートレスに抽出し、入力読みに一致する語のみ変換前に動的辞書へ一時注入・`defer` で即時クリアする **動的カタカナ辞書注入（Phase 4A Step 4A-1 / 4A-2）**（完全メモリ完結・`InputContext.secure` 完全バイパス）
 - **文節単位の変換・フォーカス移動・伸縮（Phase 3 / 3.5）**：
   - 初回一括変換で日本語文法に則った 2 段階パイプライン（`ClauseSegmenter`）により文節分割し、複数文節時は注目文節に太下線・非注目文節に細下線（TSM 標準属性 `mark(forStyle:at:)` 準拠）を表示（単一文節時は初回から候補ウィンドウ表示）
   - `←` / `→` で注目文節を移動し、未取得文節は前後文節表記を文脈合成したうえでバックグラウンドプリフェッチ再変換（表示のチラつきを防止）
@@ -215,13 +215,30 @@ cp /path/to/zenz-v3.2-small-Q5_K_M.gguf "$HOME/Library/Application Support/KotoT
 
 - `ContextRerankingConverter` の `windowTitleWeight = 2.2` は独立して維持しつつ、Zenzai `\u{EE04}` への常時注入のみ既定無効化しています。単体テストは **176 tests in 18 suites 全通過**、実機ビルド配置・動作確認完了済みです。
 
+### Phase 4A（Step 4A-2：カーソル前文脈 2,000 文字拡張＆層別トリミング）検証サマリー
+
+カーソル前文脈の取得幅および `CommittedHistoryBuffer` 上限を 300 文字 → **2,000 文字** へ拡張しつつ、消費層ごとに独立した上限（Zenzai 左文脈 40 文字＋文境界、リランカー 300 文字独立維持、動的カタカナ辞書 2,000 文字・近傍 300 文字優先収集で 48 枠枯渇防止）と AX 部分取得最適化（`defaultPartialFetchThreshold = 3_000`・UTF-16 倍率 2・$O(\text{limit})$ 局所スライス・10 万文字超 `AXValue` フォールバック安全弁）を適用しました。
+
+- **ローカル長文コーパス（178 文・約 6,943 文字、`zenz-v3.2-small`＋動的カタカナ辞書 ON、`--anonymize` 集計）**：
+  - `historyMax = 300` → `1000` / `2000` で Exact `85/178 (47.8%) → 89/178 (50.0%)`（**Win 4 / Loss 0 / Net +4**）、CER `4.79% → 4.60%`（**-0.19pt**）
+  - 帯域別カタカナ再登場語正答率：`300 文字以内` `41/42 (97.6%)` 維持、**`301〜2,000 文字` `11/14 (78.6%) → 14/14 (100.0%)`**、`全既出合算` `54/59 (91.5%) → 57/59 (96.6%)`
+  - レイテンシ p50 `35.97 → 34.56 ms` / p95 `77.60 → 77.23 ms`（悪化なし）、`eval_dataset_longform_v1.json`（40 文）も Win 0 / Loss 0 で完全無退行
+- **実機計測（`./Scripts/probe_context.sh --installed`）**：
+  - テキストエディット（`partialRange=true`）：`--max-preceding 300` 定常 `1.02〜1.62 ms`、`--max-preceding 2000` で `precedingLen=2000`・定常 `1.03〜2.29 ms`
+  - Chrome 機密入力状態：`status=secureSkipped` / `precedingLen=0` / 定常 `0.01〜0.04 ms`
+- 単体テストは **194 tests in 19 suites 全通過** です。
+
 ### 文脈取得の実機計測（本文非出力 CLI）
 
 ウィンドウタイトルや入力本文を 1 文字も出力せず、取得成否・文字数・`AXSecureTextField` 判定・所要時間（ms）のみを確認できます。
 
 ```bash
-# 配置済み KotoType バイナリで 3 秒後に連続計測（デフォルト 10 回）
+# 配置済み KotoType バイナリで 3 秒後に連続計測（デフォルト: maxPreceding=2000 / 10 回）
 ./Scripts/probe_context.sh --installed --delay 3 --watch
+
+# 300 文字 vs 2,000 文字の比較計測
+./Scripts/probe_context.sh --installed --delay 3 --watch --max-preceding 300
+./Scripts/probe_context.sh --installed --delay 3 --watch --max-preceding 2000
 ```
 
 ---
@@ -243,7 +260,8 @@ cp /path/to/zenz-v3.2-small-Q5_K_M.gguf "$HOME/Library/Application Support/KotoT
 - [x] **Phase 3.5**：日本語文法に則った文節区切り改善（`ClauseSegmenter` Stage 1 `mid == 17` S1〜S4 展開＋連結不変検証、Stage 2 B0〜B3 境界判定＋過細分化防止ガード、300 問診断・Oracle 改善・自動リランカー既定 OFF 維持確認・全 171 テスト通過）
 - [x] **Phase 3.6**：Zenzai 左文脈クリーン化（`enableWindowTitleAsTopic` 既定 `false` 化、`ContextTextExtractor.trimPreceding` の文境界・読点ドロップ ≤ 10 文字トリミング追加と `AzooKeyConverter.resolveZenzaiMode` 適用、3 データセット 2×2 アブレーション実測・全 176 テスト通過・実機確認完了）
 - [x] **Phase 4A（Step 4A-1）**：周囲テキスト・ウィンドウタイトル由来カタカナ語のステートレス・入力読みスコープ動的辞書注入（`ContextKatakanaExtractor`＋`AzooKeyConverter` 一時注入＆`defer` 即時クリア・`InputContext.secure` 完全バイパス、3 データセット全 Loss 0・ローカル実在小説テキスト 300 文字窓内カタカナ再登場語 `50%→100%` / CER `-0.64pt`・全 189 テスト通過）
-- [ ] **Phase 4（以降検討）**：300 文字超の AX 取得範囲拡張（Step 4A-2）、ローカル完結のパーソナライズ学習やユーザー辞書、設定 UI 拡張の検討
+- [x] **Phase 4A（Step 4A-2）**：カーソル前文脈の取得幅・履歴フォールバック上限の 2,000 文字拡張と層別独立トリミング（Zenzai 40 文字＋文境界、リランカー 300 文字維持、動的カタカナ辞書 2,000 文字・近傍優先収集で 48 枠枯渇防止）、AX 部分取得最適化（閾値 3,000・UTF-16 倍率 2・$O(\text{limit})$ 局所スライス・10 万文字超 `AXValue` 安全弁）、長文コーパス `301〜2,000 文字` 帯域 `78.6%→100.0%`（Win 4 / Loss 0・CER `-0.19pt`）・実機 `probe_context.sh` 計測確認（`precedingLen=2000` 定常 `1.03〜2.29 ms`）・全 194 テスト通過
+- [ ] **Phase 4（以降検討）**：自動文節リランカーの安全ガード強化（Step 4B）、ローカル完結のパーソナライズ学習やユーザー辞書、設定 UI 拡張の検討
 
 ---
 

@@ -213,18 +213,34 @@ struct ContextRerankingConverterTests {
 
     @Test("極端に長い文脈テキストでも防御的トリミングにより安全に動作する")
     func handlesVeryLongContextTextsSafely() {
+        #expect(ContextRerankingConfiguration.defaultMaxPrecedingScanLength == 300)
+        #expect(ContextRerankingConfiguration.default.maxPrecedingScanLength == 300)
+
         let base = MockConverter(texts: ["構成", "校正"], reading: "こうせい")
         let reranker = ContextRerankingConverter(base: base)
 
-        // 先頭側にしか出ない語は maxPrecedingScanLength(300) の外へ押し出されるため反応しない。
+        // 先頭側にしか出ない語はリランカー独立上限 maxPrecedingScanLength(300) の外へ押し出されるため反応しない。
         let distantContext = InputContext(
             precedingText: "校正" + String(repeating: "あ", count: 500)
         )
         #expect(reranker.convert(reading: "こうせい", context: distantContext).map(\.text) == ["構成", "校正"])
 
-        // 末尾側（直近 300 文字以内）にある語は正しく昇格する。
+        // 2,000 文字の直前文脈が渡されても、既定リランカーは直近 300 文字のみを走査する（副作用ゼロ）。
+        let twoThousandContext = InputContext(
+            precedingText: "校正" + String(repeating: "あ", count: 1_998)
+        )
+        #expect(reranker.convert(reading: "こうせい", context: twoThousandContext).map(\.text) == ["構成", "校正"])
+
+        // 明示的に maxPrecedingScanLength を拡張した場合のみ 301〜2,000 文字の語へ反応する。
+        let wideReranker = ContextRerankingConverter(
+            base: base,
+            configuration: ContextRerankingConfiguration(maxPrecedingScanLength: 2_000)
+        )
+        #expect(wideReranker.convert(reading: "こうせい", context: twoThousandContext).map(\.text) == ["校正", "構成"])
+
+        // 末尾側（直近 300 文字以内）にある語は既定設定でも正しく昇格する。
         let nearContext = InputContext(
-            precedingText: String(repeating: "あ", count: 500) + "校正"
+            precedingText: String(repeating: "あ", count: 1_900) + "校正"
         )
         #expect(reranker.convert(reading: "こうせい", context: nearContext).map(\.text) == ["校正", "構成"])
     }

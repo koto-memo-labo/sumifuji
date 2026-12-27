@@ -48,6 +48,9 @@ final class ContextCollector: @unchecked Sendable {
             "AXComboBox",
             "AXSearchField",
         ]
+        /// `AXStringForRange` 非対応アプリで `AXValue` 全文フォールバックを許可する最大文字数安全上限。
+        /// これを超える超巨大ドキュメントでは全文 IPC によるタイムアウト・ハングを避け履歴フォールバックへ逃がす。
+        static let maxAXValueFallbackCharacterCount = 100_000
     }
 
     /// タイムアウトとバックグラウンド完了の競合を防ぐ1回限り実行ゲート。
@@ -153,9 +156,11 @@ final class ContextCollector: @unchecked Sendable {
         markedText: String? = nil,
         historyFallbackProvider: @escaping @Sendable () -> String?,
         budgetSeconds: TimeInterval = ContextCollector.defaultBudgetSeconds,
+        maxPrecedingLength: Int = ContextTextExtractor.defaultMaxPrecedingLength,
         completion: @escaping @Sendable (ContextAssemblyResult) -> Void
     ) {
         let startTime = CFAbsoluteTimeGetCurrent()
+        let effectiveMaxPrecedingLength = max(0, maxPrecedingLength)
 
         // 最速パス 1: SecureEventInput 有効時は AX に一切触れず即座に除外する。
         if isSecureEventInput {
@@ -168,7 +173,13 @@ final class ContextCollector: @unchecked Sendable {
                 markedText: nil,
                 elapsedMilliseconds: elapsedMilliseconds(since: startTime)
             )
-            completion(ContextAssembler.assemble(observation: observation, historyFallbackText: nil))
+            completion(
+                ContextAssembler.assemble(
+                    observation: observation,
+                    historyFallbackText: nil,
+                    maxPrecedingLength: effectiveMaxPrecedingLength
+                )
+            )
             return
         }
 
@@ -184,7 +195,8 @@ final class ContextCollector: @unchecked Sendable {
             )
             let result = ContextAssembler.assemble(
                 observation: observation,
-                historyFallbackText: historyFallbackProvider()
+                historyFallbackText: historyFallbackProvider(),
+                maxPrecedingLength: effectiveMaxPrecedingLength
             )
             completion(result)
             return
@@ -202,7 +214,8 @@ final class ContextCollector: @unchecked Sendable {
             )
             let result = ContextAssembler.assemble(
                 observation: observation,
-                historyFallbackText: historyFallbackProvider()
+                historyFallbackText: historyFallbackProvider(),
+                maxPrecedingLength: effectiveMaxPrecedingLength
             )
             completion(result)
             return
@@ -227,7 +240,8 @@ final class ContextCollector: @unchecked Sendable {
             )
             let result = ContextAssembler.assemble(
                 observation: observation,
-                historyFallbackText: historyFallbackProvider()
+                historyFallbackText: historyFallbackProvider(),
+                maxPrecedingLength: effectiveMaxPrecedingLength
             )
             completion(result)
         }
@@ -239,6 +253,7 @@ final class ContextCollector: @unchecked Sendable {
             let observation = self.performAXCollection(
                 appSnapshot: appSnapshot,
                 markedText: markedText,
+                maxPrecedingLength: effectiveMaxPrecedingLength,
                 startTime: startTime,
                 deadline: deadline
             )
@@ -247,7 +262,8 @@ final class ContextCollector: @unchecked Sendable {
             }
             let result = ContextAssembler.assemble(
                 observation: observation,
-                historyFallbackText: historyFallbackProvider()
+                historyFallbackText: historyFallbackProvider(),
+                maxPrecedingLength: effectiveMaxPrecedingLength
             )
             completion(result)
         }
@@ -302,6 +318,7 @@ final class ContextCollector: @unchecked Sendable {
     private func performAXCollection(
         appSnapshot: FrontmostAppSnapshot,
         markedText: String?,
+        maxPrecedingLength: Int,
         startTime: CFAbsoluteTime,
         deadline: CFAbsoluteTime
     ) -> ContextObservation {
@@ -400,6 +417,7 @@ final class ContextCollector: @unchecked Sendable {
         // 3. フォーカス要素（または親のテキスト入力要素）から前後テキスト用データを取得する。
         let (textObservation, usedPartialRange) = readTextObservation(
             from: inspectedChain,
+            maxPrecedingLength: maxPrecedingLength,
             deadline: deadline
         )
 
@@ -489,6 +507,7 @@ final class ContextCollector: @unchecked Sendable {
 
     private func readTextObservation(
         from chain: ElementChain,
+        maxPrecedingLength: Int,
         deadline: CFAbsoluteTime
     ) -> (AXTextObservation, Bool) {
         guard !chain.elements.isEmpty else {
@@ -496,7 +515,10 @@ final class ContextCollector: @unchecked Sendable {
         }
 
         // まずはフォーカス要素自身から取得を試みる。
-        if let selfResult = readTextFromSingleElement(chain.elements[0]) {
+        if let selfResult = readTextFromSingleElement(
+            chain.elements[0],
+            maxPrecedingLength: maxPrecedingLength
+        ) {
             // 自身で非空テキストが取れた場合、または自身がテキスト入力ロールの場合はそのまま採用する。
             let selfRole = chain.roles.first?.role
             if !selfResult.text.isEmpty || (selfRole.map { Config.allowedParentTextRoles.contains($0) } == true) {
@@ -515,7 +537,10 @@ final class ContextCollector: @unchecked Sendable {
                       Config.allowedParentTextRoles.contains(parentRole) else {
                     continue
                 }
-                if let parentResult = readTextFromSingleElement(chain.elements[index]) {
+                if let parentResult = readTextFromSingleElement(
+                    chain.elements[index],
+                    maxPrecedingLength: maxPrecedingLength
+                ) {
                     return (
                         .text(parentResult.text, selectedUTF16Range: parentResult.selectedRange),
                         parentResult.usedPartialRange
@@ -533,7 +558,10 @@ final class ContextCollector: @unchecked Sendable {
         let usedPartialRange: Bool
     }
 
-    private func readTextFromSingleElement(_ element: AXUIElement) -> SingleElementTextResult? {
+    private func readTextFromSingleElement(
+        _ element: AXUIElement,
+        maxPrecedingLength: Int
+    ) -> SingleElementTextResult? {
         let selectedRange = Self.copySelectedUTF16Range(from: element)
         let characterCount = Self.copyIntAttribute(kAXNumberOfCharactersAttribute, from: element)
 
@@ -543,7 +571,8 @@ final class ContextCollector: @unchecked Sendable {
            characterCount > ContextTextExtractor.defaultPartialFetchThreshold,
            let window = ContextTextExtractor.partialFetchWindow(
                totalUTF16Length: characterCount,
-               selectedUTF16Range: selectedRange
+               selectedUTF16Range: selectedRange,
+               maxPrecedingLength: maxPrecedingLength
            ),
            let partialText = Self.copyStringForRange(window.fetchRange, from: element) {
             return SingleElementTextResult(
@@ -554,7 +583,10 @@ final class ContextCollector: @unchecked Sendable {
         }
 
         // 通常サイズまたは部分取得非対応時は AXValue を取得する。
-        if let valueText = Self.copyStringAttribute(kAXValueAttribute, from: element) {
+        // ただし超巨大ドキュメントでは全文 IPC によるハング・タイムアウトを防ぐため安全上限で抑止する。
+        let canFallbackToAXValue = characterCount.map { $0 <= Config.maxAXValueFallbackCharacterCount } ?? true
+        if canFallbackToAXValue,
+           let valueText = Self.copyStringAttribute(kAXValueAttribute, from: element) {
             return SingleElementTextResult(
                 text: valueText,
                 selectedRange: selectedRange,
@@ -562,12 +594,13 @@ final class ContextCollector: @unchecked Sendable {
             )
         }
 
-        // 一部の Web 入力欄で AXValue が取れなくても AXNumberOfCharacters + AXStringForRange が応答するケースへの補助。
+        // 一部の Web 入力欄や超巨大ドキュメントで AXValue を避けた場合に AXNumberOfCharacters + AXStringForRange で補助取得する。
         if let characterCount, characterCount > 0 {
             if let selectedRange,
                let window = ContextTextExtractor.partialFetchWindow(
                    totalUTF16Length: characterCount,
-                   selectedUTF16Range: selectedRange
+                   selectedUTF16Range: selectedRange,
+                   maxPrecedingLength: maxPrecedingLength
                ),
                let partialText = Self.copyStringForRange(window.fetchRange, from: element) {
                 return SingleElementTextResult(
@@ -577,7 +610,7 @@ final class ContextCollector: @unchecked Sendable {
                 )
             }
 
-            let tailBudget = ContextTextExtractor.defaultMaxPrecedingLength * 4
+            let tailBudget = ContextTextExtractor.utf16FetchBudget(forCharacterLimit: maxPrecedingLength)
             let fetchStart = max(0, characterCount - tailBudget)
             let tailRange = UTF16Range(location: fetchStart, length: characterCount - fetchStart)
             if let tailText = Self.copyStringForRange(tailRange, from: element) {
