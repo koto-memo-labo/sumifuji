@@ -3,10 +3,174 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
+import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
 DEFAULT_DATASET_PATH = Path(__file__).resolve().parent / "eval_dataset.json"
+
+KATAKANA_SPAN_RE = re.compile(r"[\u30A1-\u30F6\u30FC\u30FB]+")
+KATAKANA_BODY_RE = re.compile(r"[\u30A1-\u30F6]")
+KATAKANA_STOP_WORDS = {
+    "ワタシ", "アタシ", "ワタクシ", "アナタ", "アンタ", "オマエ", "オマエタチ",
+    "コイツ", "ソイツ", "アイツ", "ドイツ", "ミンナ", "ミナサン",
+    "アソコ", "ドチラ", "コチラ", "ソチラ", "アチラ",
+    "ナニカ", "ダレカ", "ドコカ", "イツカ", "ナンデ", "ナンデモ", "ナニモ",
+    "ホント", "ホントウ", "ヤバイ", "スゴイ", "チョット", "マサカ",
+    "ヤハリ", "ヤッパ", "ヤッパリ", "タシカ", "タブン", "キット",
+    "ゼッタイ", "モチロン", "ダカラ", "ソレデ", "ソレニ", "ソレデモ",
+    "シカシ", "ケレド", "ケレドモ", "ダケド", "ナラバ", "ツマリ",
+    "サラニ", "バカリ", "クライ", "グライ", "トコロ", "コトバ",
+    "ヤメテ", "ヤメロ", "マッテ", "チガウ", "ワカル", "ワカラナイ",
+    "シラナイ", "シカタ", "ショウガナイ", "アリガトウ", "アリガト",
+    "ゴメン", "ゴメンナサイ", "スミマセン", "スイマセン",
+    "オハヨウ", "コンニチハ", "コンバンハ", "サヨウナラ", "オヤスミ",
+    "イラッシャイ", "オネガイ", "ドウゾ", "ドウモ", "ドウシテ",
+    "イツモ", "キョウ", "アシタ", "キノウ", "チクショウ", "バカタレ",
+    "ウザイ", "キモイ", "カワイイ", "カッコイイ", "オモシロイ", "ツマラナイ",
+    "ウレシイ", "カナシイ", "コワイ", "イタイ", "アツイ", "サムイ",
+    "ハヤイ", "オソイ", "オオキイ", "チイサイ", "ナガイ", "ミジカイ",
+    "タカイ", "ヒクイ", "ワルイ", "イイネ", "オッケ", "オッケー",
+    "ページ", "メニュー", "ホーム", "ウィンドウ", "ログイン", "サインイン",
+    "クリック", "コピー", "ペースト", "キャンセル", "エラー", "テスト",
+    "サンプル", "ガイド", "ヘルプ", "ノート", "ニュース", "ブログ",
+    "サイト", "アプリ", "スマホ", "パソコン", "メール", "チャット",
+    "ファイル", "フォルダ", "データ", "リスト", "リンク", "ボタン",
+    "コード", "ゲーム", "アニメ", "テレビ", "ラジオ", "ビデオ",
+    "カメラ", "ホテル", "カード", "サイズ", "タイプ", "レベル",
+    "テーマ", "カラー", "モデル", "クラス", "ルール", "ツール",
+    "チーム", "メンバー", "ユーザー", "ユーザ", "システム", "サービス",
+    "プラン", "コース", "ポイント", "ランク", "スコア", "タイム",
+    "スタート", "ストップ", "クリア", "リセット", "チェック", "セット",
+    "カット", "アップ", "ダウン", "アウト", "トップ", "ボトム",
+    "サイド", "センター", "フロント", "バック", "メイン", "タイトル",
+    "コメント", "テキスト", "メッセージ", "アドレス", "アカウント",
+    "パスワード", "プロフィール", "チャンネル", "グループ", "イベント",
+    "プロジェクト", "レポート", "ドキュメント", "スケジュール", "カレンダー",
+    "バージョン", "アップデート", "ダウンロード", "インストール", "ブラウザ",
+    "サーバー", "サーバ", "ネットワーク", "インターネット", "オンライン",
+    "オフライン", "デジタル", "メディア", "コンテンツ", "デザイン",
+    "イメージ", "スタイル", "パターン", "バランス",
+    "チャンス", "トラブル", "リスク", "コスト", "メリット", "デメリット",
+    "ベース", "ケース", "スペース", "ステップ", "ステージ",
+}
+
+
+def _has_triple_repeat(text: str) -> bool:
+    prev = None
+    run = 0
+    for ch in text:
+        if ch == prev:
+            run += 1
+            if run >= 3:
+                return True
+        else:
+            prev = ch
+            run = 1
+    return False
+
+
+def extract_katakana_terms(text: str, min_len: int = 3, max_len: int = 20) -> set[str]:
+    if not text:
+        return set()
+    normalized = unicodedata.normalize("NFC", text)
+    terms: set[str] = set()
+    for match in KATAKANA_SPAN_RE.finditer(normalized):
+        raw_span = match.group(0)
+        for group_str in re.split(r"・{2,}", raw_span.strip("・")):
+            if not group_str:
+                continue
+            parts = [p.lstrip("ー") for p in group_str.split("・")]
+            parts = [p for p in parts if p]
+            for part in parts:
+                if not (min_len <= len(part) <= max_len):
+                    continue
+                if part.startswith(("ー", "ッ")) or (len(part) == 3 and part.endswith("ッ")):
+                    continue
+                if "ーー" in part or _has_triple_repeat(part):
+                    continue
+                if len(KATAKANA_BODY_RE.findall(part)) < 2:
+                    continue
+                if part in KATAKANA_STOP_WORDS:
+                    continue
+                terms.add(part)
+            if len(parts) >= 2:
+                full = "・".join(parts)
+                if (
+                    min_len <= len(full) <= max_len
+                    and "ーー" not in full
+                    and not _has_triple_repeat(full)
+                    and len(KATAKANA_BODY_RE.findall(full)) >= 2
+                    and full not in KATAKANA_STOP_WORDS
+                    and all(
+                        not p.startswith(("ー", "ッ"))
+                        and "ーー" not in p
+                        and not _has_triple_repeat(p)
+                        and len(KATAKANA_BODY_RE.findall(p)) >= 1
+                        for p in parts
+                    )
+                ):
+                    terms.add(full)
+    return terms
+
+
+def prune_contained_terms(terms: set[str]) -> list[str]:
+    ordered = sorted(terms, key=lambda t: (-len(t), t))
+    kept: list[str] = []
+    for term in ordered:
+        if any(term in longer for longer in kept):
+            continue
+        kept.append(term)
+    return kept
+
+
+def score_katakana_reappearance(dataset, preds, ignore_trailing_period: bool = True):
+    buckets = {
+        "within_300_body": {"hit": 0, "total": 0, "sents": 0},
+        "title_only": {"hit": 0, "total": 0, "sents": 0},
+        "all_context": {"hit": 0, "total": 0, "sents": 0},
+    }
+    for item, pred in zip(dataset, preds):
+        exp = normalize_text(item["expected"], ignore_trailing_period)
+        norm_pred = normalize_text(pred, ignore_trailing_period)
+        exp_terms = extract_katakana_terms(exp)
+        if not exp_terms:
+            continue
+        prec = (item.get("preceding") or "")[-300:]
+        foll = (item.get("following") or "")[:200]
+        title = (item.get("title") or "")[:200]
+        body_terms = extract_katakana_terms(prec) | extract_katakana_terms(foll)
+        title_terms = extract_katakana_terms(title)
+
+        body_reapp = prune_contained_terms(exp_terms & body_terms)
+        title_only_reapp = prune_contained_terms((exp_terms & title_terms) - body_terms)
+        all_reapp = prune_contained_terms(exp_terms & (body_terms | title_terms))
+
+        for key, term_list in (
+            ("within_300_body", body_reapp),
+            ("title_only", title_only_reapp),
+            ("all_context", all_reapp),
+        ):
+            if term_list:
+                buckets[key]["sents"] += 1
+                for term in term_list:
+                    buckets[key]["total"] += 1
+                    if term in norm_pred:
+                        buckets[key]["hit"] += 1
+    return buckets
+
+
+def print_katakana_reappearance_summary(label: str, buckets: dict):
+    print(f"  [カタカナ再登場語正答率 ({label})]")
+    for key, title in (
+        ("within_300_body", "本文窓内(前300/後200)"),
+        ("title_only", "タイトルのみ既出"),
+        ("all_context", "文脈全体合算"),
+    ):
+        st = buckets[key]
+        rate = (st["hit"] / st["total"] * 100.0) if st["total"] else 0.0
+        print(f"    {title:<22}: {st['hit']}/{st['total']} ({rate:.1f}%) [対象文={st['sents']}]")
 
 
 def levenshtein(a: str, b: str) -> int:
@@ -363,6 +527,10 @@ def main():
             mismatches,
             show_mismatches=not args.no_mismatches,
         )
+        kata_buckets = score_katakana_reappearance(
+            dataset, preds, ignore_trailing_period=ignore_trailing_period
+        )
+        print_katakana_reappearance_summary(pred_path.name, kata_buckets)
 
     if args.compare_base and args.compare_target:
         base_path = Path(args.compare_base)
@@ -401,6 +569,27 @@ def main():
             max_examples=args.max_examples,
             show_both_wrong_diff=args.show_both_wrong_diff,
         )
+        base_kata = score_katakana_reappearance(
+            dataset, base_preds, ignore_trailing_period=ignore_trailing_period
+        )
+        target_kata = score_katakana_reappearance(
+            dataset, target_preds, ignore_trailing_period=ignore_trailing_period
+        )
+        print("\n--- カタカナ再登場語正答率 比較 ---")
+        for key, title in (
+            ("within_300_body", "本文窓内(前300/後200)"),
+            ("title_only", "タイトルのみ既出"),
+            ("all_context", "文脈全体合算"),
+        ):
+            b = base_kata[key]
+            t = target_kata[key]
+            b_rate = (b["hit"] / b["total"] * 100.0) if b["total"] else 0.0
+            t_rate = (t["hit"] / t["total"] * 100.0) if t["total"] else 0.0
+            diff = t["hit"] - b["hit"]
+            print(
+                f"  {title:<22}: Base {b['hit']}/{b['total']} ({b_rate:.1f}%) -> "
+                f"Target {t['hit']}/{t['total']} ({t_rate:.1f}%) [diff={diff:+d}, 対象文={t['sents']}]"
+            )
 
 
 if __name__ == "__main__":

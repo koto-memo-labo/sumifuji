@@ -8,6 +8,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
+import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -15,6 +17,187 @@ DEFAULT_RESULTS_PATH = (
     Path(__file__).resolve().parent / "outputs" / "longform_v1" / "longform_results.json"
 )
 DEFAULT_DATASET_PATH = Path(__file__).resolve().parent / "eval_dataset_longform_v1.json"
+
+KATAKANA_SPAN_RE = re.compile(r"[\u30A1-\u30F6\u30FC\u30FB]+")
+KATAKANA_BODY_RE = re.compile(r"[\u30A1-\u30F6]")
+KATAKANA_STOP_WORDS = {
+    "ワタシ", "アタシ", "ワタクシ", "アナタ", "アンタ", "オマエ", "オマエタチ",
+    "コイツ", "ソイツ", "アイツ", "ドイツ", "ミンナ", "ミナサン",
+    "アソコ", "ドチラ", "コチラ", "ソチラ", "アチラ",
+    "ナニカ", "ダレカ", "ドコカ", "イツカ", "ナンデ", "ナンデモ", "ナニモ",
+    "ホント", "ホントウ", "ヤバイ", "スゴイ", "チョット", "マサカ",
+    "ヤハリ", "ヤッパ", "ヤッパリ", "タシカ", "タブン", "キット",
+    "ゼッタイ", "モチロン", "ダカラ", "ソレデ", "ソレニ", "ソレデモ",
+    "シカシ", "ケレド", "ケレドモ", "ダケド", "ナラバ", "ツマリ",
+    "サラニ", "バカリ", "クライ", "グライ", "トコロ", "コトバ",
+    "ヤメテ", "ヤメロ", "マッテ", "チガウ", "ワカル", "ワカラナイ",
+    "シラナイ", "シカタ", "ショウガナイ", "アリガトウ", "アリガト",
+    "ゴメン", "ゴメンナサイ", "スミマセン", "スイマセン",
+    "オハヨウ", "コンニチハ", "コンバンハ", "サヨウナラ", "オヤスミ",
+    "イラッシャイ", "オネガイ", "ドウゾ", "ドウモ", "ドウシテ",
+    "イツモ", "キョウ", "アシタ", "キノウ", "チクショウ", "バカタレ",
+    "ウザイ", "キモイ", "カワイイ", "カッコイイ", "オモシロイ", "ツマラナイ",
+    "ウレシイ", "カナシイ", "コワイ", "イタイ", "アツイ", "サムイ",
+    "ハヤイ", "オソイ", "オオキイ", "チイサイ", "ナガイ", "ミジカイ",
+    "タカイ", "ヒクイ", "ワルイ", "イイネ", "オッケ", "オッケー",
+    "ページ", "メニュー", "ホーム", "ウィンドウ", "ログイン", "サインイン",
+    "クリック", "コピー", "ペースト", "キャンセル", "エラー", "テスト",
+    "サンプル", "ガイド", "ヘルプ", "ノート", "ニュース", "ブログ",
+    "サイト", "アプリ", "スマホ", "パソコン", "メール", "チャット",
+    "ファイル", "フォルダ", "データ", "リスト", "リンク", "ボタン",
+    "コード", "ゲーム", "アニメ", "テレビ", "ラジオ", "ビデオ",
+    "カメラ", "ホテル", "カード", "サイズ", "タイプ", "レベル",
+    "テーマ", "カラー", "モデル", "クラス", "ルール", "ツール",
+    "チーム", "メンバー", "ユーザー", "ユーザ", "システム", "サービス",
+    "プラン", "コース", "ポイント", "ランク", "スコア", "タイム",
+    "スタート", "ストップ", "クリア", "リセット", "チェック", "セット",
+    "カット", "アップ", "ダウン", "アウト", "トップ", "ボトム",
+    "サイド", "センター", "フロント", "バック", "メイン", "タイトル",
+    "コメント", "テキスト", "メッセージ", "アドレス", "アカウント",
+    "パスワード", "プロフィール", "チャンネル", "グループ", "イベント",
+    "プロジェクト", "レポート", "ドキュメント", "スケジュール", "カレンダー",
+    "バージョン", "アップデート", "ダウンロード", "インストール", "ブラウザ",
+    "サーバー", "サーバ", "ネットワーク", "インターネット", "オンライン",
+    "オフライン", "デジタル", "メディア", "コンテンツ", "デザイン",
+    "イメージ", "スタイル", "パターン", "バランス",
+    "チャンス", "トラブル", "リスク", "コスト", "メリット", "デメリット",
+    "ベース", "ケース", "スペース", "ステップ", "ステージ",
+}
+
+
+def _has_triple_repeat(text: str) -> bool:
+    prev = None
+    run = 0
+    for ch in text:
+        if ch == prev:
+            run += 1
+            if run >= 3:
+                return True
+        else:
+            prev = ch
+            run = 1
+    return False
+
+
+def extract_katakana_terms(text: str, min_len: int = 3, max_len: int = 20) -> set[str]:
+    if not text:
+        return set()
+    normalized = unicodedata.normalize("NFC", text)
+    terms: set[str] = set()
+    for match in KATAKANA_SPAN_RE.finditer(normalized):
+        raw_span = match.group(0)
+        for group_str in re.split(r"・{2,}", raw_span.strip("・")):
+            if not group_str:
+                continue
+            parts = [p.lstrip("ー") for p in group_str.split("・")]
+            parts = [p for p in parts if p]
+            for part in parts:
+                if not (min_len <= len(part) <= max_len):
+                    continue
+                if part.startswith(("ー", "ッ")) or (len(part) == 3 and part.endswith("ッ")):
+                    continue
+                if "ーー" in part or _has_triple_repeat(part):
+                    continue
+                if len(KATAKANA_BODY_RE.findall(part)) < 2:
+                    continue
+                if part in KATAKANA_STOP_WORDS:
+                    continue
+                terms.add(part)
+            if len(parts) >= 2:
+                full = "・".join(parts)
+                if (
+                    min_len <= len(full) <= max_len
+                    and "ーー" not in full
+                    and not _has_triple_repeat(full)
+                    and len(KATAKANA_BODY_RE.findall(full)) >= 2
+                    and full not in KATAKANA_STOP_WORDS
+                    and all(
+                        not p.startswith(("ー", "ッ"))
+                        and "ーー" not in p
+                        and not _has_triple_repeat(p)
+                        and len(KATAKANA_BODY_RE.findall(p)) >= 1
+                        for p in parts
+                    )
+                ):
+                    terms.add(full)
+    return terms
+
+
+def prune_contained_terms(terms: set[str]) -> list[str]:
+    ordered = sorted(terms, key=lambda t: (-len(t), t))
+    kept: list[str] = []
+    for term in ordered:
+        if any(term in longer for longer in kept):
+            continue
+        kept.append(term)
+    return kept
+
+
+def evaluate_katakana_reappearance(
+    dataset: dict,
+    pred_lookup: dict[str, str],
+    window_chars: int = 300,
+    ignore_trailing_period: bool = True,
+):
+    """
+    ドキュメント内で再登場する 3 文字以上カタカナ語（ストップワード除外）の正答率を
+    「300文字窓内」「300文字超のみ」「タイトルのみ」「窓内+タイトル」「全既出合算」に分けて集計する。
+    """
+    bucket_keys = (
+        "within_300",
+        "beyond_300_only",
+        "title_only",
+        "within_300_or_title",
+        "all_reappearing",
+    )
+    stats = {k: {"hit": 0, "total": 0, "sents": 0} for k in bucket_keys}
+
+    for doc in dataset["documents"]:
+        title_terms = extract_katakana_terms(doc.get("title") or "")
+        prior_all = ""
+        for sent in doc["sentences"]:
+            sid = sent["id"]
+            exp = normalize_text(sent["expected"], ignore_trailing_period)
+            pred = normalize_text(pred_lookup[sid], ignore_trailing_period)
+            exp_terms = extract_katakana_terms(exp)
+
+            if exp_terms:
+                win_terms = extract_katakana_terms(prior_all[-window_chars:]) if prior_all else set()
+                all_prior_terms = extract_katakana_terms(prior_all) if prior_all else set()
+
+                by_bucket = {
+                    "within_300": prune_contained_terms(exp_terms & win_terms),
+                    "beyond_300_only": prune_contained_terms((exp_terms & all_prior_terms) - win_terms),
+                    "title_only": prune_contained_terms((exp_terms & title_terms) - all_prior_terms),
+                    "within_300_or_title": prune_contained_terms(exp_terms & (win_terms | title_terms)),
+                    "all_reappearing": prune_contained_terms(exp_terms & (all_prior_terms | title_terms)),
+                }
+                for key, term_list in by_bucket.items():
+                    if term_list:
+                        stats[key]["sents"] += 1
+                        for term in term_list:
+                            stats[key]["total"] += 1
+                            if term in pred:
+                                stats[key]["hit"] += 1
+
+            prior_all += sent["expected"]
+
+    return stats
+
+
+def classify_diff_reason(expected: str, base: str, target: str) -> str:
+    """プライバシー保護のため本文を出さずに差分傾向を匿名カテゴリ分類する。"""
+    exp_kata = extract_katakana_terms(expected)
+    base_kata = extract_katakana_terms(base)
+    target_kata = extract_katakana_terms(target)
+    added_kata = target_kata - base_kata
+    if added_kata - exp_kata:
+        return "over_katakanization_or_spurious_katakana"
+    if (exp_kata & target_kata) - base_kata:
+        return "katakana_term_recovered"
+    if len(target) != len(base):
+        return "clause_boundary_or_length_shift"
+    return "other_surface_change"
 
 
 def levenshtein(a: str, b: str) -> int:
@@ -196,16 +379,146 @@ def evaluate_target_terms(dataset: dict, cond_map: dict[str, list[dict]]):
     return stats, details
 
 
+def run_pair_results_comparison(
+    dataset: dict,
+    base_results: dict,
+    target_results: dict,
+    condition_id: str,
+    ignore_trailing_period: bool,
+    anonymize: bool,
+):
+    base_map = {c["condition_id"]: c["sentences"] for c in base_results["conditions"]}
+    target_map = {c["condition_id"]: c["sentences"] for c in target_results["conditions"]}
+    base_sents = base_map[condition_id]
+    target_sents = target_map[condition_id]
+
+    genres, base_sum = summarize_condition(base_sents, ignore_trailing_period)
+    _, target_sum = summarize_condition(target_sents, ignore_trailing_period)
+    cmp_g, wins, losses, bw_diffs = compare_pair(base_sents, target_sents, ignore_trailing_period)
+
+    print(f"=== Longform Results Comparison ({condition_id}) ===")
+    print(f"Dataset: {base_results['dataset_file_name']} ({base_results['total_sentence_count']} sentences)")
+    print(
+        f"Base   dynamicKatakana={base_results.get('dynamic_katakana_enabled')} "
+        f"(title={base_results.get('dynamic_katakana_include_title')}, "
+        f"minLen={base_results.get('dynamic_katakana_min_length')}, "
+        f"val={base_results.get('dynamic_katakana_base_value')})"
+    )
+    print(
+        f"Target dynamicKatakana={target_results.get('dynamic_katakana_enabled')} "
+        f"(title={target_results.get('dynamic_katakana_include_title')}, "
+        f"minLen={target_results.get('dynamic_katakana_min_length')}, "
+        f"val={target_results.get('dynamic_katakana_base_value')})"
+    )
+
+    print("\n--- 1. Exact / CER / Latency ---")
+    for g in genres:
+        bs = base_sum[g]
+        ts = target_sum[g]
+        b_acc = (bs["exact"] / bs["total"] * 100.0) if bs["total"] else 0.0
+        t_acc = (ts["exact"] / ts["total"] * 100.0) if ts["total"] else 0.0
+        b_cer = (bs["dist"] / bs["chars"] * 100.0) if bs["chars"] else 0.0
+        t_cer = (ts["dist"] / ts["chars"] * 100.0) if ts["chars"] else 0.0
+        b_p50 = percentile(bs["latencies"], 0.50)
+        b_p95 = percentile(bs["latencies"], 0.95)
+        t_p50 = percentile(ts["latencies"], 0.50)
+        t_p95 = percentile(ts["latencies"], 0.95)
+        c = cmp_g[g]
+        print(
+            f"  {g:<8}: Exact {bs['exact']}/{bs['total']} ({b_acc:.1f}%) -> {ts['exact']}/{ts['total']} ({t_acc:.1f}%) "
+            f"[Win={c['win']}, Loss={c['loss']}, Net={c['win'] - c['loss']:+d}] | "
+            f"CER {b_cer:.2f}% -> {t_cer:.2f}% | "
+            f"p50 {b_p50:.2f}->{t_p50:.2f}ms, p95 {b_p95:.2f}->{t_p95:.2f}ms"
+        )
+
+    base_lookup = {s["id"]: s["prediction"] for s in base_sents}
+    target_lookup = {s["id"]: s["prediction"] for s in target_sents}
+    win_chars = int(base_results.get("history_window_max_characters", 300))
+    base_kata = evaluate_katakana_reappearance(
+        dataset, base_lookup, window_chars=win_chars, ignore_trailing_period=ignore_trailing_period
+    )
+    target_kata = evaluate_katakana_reappearance(
+        dataset, target_lookup, window_chars=win_chars, ignore_trailing_period=ignore_trailing_period
+    )
+
+    print(f"\n--- 2. カタカナ再登場語正答率（窓={win_chars}文字） ---")
+    for key, label in (
+        ("within_300", "300文字窓内既出"),
+        ("beyond_300_only", "300文字超のみ既出"),
+        ("title_only", "タイトルのみ既出"),
+        ("within_300_or_title", "300文字窓内+タイトル"),
+        ("all_reappearing", "全既出合算"),
+    ):
+        b = base_kata[key]
+        t = target_kata[key]
+        b_rate = (b["hit"] / b["total"] * 100.0) if b["total"] else 0.0
+        t_rate = (t["hit"] / t["total"] * 100.0) if t["total"] else 0.0
+        print(
+            f"  {label:<20}: Base {b['hit']}/{b['total']} ({b_rate:.1f}%) -> "
+            f"Target {t['hit']}/{t['total']} ({t_rate:.1f}%) [diff={t['hit'] - b['hit']:+d}, 対象文={t['sents']}]"
+        )
+
+    print(f"\n--- 3. 差分内訳 (Win={len(wins)}, Loss={len(losses)}, BW_diff={len(bw_diffs)}) ---")
+    if anonymize:
+        win_reasons = Counter(classify_diff_reason(w["expected"], w["base"], w["target"]) for w in wins)
+        loss_reasons = Counter(classify_diff_reason(l["expected"], l["base"], l["target"]) for l in losses)
+        bw_improved = sum(1 for d in bw_diffs if d["target_dist"] < d["base_dist"])
+        bw_degraded = sum(1 for d in bw_diffs if d["target_dist"] > d["base_dist"])
+        bw_equal = sum(1 for d in bw_diffs if d["target_dist"] == d["base_dist"])
+        bw_reasons = Counter(classify_diff_reason(d["expected"], d["base"], d["target"]) for d in bw_diffs)
+        print(f"  Win 匿名分類: {dict(win_reasons)}")
+        print(f"  Loss 匿名分類: {dict(loss_reasons)}")
+        print(f"  BW_diff 距離変化: 改善={bw_improved}, 悪化={bw_degraded}, 同等={bw_equal} | 分類={dict(bw_reasons)}")
+    else:
+        for label, items in (("Win", wins), ("Loss", losses)):
+            print(f"  [{label}: {len(items)}件]")
+            for it in items:
+                print(
+                    f"    - {it['id']} ({it['genre']}, dist {it['base_dist']}->{it['target_dist']}, "
+                    f"reason={classify_diff_reason(it['expected'], it['base'], it['target'])})"
+                )
+                print(f"        expected: {it['expected']}")
+                print(f"        base:     {it['base']}")
+                print(f"        target:   {it['target']}")
+        print(f"  [BW_diff: {len(bw_diffs)}件]")
+        for it in bw_diffs:
+            print(
+                f"    - {it['id']} ({it['genre']}, dist {it['base_dist']}->{it['target_dist']}, "
+                f"reason={classify_diff_reason(it['expected'], it['base'], it['target'])})"
+            )
+            print(f"        expected: {it['expected']}")
+            print(f"        base:     {it['base']}")
+            print(f"        target:   {it['target']}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="連続長文ベンチマーク集計・レポートスクリプト")
     parser.add_argument("--results", default=str(DEFAULT_RESULTS_PATH), help="longform_results.json のパス")
     parser.add_argument("--dataset", default=str(DEFAULT_DATASET_PATH), help="データセット JSON のパス")
     parser.add_argument("--strict-period", action="store_true", help="末尾句点も厳密に採点する")
+    parser.add_argument("--compare-base-results", default=None, help="比較元 longform_results.json のパス")
+    parser.add_argument("--compare-target-results", default=None, help="比較先 longform_results.json のパス")
+    parser.add_argument("--compare-condition", default="cond_b_context_off", help="2結果比較時の対象条件 ID")
+    parser.add_argument("--anonymize", action="store_true", help="本文・語彙を出さず数値と匿名分類のみ出力する")
     args = parser.parse_args()
 
     ignore_trailing_period = not args.strict_period
-    results = json.loads(Path(args.results).read_text(encoding="utf-8"))
     dataset = json.loads(Path(args.dataset).read_text(encoding="utf-8"))
+
+    if args.compare_base_results and args.compare_target_results:
+        base_results = json.loads(Path(args.compare_base_results).read_text(encoding="utf-8"))
+        target_results = json.loads(Path(args.compare_target_results).read_text(encoding="utf-8"))
+        run_pair_results_comparison(
+            dataset=dataset,
+            base_results=base_results,
+            target_results=target_results,
+            condition_id=args.compare_condition,
+            ignore_trailing_period=ignore_trailing_period,
+            anonymize=args.anonymize,
+        )
+        return
+
+    results = json.loads(Path(args.results).read_text(encoding="utf-8"))
 
     cond_map = {c["condition_id"]: c["sentences"] for c in results["conditions"]}
     cond_meta = {c["condition_id"]: c for c in results["conditions"]}
@@ -340,6 +653,33 @@ def main():
                 f"B={'OK' if h['cond_b_context_off'] else 'NG'} "
                 f"C={'OK' if h['cond_c_context_on'] else 'NG'}"
             )
+
+    # 3b. カタカナ再登場語正答率（300文字窓内 / 300文字超 / タイトル）
+    win_chars = int(results.get("history_window_max_characters", 300))
+    print(f"\n--- 3b. カタカナ再登場語正答率（窓={win_chars}文字） ---")
+    kata_by_cond = {
+        cid: evaluate_katakana_reappearance(
+            dataset,
+            {s["id"]: s["prediction"] for s in cond_map[cid]},
+            window_chars=win_chars,
+            ignore_trailing_period=ignore_trailing_period,
+        )
+        for cid in cond_order
+    }
+    for bkey, blabel in (
+        ("within_300", "300文字窓内既出"),
+        ("beyond_300_only", "300文字超のみ既出"),
+        ("title_only", "タイトルのみ既出"),
+        ("within_300_or_title", "300文字窓内+タイトル"),
+        ("all_reappearing", "全既出合算"),
+    ):
+        parts = []
+        sents_n = kata_by_cond[cond_order[0]][bkey]["sents"]
+        for cid in cond_order:
+            st = kata_by_cond[cid][bkey]
+            rate = (st["hit"] / st["total"] * 100.0) if st["total"] else 0.0
+            parts.append(f"{cid[5].upper()}={st['hit']}/{st['total']} ({rate:.1f}%)")
+        print(f"    {blabel:<20}: " + " | ".join(parts) + f" [対象文={sents_n}]")
 
     # 4. 条件 C で発火した全ケース詳細
     print("\n--- 4. 条件 C 自動リランカー発火文節 全一覧 ---")

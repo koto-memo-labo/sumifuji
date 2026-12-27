@@ -182,7 +182,39 @@ struct EvalMetricsReport: Codable, Equatable, Sendable {
     let zenzaiRightSideContext: Bool
     let zenzaiIsCPUOnly: Bool
     let clauseRerankMode: String?
+    let dynamicKatakanaEnabled: Bool?
+    let dynamicKatakanaIncludeTitle: Bool?
+    let dynamicKatakanaMinLength: Int?
+    let dynamicKatakanaBaseValue: Float?
     let modes: [EvalModeMetrics]
+
+    init(
+        datasetCaseCount: Int,
+        zenzaiModelFileName: String?,
+        zenzaiRichCandidates: Bool,
+        zenzaiInferenceLimit: Int,
+        zenzaiRightSideContext: Bool,
+        zenzaiIsCPUOnly: Bool,
+        clauseRerankMode: String?,
+        dynamicKatakanaEnabled: Bool? = nil,
+        dynamicKatakanaIncludeTitle: Bool? = nil,
+        dynamicKatakanaMinLength: Int? = nil,
+        dynamicKatakanaBaseValue: Float? = nil,
+        modes: [EvalModeMetrics]
+    ) {
+        self.datasetCaseCount = datasetCaseCount
+        self.zenzaiModelFileName = zenzaiModelFileName
+        self.zenzaiRichCandidates = zenzaiRichCandidates
+        self.zenzaiInferenceLimit = zenzaiInferenceLimit
+        self.zenzaiRightSideContext = zenzaiRightSideContext
+        self.zenzaiIsCPUOnly = zenzaiIsCPUOnly
+        self.clauseRerankMode = clauseRerankMode
+        self.dynamicKatakanaEnabled = dynamicKatakanaEnabled
+        self.dynamicKatakanaIncludeTitle = dynamicKatakanaIncludeTitle
+        self.dynamicKatakanaMinLength = dynamicKatakanaMinLength
+        self.dynamicKatakanaBaseValue = dynamicKatakanaBaseValue
+        self.modes = modes
+    }
 }
 
 /// 1 モード実行結果（書き出し用 1 行 1 問配列 + 集計メトリクス）。
@@ -199,6 +231,7 @@ enum EvalDatasetExportError: Error, Equatable, CustomStringConvertible, Sendable
     case invalidInferenceLimitSpecification(String)
     case invalidRightContextSpecification(String)
     case invalidClauseRerankSpecification(String)
+    case invalidDynamicKatakanaSpecification(key: String, raw: String)
     case invalidModelPath(String)
     case unsafeDefaultOutputOverwrite(datasetPath: String, outputDirectoryPath: String)
     case zenzaiUnavailableForRequestedModes(
@@ -224,6 +257,8 @@ enum EvalDatasetExportError: Error, Equatable, CustomStringConvertible, Sendable
             return "KOTOTYPE_EVAL_RIGHT_CONTEXT の指定が不正です: \"\(raw)\"（1 / true / 0 / false を指定してください）"
         case .invalidClauseRerankSpecification(let raw):
             return "KOTOTYPE_EVAL_CLAUSE_RERANK の指定が不正です: \"\(raw)\"（1 / true / 0 / false を指定してください）"
+        case .invalidDynamicKatakanaSpecification(let key, let raw):
+            return "\(key) の指定が不正です: \"\(raw)\""
         case .invalidModelPath(let raw):
             return "指定された GGUF モデルパスが存在しないか読み取りできません: \"\(raw)\""
         case .unsafeDefaultOutputOverwrite(let datasetPath, let outputDirectoryPath):
@@ -253,6 +288,10 @@ enum EvalDatasetExporter {
     static let inferenceLimitEnvKey = "KOTOTYPE_EVAL_INFERENCE_LIMIT"
     static let rightContextEnvKey = "KOTOTYPE_EVAL_RIGHT_CONTEXT"
     static let clauseRerankEnvKey = "KOTOTYPE_EVAL_CLAUSE_RERANK"
+    static let dynamicKatakanaEnvKey = "KOTOTYPE_EVAL_DYNAMIC_KATAKANA"
+    static let dynamicKatakanaIncludeTitleEnvKey = "KOTOTYPE_EVAL_DYNAMIC_KATAKANA_INCLUDE_TITLE"
+    static let dynamicKatakanaMinLengthEnvKey = "KOTOTYPE_EVAL_DYNAMIC_KATAKANA_MIN_LENGTH"
+    static let dynamicKatakanaValueEnvKey = "KOTOTYPE_EVAL_DYNAMIC_KATAKANA_VALUE"
     static let modelPathEnvKey = "KOTOTYPE_EVAL_MODEL_PATH"
     static let defaultLatencyWarmupSkipCount = 3
 
@@ -524,6 +563,96 @@ enum EvalDatasetExporter {
         default:
             throw EvalDatasetExportError.invalidClauseRerankSpecification(raw)
         }
+    }
+
+    /// 環境変数から評価専用の動的カタカナ辞書注入設定を解決する。
+    /// - `KOTOTYPE_EVAL_DYNAMIC_KATAKANA`: `1`/`true` → ON、`0`/`false` → OFF、未指定 → `.default`
+    /// - `KOTOTYPE_EVAL_DYNAMIC_KATAKANA_INCLUDE_TITLE`: `1`/`true` → `true`、`0`/`false` → `false`
+    /// - `KOTOTYPE_EVAL_DYNAMIC_KATAKANA_MIN_LENGTH`: `2`〜`20` の整数
+    /// - `KOTOTYPE_EVAL_DYNAMIC_KATAKANA_VALUE`: `-16.5`〜`0.0` の浮動小数点数
+    static func resolveDynamicKatakanaConfiguration(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> DynamicKatakanaVocabularyConfiguration {
+        let base = DynamicKatakanaVocabularyConfiguration.default
+
+        let isEnabled: Bool
+        if let rawEnabled = nonEmptyTrimmed(environment[dynamicKatakanaEnvKey]) {
+            switch rawEnabled.lowercased() {
+            case "1", "true":
+                isEnabled = true
+            case "0", "false":
+                isEnabled = false
+            default:
+                throw EvalDatasetExportError.invalidDynamicKatakanaSpecification(
+                    key: dynamicKatakanaEnvKey,
+                    raw: rawEnabled
+                )
+            }
+        } else {
+            isEnabled = base.isEnabled
+        }
+
+        let includeWindowTitle: Bool
+        if let rawTitle = nonEmptyTrimmed(environment[dynamicKatakanaIncludeTitleEnvKey]) {
+            switch rawTitle.lowercased() {
+            case "1", "true":
+                includeWindowTitle = true
+            case "0", "false":
+                includeWindowTitle = false
+            default:
+                throw EvalDatasetExportError.invalidDynamicKatakanaSpecification(
+                    key: dynamicKatakanaIncludeTitleEnvKey,
+                    raw: rawTitle
+                )
+            }
+        } else {
+            includeWindowTitle = base.includeWindowTitle
+        }
+
+        let minimumLength: Int
+        if let rawMinLen = nonEmptyTrimmed(environment[dynamicKatakanaMinLengthEnvKey]) {
+            guard let parsed = Int(rawMinLen),
+                  parsed >= 2,
+                  parsed <= DynamicKatakanaVocabularyConfiguration.engineMaxReadingLength else {
+                throw EvalDatasetExportError.invalidDynamicKatakanaSpecification(
+                    key: dynamicKatakanaMinLengthEnvKey,
+                    raw: rawMinLen
+                )
+            }
+            minimumLength = parsed
+        } else {
+            minimumLength = base.minimumLength
+        }
+
+        let baseEntryValue: Float
+        if let rawValue = nonEmptyTrimmed(environment[dynamicKatakanaValueEnvKey]) {
+            guard let parsed = Float(rawValue),
+                  parsed.isFinite,
+                  parsed >= DynamicKatakanaVocabularyConfiguration.minimumSafeEntryValue,
+                  parsed <= 0.0 else {
+                throw EvalDatasetExportError.invalidDynamicKatakanaSpecification(
+                    key: dynamicKatakanaValueEnvKey,
+                    raw: rawValue
+                )
+            }
+            baseEntryValue = parsed
+        } else {
+            baseEntryValue = base.baseEntryValue
+        }
+
+        return DynamicKatakanaVocabularyConfiguration(
+            isEnabled: isEnabled,
+            minimumLength: minimumLength,
+            maximumLength: base.maximumLength,
+            maxExtractedEntries: base.maxExtractedEntries,
+            maxInjectedEntries: base.maxInjectedEntries,
+            includeWindowTitle: includeWindowTitle,
+            allowHistoryFallback: base.allowHistoryFallback,
+            enableVuBaFallback: base.enableVuBaFallback,
+            enableNakaguroConcatenatedReading: base.enableNakaguroConcatenatedReading,
+            baseEntryValue: baseEntryValue,
+            shortEntryValuePenalty: base.shortEntryValuePenalty
+        )
     }
 
     /// 評価用の GGUF モデル URL を解決する。
@@ -918,6 +1047,12 @@ enum EvalDatasetExporter {
                 + "enableRightSideContext=\(report.zenzaiRightSideContext) | "
                 + "zenzaiCPUOnly=\(report.zenzaiIsCPUOnly)"
                 + (report.clauseRerankMode.map { " | clauseRerank=\($0)" } ?? "")
+                + (report.dynamicKatakanaEnabled.map { enabled in
+                    let titleFlag = report.dynamicKatakanaIncludeTitle.map { ",title=\($0)" } ?? ""
+                    let minLenFlag = report.dynamicKatakanaMinLength.map { ",minLen=\($0)" } ?? ""
+                    let valFlag = report.dynamicKatakanaBaseValue.map { String(format: ",val=%.1f", $0) } ?? ""
+                    return " | dynamicKatakana=\(enabled)\(titleFlag)\(minLenFlag)\(valFlag)"
+                } ?? "")
         )
         lines.append(
             "| Mode | Top-1 | Oracle Recall | Rank2+ Rescue (of Wrong) | "
@@ -1797,6 +1932,39 @@ struct EvalDatasetExportTests {
         }
     }
 
+    @Test("環境変数から動的カタカナ辞書評価設定を解決・検証できる")
+    func resolvesDynamicKatakanaConfigurationFromEnvironment() throws {
+        let defaultConfig = try EvalDatasetExporter.resolveDynamicKatakanaConfiguration(environment: [:])
+        #expect(defaultConfig == .default)
+
+        let enabledConfig = try EvalDatasetExporter.resolveDynamicKatakanaConfiguration(environment: [
+            EvalDatasetExporter.dynamicKatakanaEnvKey: "1",
+            EvalDatasetExporter.dynamicKatakanaIncludeTitleEnvKey: "0",
+            EvalDatasetExporter.dynamicKatakanaMinLengthEnvKey: "4",
+            EvalDatasetExporter.dynamicKatakanaValueEnvKey: "-8.5",
+        ])
+        #expect(enabledConfig.isEnabled == true)
+        #expect(enabledConfig.includeWindowTitle == false)
+        #expect(enabledConfig.minimumLength == 4)
+        #expect(enabledConfig.baseEntryValue == -8.5)
+
+        #expect(throws: EvalDatasetExportError.self) {
+            _ = try EvalDatasetExporter.resolveDynamicKatakanaConfiguration(environment: [
+                EvalDatasetExporter.dynamicKatakanaEnvKey: "maybe",
+            ])
+        }
+        #expect(throws: EvalDatasetExportError.self) {
+            _ = try EvalDatasetExporter.resolveDynamicKatakanaConfiguration(environment: [
+                EvalDatasetExporter.dynamicKatakanaMinLengthEnvKey: "1",
+            ])
+        }
+        #expect(throws: EvalDatasetExportError.self) {
+            _ = try EvalDatasetExporter.resolveDynamicKatakanaConfiguration(environment: [
+                EvalDatasetExporter.dynamicKatakanaValueEnvKey: "-20",
+            ])
+        }
+    }
+
     @Test("実辞書 Plain 変換で eval_dataset.json 全 36 問が非空・単一行で変換できる（ファイル書き出しなし）")
     func dryRunsAllDatasetEntriesWithPlainConverter() throws {
         let entries = try EvalDatasetExporter.loadDataset(
@@ -1839,6 +2007,7 @@ struct EvalDatasetExportTests {
         let resolvedModelURL = try EvalDatasetExporter.resolveModelURL(environment: environment)
         let zenzaiOverrides = try EvalDatasetExporter.resolveZenzaiOverrides(environment: environment)
         let clauseRerankMode = try EvalDatasetExporter.resolveClauseRerankMode(environment: environment)
+        let dynamicKatakanaConfig = try EvalDatasetExporter.resolveDynamicKatakanaConfiguration(environment: environment)
         let clausePostProcessor: any ClausePostProcessor = clauseRerankMode.isAutoRerankEnabled
             ? AutoRerankingClausePostProcessor()
             : NoOpClausePostProcessor()
@@ -1854,7 +2023,8 @@ struct EvalDatasetExportTests {
         let plainConverter: AzooKeyConverter? = needsPlainBase
             ? AzooKeyConverter(
                 preloadDictionary: true,
-                clausePostProcessor: clausePostProcessor
+                clausePostProcessor: clausePostProcessor,
+                dynamicKatakanaConfiguration: dynamicKatakanaConfig
             )
             : nil
         let rerankerConverter: ContextRerankingConverter? = plainConverter.map {
@@ -1878,7 +2048,8 @@ struct EvalDatasetExportTests {
             let createdZenzai = AzooKeyConverter(
                 preloadDictionary: true,
                 zenzaiConfiguration: zenzaiConfig,
-                clausePostProcessor: clausePostProcessor
+                clausePostProcessor: clausePostProcessor,
+                dynamicKatakanaConfiguration: dynamicKatakanaConfig
             )
             guard createdZenzai.warmUpZenzai() else {
                 throw EvalDatasetExportError.zenzaiWarmupFailed(modelPath: modelURL.path)
@@ -1978,6 +2149,10 @@ struct EvalDatasetExportTests {
             zenzaiRightSideContext: effectiveRightSideContext,
             zenzaiIsCPUOnly: ZenzaiBackendAvailability.isCPUOnly,
             clauseRerankMode: clauseRerankMode.usesClausesPath ? clauseRerankMode.rawValue : nil,
+            dynamicKatakanaEnabled: dynamicKatakanaConfig.isEnabled,
+            dynamicKatakanaIncludeTitle: dynamicKatakanaConfig.includeWindowTitle,
+            dynamicKatakanaMinLength: dynamicKatakanaConfig.minimumLength,
+            dynamicKatakanaBaseValue: dynamicKatakanaConfig.baseEntryValue,
             modes: collectedMetrics
         )
         _ = try EvalDatasetExporter.writeMetricsReport(

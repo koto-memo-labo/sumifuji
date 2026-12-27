@@ -10,7 +10,8 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 - **Phase 3（完了）**: 文節単位変換（`ClauseSegmenter` による初回一括文節分割、`←` / `→` 注目文節フォーカス移動とプリフェッチ再変換、`Shift + ←` / `→` 文節伸縮と残余かな再分割、`ClauseContextComposer` による前後文節の文脈合成、TSM 標準属性 `mark(forStyle:at:)` による太下線／細下線表示と候補ウィンドウ 4 段フォールバック追従、実機対応の強化）、および Step 3-3 文節自動リランク後処理基盤（`ClausePostProcessor` / `AutoRerankingClausePostProcessor`）の実装・定量評価（既定 OFF 据え置き）。
 - **Phase 3.5（完了）**: 日本語文法に則った文節区切りの改善（`ClauseSegmenter` の純粋 Swift・$O(M)$ 2 段階パイプライン：Stage 1 `mid == 17` 境界またぎ連語の S1〜S4 展開＋連結不変検証、Stage 2 B0〜B3 境界判定＋過細分化防止ガード）、300 問文節診断・Oracle 診断・リランカー再検証（既定 OFF 維持）、および実機確認（171 テスト全通過）。
 - **Phase 3.6（完了）**: Zenzai 左文脈クリーン化（`ZenzaiConfiguration.enableWindowTitleAsTopic` の既定値 `false` 化、`ContextTextExtractor.trimPreceding` への文境界・読点境界トリミング `alignToSentenceBoundary` 追加と `AzooKeyConverter.resolveZenzaiMode` 適用）、3 データセット 2×2 アブレーション実測、単体テスト拡充（176 tests in 18 suites 全通過）、および実機ビルド配置・動作確認完了。
-- **Phase 4（将来検討）**: ローカル完結のパーソナライズ学習やユーザー辞書、設定 UI 拡張の検討。
+- **Phase 4A（Step 4A-1 完了）**: 周囲テキストおよびウィンドウタイトル由来カタカナ語のステートレス・入力読みスコープ動的辞書注入（`ContextKatakanaExtractor` / `DynamicKatakanaVocabularyConfiguration`、既定 ON：`minimumLength = 3`・`maximumLength = 20`・`baseEntryValue = -10.0`・`shortEntryValuePenalty = -1.0`・`includeWindowTitle = true`・`enableVuBaFallback = true`・`enableNakaguroConcatenatedReading = false`、`AzooKeyConverter` の `NSLock` 内一時注入＋`defer` 空クリア、`InputContext.secure` 完全バイパス）。
+- **Phase 4（以降検討）**: 300 文字超の AX 取得範囲拡張（Step 4A-2）、ローカル完結のパーソナライズ学習やユーザー辞書、設定 UI 拡張の検討。
 
 ---
 
@@ -84,8 +85,13 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   - **バックグラウンド昇格**：専用キュー（`qos: .utility`）上で GGUF モデル解決 → `AzooKeyConverter(zenzaiConfiguration:)` 構築 → `warmUpZenzai()`（モデルロード＋ダミー推論による Metal シェーダ初期化＋メモ化キャッシュ清掃）を実行する。
   - **昇格完了（`promoted`）**：`ContextRerankingConverter(base: AzooKeyConverter(zenzaiConfiguration:))`（Hybrid 構成）へ自動切替し、**ロック解放後に旧フォールバック変換器への強参照を解放**して辞書メモリの二重常駐を防ぐ。
   - **フォールバック固定（`fallbackOnly`）**：Trait 未有効・モデル未配置・破損ファイル等で `warmUpZenzai()` が失敗した場合はエラーを出さず軽量リランカー単体で継続稼働する。
+- **周囲テキスト由来カタカナ語の動的辞書注入（Phase 4A Step 4A-1：`ContextKatakanaExtractor` / `AzooKeyConverter`）**:
+  - `InputContext`（カーソル直前テキスト→直後テキスト→ウィンドウタイトルの優先順）から 3〜20 文字の全角カタカナ語をステートレスに抽出し、NFC 正規化・長音トリム・単独中黒の 3 文字以上パート分割および中黒ありフル語登録・`ヴ`→バ行代替読み 1 パターン生成・反復擬音および静的ストップワード除外を行う。
+  - 今回の入力読みに部分一致する語だけへスコープ絞込（読み長降順・最大 16 件）し、`AzooKeyConverter` の `NSLock` 保護下で `KanaKanjiConverter.importDynamicUserDictionary` へ `CIDData.固有名詞.cid` / `MIDData.一般.mid`（`baseEntryValue = -10.0`・3 文字時 `-11.0`）として一時注入、変換直後に `defer` で必ず空配列 `[]` へクリアする。
+  - 入力読み不一致時は空辞書のまま維持して静的キャッシュ（`ZenzaiMemoizationCache`）を阻害せず、変換器側へ揮発性語彙バッファを持たないため別文書遷移時の残留も起きない。ディスク書き出し禁止・完全メモリ完結。
+  - `InputContext.secure`（`isSecureField == true`）時は抽出・動的辞書注入を完全にバイパスする。
 - **機密入力欄（`InputContext.secure`）の完全バイパス**:
-  - `IsSecureEventInputEnabled()` が真、またはフォーカス要素が `AXSecureTextField` の場合、文脈収集・Zenzai 推論・リランキング・文節文脈合成（`ClauseContextComposer`）・文節後処理フック（`ClausePostProcessorRunner` / `AutoRerankingClausePostProcessor`）・確定履歴記録をすべてバイパスし、文脈なしの通常辞書変換のみを実行する。
+  - `IsSecureEventInputEnabled()` が真、またはフォーカス要素が `AXSecureTextField` の場合、文脈収集・動的カタカナ辞書注入・Zenzai 推論・リランキング・文節文脈合成（`ClauseContextComposer`）・文節後処理フック（`ClausePostProcessorRunner` / `AutoRerankingClausePostProcessor`）・確定履歴記録をすべてバイパスし、文脈なしの通常辞書変換のみを実行する。
 
 ### 2.5 文脈コレクター（Chrome / Gemini アプリ対応）
 - **対象と責務分離**:
@@ -160,6 +166,7 @@ koto-type/
 │       │   │   ├── InputContext.swift        # 揮発性文脈モデル（.empty / .secure / hasSessionFollowingContext）
 │       │   │   ├── CommittedHistoryBuffer.swift # メモリ上の確定履歴フォールバック（最大 300 文字）
 │       │   │   ├── ContextTextExtractor.swift   # UTF-16 安全切り出し・文境界トリミング・部分取得ウィンドウ計算・未確定文字列剥離
+│       │   │   ├── ContextKatakanaExtractor.swift # 周囲テキスト・タイトル由来カタカナ語のステートレス抽出・スコープ絞込（Phase 4A）
 │       │   │   ├── ContextAssembler.swift       # 優先順位合成・SecureField 判定・メトリクス生成
 │       │   │   └── ClauseContextComposer.swift  # 注目文節再変換・伸縮時の前後文節文脈合成
 │       │   ├── Converter/
@@ -288,6 +295,12 @@ koto-type/
     - **`eval_dataset_longform_v1.json`（40 文）**：Exact `26/40 (65.0%) → 27/40 (67.5%)`（`tech` ジャンルがタイトル語上書き解消により `9/13 → 11/13` へ改善）。
     - **ローカル実在小説テキスト（23 文）**：Exact `5/23 (21.7%)` 維持、CER `8.24% → 7.91%`、定常 p95 レイテンシ `78.59ms → 67.60ms`。
   - 単体テスト `176 tests in 18 suites` 全通過および実機ビルド配置・動作確認完了。
+- **Phase 4A（Step 4A-1：周囲テキスト由来カタカナ語の動的辞書注入）3 データセット比較実測結果（`zenz-v3.2-small`＋右文脈 ON・`hybrid`・リランカー OFF 固定・`-c release --traits Zenzai`）**：
+  - 確定パラメータ（`isEnabled = true`, `minimumLength = 3`, `maximumLength = 20`, `baseEntryValue = -10.0`, `shortEntryValuePenalty = -1.0`, `includeWindowTitle = true`, `enableVuBaFallback = true`, `enableNakaguroConcatenatedReading = false`）と OFF の比較：
+    - **`eval_dataset_wiki_300.json`（300 問）**：Exact `215/300 (71.7%)`・CER `3.17%` 維持（Win 0 / Loss 0、カタカナ再登場語 62/62 = 100.0%、p50 `30.13→30.67ms` / p95 `50.89→50.85ms`）。
+    - **`eval_dataset_longform_v1.json`（40 文）**：Exact `27/40 (67.5%)`・CER `2.35%` 維持（Win 0 / Loss 0、カタカナ再登場語 8/8 = 100.0%、p50 `49.03→49.39ms` / p95 `74.98→76.00ms`）。
+    - **ローカル実在小説テキスト（23 文）**：Exact `5/23 (21.7%)` 維持（Loss 0、Both Wrong 内 2 件改善）、**CER `7.91% → 7.27%`（-0.64pt）**、**300 文字窓内カタカナ再登場語正答率 `2/4 (50.0%) → 4/4 (100.0%)`**（300 文字超のみ既出 `0/1`）、p50 `38.78→39.28ms` / p95 `66.39→66.46ms`。
+  - 単体テスト `189 tests in 19 suites` 全通過。
 
 ### 5.4 検証マイルストーン進捗
 1. **M1（完了）**: コアロジック単体テスト（ローマ字変換、Shift 一時英数、`Backspace` 復帰、`AzooKeyConverter` 変換、確定履歴バッファ）。
@@ -310,5 +323,7 @@ koto-type/
 7. **Phase 3.6 実装・アブレーション検証・実機確認（完了）**:
    - `ZenzaiConfiguration.enableWindowTitleAsTopic` の既定 `false` 化（`ContextRerankingConverter` の `windowTitleWeight = 2.2` は維持）と、`ContextTextExtractor.trimPreceding` への文境界・読点境界トリミング（`alignToSentenceBoundary`：Step 0〜3・残余 ≥ 4 文字・読点ドロップ ≤ 10 文字限定）実装および `AzooKeyConverter.resolveZenzaiMode` への適用
    - 3 データセット 2×2 アブレーション実測（`wiki300` `213→215/300`・CER `3.30%→3.17%`、`longform_v1` `26→27/40`・`tech` `9→11/13`、ローカル実在小説テキスト 23 文 CER `8.24%→7.91%`・p95 `78.59ms→67.60ms`）、176 tests in 18 suites 全通過、および実機ビルド配置・動作確認完了
-8. **Phase 4（次のステップ）**:
-   - ローカル完結のパーソナライズ学習やユーザー辞書、設定 UI 拡張の検討
+8. **Phase 4A（Step 4A-1 完了）**:
+   - 周囲テキストおよびウィンドウタイトル由来カタカナ語のステートレス・入力読みスコープ動的辞書注入（`ContextKatakanaExtractor`＋`AzooKeyConverter` `importDynamicUserDictionary` 一時注入・`defer` 空クリア・`InputContext.secure` 完全バイパス）を実装し、3 データセット実測（全データセット Loss 0、ローカル実在小説テキスト CER `7.91%→7.27%`・300 文字窓内カタカナ再登場語 `2/4→4/4 (100%)`・p95 増分 +1ms 未満）に基づき本番既定 ON で昇格（189 tests in 19 suites 全通過）。
+9. **Phase 4（以降検討）**:
+   - 300 文字超の AX 取得範囲拡張（Step 4A-2）、ローカル完結のパーソナライズ学習やユーザー辞書、設定 UI 拡張の検討。

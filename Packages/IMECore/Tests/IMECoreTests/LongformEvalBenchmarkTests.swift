@@ -237,6 +237,10 @@ struct LongformBenchmarkReport: Codable, Equatable, Sendable {
     let zenzaiRightSideContext: Bool
     let zenzaiMaxLeftContextLength: Int
     let zenzaiIsCPUOnly: Bool
+    let dynamicKatakanaEnabled: Bool?
+    let dynamicKatakanaIncludeTitle: Bool?
+    let dynamicKatakanaMinLength: Int?
+    let dynamicKatakanaBaseValue: Float?
     let conditions: [LongformConditionRunReport]
     let oracleCondB: LongformOracleReport
 
@@ -252,6 +256,10 @@ struct LongformBenchmarkReport: Codable, Equatable, Sendable {
         case zenzaiRightSideContext = "zenzai_right_side_context"
         case zenzaiMaxLeftContextLength = "zenzai_max_left_context_length"
         case zenzaiIsCPUOnly = "zenzai_is_cpu_only"
+        case dynamicKatakanaEnabled = "dynamic_katakana_enabled"
+        case dynamicKatakanaIncludeTitle = "dynamic_katakana_include_title"
+        case dynamicKatakanaMinLength = "dynamic_katakana_min_length"
+        case dynamicKatakanaBaseValue = "dynamic_katakana_base_value"
         case conditions
         case oracleCondB = "oracle_cond_b"
     }
@@ -1169,6 +1177,7 @@ struct LongformEvalBenchmarkTests {
         }
 
         let zenzaiOverrides = try EvalDatasetExporter.resolveZenzaiOverrides(environment: environment)
+        let dynamicKatakanaConfig = try EvalDatasetExporter.resolveDynamicKatakanaConfiguration(environment: environment)
         let zenzaiConfig = ZenzaiConfiguration(
             modelURL: modelURL,
             inferenceLimit: zenzaiOverrides.inferenceLimit,
@@ -1181,7 +1190,8 @@ struct LongformEvalBenchmarkTests {
         let baseZenzai = AzooKeyConverter(
             preloadDictionary: true,
             zenzaiConfiguration: zenzaiConfig,
-            clausePostProcessor: NoOpClausePostProcessor()
+            clausePostProcessor: NoOpClausePostProcessor(),
+            dynamicKatakanaConfiguration: dynamicKatakanaConfig
         )
         guard baseZenzai.warmUpZenzai() else {
             throw LongformEvalError.zenzaiWarmupFailed(modelFileName: modelURL.lastPathComponent)
@@ -1263,6 +1273,10 @@ struct LongformEvalBenchmarkTests {
             zenzaiRightSideContext: zenzaiConfig.enableRightSideContext,
             zenzaiMaxLeftContextLength: zenzaiConfig.maxLeftContextLength,
             zenzaiIsCPUOnly: ZenzaiBackendAvailability.isCPUOnly,
+            dynamicKatakanaEnabled: dynamicKatakanaConfig.isEnabled,
+            dynamicKatakanaIncludeTitle: dynamicKatakanaConfig.includeWindowTitle,
+            dynamicKatakanaMinLength: dynamicKatakanaConfig.minimumLength,
+            dynamicKatakanaBaseValue: dynamicKatakanaConfig.baseEntryValue,
             conditions: [execA.report, execB.report, execC.report],
             oracleCondB: oracleCondB
         )
@@ -1299,6 +1313,7 @@ struct LongformEvalBenchmarkTests {
                 + "rightContext=\(report.zenzaiRightSideContext) | "
                 + "historyMax=\(report.historyWindowMaxCharacters) | "
                 + "zenzaiLeftMax=\(report.zenzaiMaxLeftContextLength) | "
+                + "dynamicKatakana=\(dynamicKatakanaConfig.isEnabled)(title=\(dynamicKatakanaConfig.includeWindowTitle),minLen=\(dynamicKatakanaConfig.minimumLength),val=\(dynamicKatakanaConfig.baseEntryValue)) | "
                 + "output=\(reportURL.lastPathComponent)"
         )
     }

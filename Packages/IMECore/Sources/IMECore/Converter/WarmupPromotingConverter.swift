@@ -208,6 +208,7 @@ public final class WarmupPromotingConverter: ClauseAwareConverter, @unchecked Se
         preloadDictionary: Bool = true,
         rerankingConfiguration: ContextRerankingConfiguration = .default,
         clausePostProcessor: any ClausePostProcessor = NoOpClausePostProcessor(),
+        dynamicKatakanaConfiguration: DynamicKatakanaVocabularyConfiguration = .default,
         modelURLResolver: @escaping @Sendable () -> URL? = { ZenzaiModelLocator.resolveModelURL() },
         zenzaiConfigurationBuilder: @escaping @Sendable (URL) -> ZenzaiConfiguration = { ZenzaiConfiguration(modelURL: $0) },
         warmupQueue: DispatchQueue = DispatchQueue(
@@ -215,7 +216,10 @@ public final class WarmupPromotingConverter: ClauseAwareConverter, @unchecked Se
             qos: .utility
         )
     ) -> WarmupPromotingConverter {
-        let fallbackBase = AzooKeyConverter(preloadDictionary: preloadDictionary)
+        let fallbackBase = AzooKeyConverter(
+            preloadDictionary: preloadDictionary,
+            dynamicKatakanaConfiguration: dynamicKatakanaConfiguration
+        )
         let fallbackConverter = ContextRerankingConverter(
             base: fallbackBase,
             configuration: rerankingConfiguration,
@@ -233,7 +237,8 @@ public final class WarmupPromotingConverter: ClauseAwareConverter, @unchecked Se
             let zenzaiConfig = zenzaiConfigurationBuilder(modelURL)
             let zenzaiBase = AzooKeyConverter(
                 preloadDictionary: preloadDictionary,
-                zenzaiConfiguration: zenzaiConfig
+                zenzaiConfiguration: zenzaiConfig,
+                dynamicKatakanaConfiguration: dynamicKatakanaConfiguration
             )
             guard zenzaiBase.warmUpZenzai() else {
                 return nil

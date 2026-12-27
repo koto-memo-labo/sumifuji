@@ -334,4 +334,90 @@ struct AzooKeyConverterTests {
         )
         #expect(filtered == ["新しいリファクタリング", "アタラシイリファクタリング"])
     }
+
+    // MARK: - 周囲テキスト由来カタカナ語の動的辞書注入
+
+    @Test("動的辞書注入により助詞衝突する未知カタカナ造語が単一文節先頭として正しく変換・分割される")
+    func injectsDynamicKatakanaAndFixesClauseBoundaryCollapse() {
+        let reading = "しかものどんがはしった"
+        let contextWithCoinage = InputContext(
+            precedingText: "森の奥にシカモノドンが現れた。"
+        )
+
+        let disabledConverter = AzooKeyConverter(
+            preloadDictionary: true,
+            dynamicKatakanaConfiguration: .disabled
+        )
+        let enabledConverter = AzooKeyConverter(
+            preloadDictionary: true,
+            dynamicKatakanaConfiguration: .enabledDefault
+        )
+
+        let withoutInjection = disabledConverter.convertWithClauses(
+            segments: [.kana(reading)],
+            context: contextWithCoinage
+        )
+        let withInjection = enabledConverter.convertWithClauses(
+            segments: [.kana(reading)],
+            context: contextWithCoinage
+        )
+
+        let joinedWithout = withoutInjection.clauses.map(\.surface).joined()
+        let joinedWith = withInjection.clauses.map(\.surface).joined()
+
+        #expect(joinedWithout != joinedWith)
+        #expect(joinedWith.hasPrefix("シカモノドンが"))
+        #expect(withInjection.clauses.first?.surface == "シカモノドンが")
+        #expect(withInjection.clauses.first?.reading == "しかものどんが")
+        // 読み連結不変条件
+        #expect(withInjection.clauses.map(\.reading).joined() == reading)
+    }
+
+    @Test("動的辞書注入はリクエスト終了時に即座にクリアされ、別文書・文脈なし・機密入力欄・軽量辞書参照へ残留しない")
+    func clearsDynamicKatakanaAfterConversionWithoutLeakingAcrossDocumentsOrSecureFields() {
+        let reading = "しかものどんがはしった"
+        let docAContext = InputContext(precedingText: "森の奥にシカモノドンが現れた。")
+        let docBContext = InputContext(precedingText: "別の会議資料でスケジュールを確認した。")
+
+        let converter = AzooKeyConverter(
+            preloadDictionary: true,
+            dynamicKatakanaConfiguration: .enabledDefault
+        )
+        let plainConverter = AzooKeyConverter(
+            preloadDictionary: true,
+            dynamicKatakanaConfiguration: .disabled
+        )
+
+        let baselineEmpty = plainConverter.convert(reading: reading, context: .empty).first?.text
+        let baselineSecure = plainConverter.convert(reading: reading, context: .secure).first?.text
+        let baselineLookup = plainConverter.lookupDictionaryCandidates(reading: "しかものどん", maxCount: 10).map(\.text)
+
+        // 1. 文書 A で動的辞書注入を発火させる
+        let docAResult = converter.convert(reading: reading, context: docAContext).first?.text
+        #expect(docAResult?.hasPrefix("シカモノドンが") == true)
+
+        // 2. 直後に文脈なしへ遷移しても前文書の語が一切残留しない
+        let afterEmpty = converter.convert(reading: reading, context: .empty).first?.text
+        #expect(afterEmpty == baselineEmpty)
+        #expect(afterEmpty?.contains("シカモノドン") == false)
+
+        // 3. 再度文書 A で発火させた直後に別文書 B へ遷移しても残留しない
+        _ = converter.convert(reading: reading, context: docAContext)
+        let docBResult = converter.convert(reading: reading, context: docBContext).first?.text
+        #expect(docBResult == baselineEmpty)
+        #expect(docBResult?.contains("シカモノドン") == false)
+
+        // 4. 再度文書 A で発火させた直後に InputContext.secure で変換しても完全バイパス・非残留
+        _ = converter.convert(reading: reading, context: docAContext)
+        let secureResult = converter.convert(reading: reading, context: .secure).first?.text
+        #expect(secureResult == baselineSecure)
+        #expect(secureResult?.contains("シカモノドン") == false)
+
+        // 5. lookupDictionaryCandidates（文脈なしの軽量辞書参照）にも一切影響しない
+        let lookupAfter = converter.lookupDictionaryCandidates(reading: "しかものどん", maxCount: 10).map(\.text)
+        #expect(lookupAfter == baselineLookup)
+        #expect(lookupAfter.first != "シカモノドン")
+        let clauseLookupAfter = converter.lookupDictionaryCandidates(reading: reading, maxCount: 10).map(\.text)
+        #expect(!clauseLookupAfter.contains { $0.hasPrefix("シカモノドンが") })
+    }
 }

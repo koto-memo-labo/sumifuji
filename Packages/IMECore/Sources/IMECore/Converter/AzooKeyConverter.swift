@@ -16,6 +16,7 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
     private let converter: KanaKanjiConverter
     private let baseOptions: ConvertRequestOptions
     private let zenzaiConfiguration: ZenzaiConfiguration?
+    private let dynamicKatakanaConfiguration: DynamicKatakanaVocabularyConfiguration
     private let clausePostProcessor: any ClausePostProcessor
     private let maxCandidateCount: Int
     private let lock = NSLock()
@@ -25,11 +26,13 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         preloadDictionary: Bool = false,
         maxCandidateCount: Int = 10,
         zenzaiConfiguration: ZenzaiConfiguration? = nil,
-        clausePostProcessor: any ClausePostProcessor = NoOpClausePostProcessor()
+        clausePostProcessor: any ClausePostProcessor = NoOpClausePostProcessor(),
+        dynamicKatakanaConfiguration: DynamicKatakanaVocabularyConfiguration = .default
     ) {
         let clampedCount = max(1, maxCandidateCount)
         self.maxCandidateCount = clampedCount
         self.zenzaiConfiguration = zenzaiConfiguration
+        self.dynamicKatakanaConfiguration = dynamicKatakanaConfiguration
         self.clausePostProcessor = clausePostProcessor
         self.converter = KanaKanjiConverter.withDefaultDictionary(
             preloadDictionary: preloadDictionary
@@ -579,11 +582,42 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             return []
         }
 
+        let safeContext = context.isSecureField ? .secure : context
+        let dynamicElements: [DicdataElement]
+        if safeContext.isSecureField || !dynamicKatakanaConfiguration.isEnabled {
+            dynamicElements = []
+        } else {
+            let matchedEntries = ContextKatakanaExtractor.extractMatching(
+                from: safeContext,
+                forReading: reading,
+                configuration: dynamicKatakanaConfiguration
+            )
+            dynamicElements = matchedEntries.map { entry in
+                DicdataElement(
+                    word: entry.word,
+                    ruby: entry.katakanaReading,
+                    cid: CIDData.固有名詞.cid,
+                    mid: MIDData.一般.mid,
+                    value: PValue(entry.value)
+                )
+            }
+        }
+
         lock.lock()
         defer { lock.unlock() }
 
+        let injectedDynamicDictionary = !dynamicElements.isEmpty
+        if injectedDynamicDictionary {
+            converter.importDynamicUserDictionary(dynamicElements)
+        }
+        defer {
+            if injectedDynamicDictionary {
+                converter.importDynamicUserDictionary([])
+            }
+        }
+
         let requestOptions = buildRequestOptions(
-            for: context,
+            for: safeContext,
             isDisabledByRuntimeFailure: isZenzaiDisabledByRuntimeFailure
         )
         let requestedZenzai = (requestOptions.zenzaiMode != .off)
