@@ -274,6 +274,10 @@ public struct AutoRerankingClausePostProcessor: ClausePostProcessor, Equatable, 
         guard !coreReading.contains(where: { Self.internalPunctuationCharacters.contains($0) }) else {
             return nil
         }
+        // コア読みに ASCII 英数字を含む文節は英字読み・大小文字混在ノイズを抑止するためスキップ
+        guard !coreReading.unicodeScalars.contains(where: ContextLexicalScorer.isAsciiAlphanumeric) else {
+            return nil
+        }
 
         let coreOriginalSurface: String
         if trailingPunctuation.isEmpty {
@@ -303,7 +307,8 @@ public struct AutoRerankingClausePostProcessor: ClausePostProcessor, Equatable, 
             fixedAlphanumericTerms: [],
             partialTokens: originalTokens,
             allowPartialMatch: true,
-            checkTruncatedKanjiHiraganaBoundary: true
+            checkTruncatedKanjiHiraganaBoundary: true,
+            checkTwoCharKanjiCompoundBoundary: true
         )
         guard originalEvaluation.boost <= 0 else {
             return nil
@@ -346,8 +351,10 @@ public struct AutoRerankingClausePostProcessor: ClausePostProcessor, Equatable, 
                 continue
             }
 
-            // ガード 2: 未変換読み・ひらがなのみ候補・内容語 1 文字以下候補を除外
-            if candidateCore == target.coreReading || Self.isHiraganaOrNeutralOnly(candidateCore) {
+            // ガード 2: 未変換読み・ひらがなのみ候補・ASCII 大小文字差のみ候補・内容語 1 文字以下候補を除外
+            if candidateCore == target.coreReading
+                || Self.isHiraganaOrNeutralOnly(candidateCore)
+                || Self.isAsciiCaseOnlyDifference(target.coreOriginalSurface, candidateCore) {
                 continue
             }
 
@@ -394,7 +401,8 @@ public struct AutoRerankingClausePostProcessor: ClausePostProcessor, Equatable, 
                 fixedAlphanumericTerms: [],
                 partialTokens: candidateTokens,
                 allowPartialMatch: !isFullKatakana,
-                checkTruncatedKanjiHiraganaBoundary: true
+                checkTruncatedKanjiHiraganaBoundary: true,
+                checkTwoCharKanjiCompoundBoundary: true
             )
 
             // ガード 6: 高確度スコア閾値チェック（元 1 位は 0 のため boost == boostDelta）
@@ -402,22 +410,42 @@ public struct AutoRerankingClausePostProcessor: ClausePostProcessor, Equatable, 
                 continue
             }
 
-            // 任意ガード: 2 文字内容語トークンのみの部分一致に対する追加ブースト閾値
-            if let twoCharMinBoost = configuration.minimumTwoCharPartialPromotionBoost,
-               !evaluation.matchedFullText,
-               evaluation.matchedPartialCharacters <= 2,
-               evaluation.boost < twoCharMinBoost {
-                continue
+            let candidateTrailingHiragana = ContextLexicalScorer.trailingHiraganaSuffix(of: candidateCore)
+
+            // 任意ガード: 2 文字内容語の部分一致および 2 文字漢字の遠方単発全文一致に対する追加ブースト閾値
+            if let twoCharMinBoost = configuration.minimumTwoCharPartialPromotionBoost {
+                let isWeakTwoCharPartial = !evaluation.matchedFullText
+                    && evaluation.matchedPartialCharacters <= 2
+                let isDistantSingleTwoCharKanjiFullMatch = evaluation.matchedFullText
+                    && candidateProfile.contentCharCount <= 2
+                    && candidateTrailingHiragana.count <= 1
+                    && Self.hasKanjiContentOnly(candidateCore)
+                    && !evaluation.matchedFullTextWithinNearDistance
+                    && !evaluation.matchedFullTextMultipleOccurrences
+                if (isWeakTwoCharPartial || isDistantSingleTwoCharKanjiFullMatch),
+                   evaluation.boost < twoCharMinBoost {
+                    continue
+                }
             }
 
             // ガード ②-a（旧ガード 4 強化）: 末尾連続ひらがな列（付属語・活用語尾）の厳密整合チェック
             // 例外許可は以下 2 件のみ：
             //   1) 3 文字以上カタカナ固有名詞の全文一致（例: 毛得る → ケール）
-            //   2) 元 1 位が全ひらがな（内容語 0 文字）から 2 文字以上の内容語全文一致へ復元される場合（例: かすみの → 霞野）
-            let candidateTrailingHiragana = ContextLexicalScorer.trailingHiraganaSuffix(of: candidateCore)
-            let isFullHiraganaToContentFullMatch = target.originalProfile.contentCharCount == 0
-                && evaluation.matchedFullText
-                && candidateProfile.contentCharCount >= 2
+            //   2) 元 1 位が全ひらがな（内容語 0 文字）から内容語全文一致へ復元される場合
+            //      （3 文字以上内容語、または 2 文字内容語の場合は近傍 300 文字以内／タイトル／複数回出現に限定）
+            let isFullHiraganaToContentFullMatch: Bool
+            if target.originalProfile.contentCharCount == 0 && evaluation.matchedFullText {
+                if candidateProfile.contentCharCount >= 3 {
+                    isFullHiraganaToContentFullMatch = true
+                } else if candidateProfile.contentCharCount == 2 {
+                    isFullHiraganaToContentFullMatch = evaluation.matchedFullTextWithinNearDistance
+                        || evaluation.matchedFullTextMultipleOccurrences
+                } else {
+                    isFullHiraganaToContentFullMatch = false
+                }
+            } else {
+                isFullHiraganaToContentFullMatch = false
+            }
             if !target.originalTrailingHiragana.isEmpty,
                !(isFullKatakana && evaluation.matchedFullText),
                !isFullHiraganaToContentFullMatch {
@@ -546,5 +574,55 @@ public struct AutoRerankingClausePostProcessor: ClausePostProcessor, Equatable, 
             }
         }
         return true
+    }
+
+    /// テキスト内の内容語文字が漢字（`々` 含む）のみで構成され、少なくとも 1 文字の漢字を含むかを判定する。
+    internal static func hasKanjiContentOnly(_ text: String) -> Bool {
+        var hasKanji = false
+        for scalar in text.unicodeScalars {
+            if ContextLexicalScorer.isKanji(scalar) {
+                hasKanji = true
+            } else if ContextLexicalScorer.isKanjiIterationMark(scalar) {
+                continue
+            } else if ContextLexicalScorer.isContentScalar(scalar)
+                || ContextLexicalScorer.isProlongedSoundMark(scalar) {
+                return false
+            }
+        }
+        return hasKanji
+    }
+
+    /// 2 つの文字列が ASCII 英字の大小文字差のみ（それ以外のスカラは完全一致）で異なるかを判定する。
+    internal static func isAsciiCaseOnlyDifference(_ lhs: String, _ rhs: String) -> Bool {
+        guard lhs != rhs else {
+            return false
+        }
+        let lhsScalars = lhs.unicodeScalars
+        let rhsScalars = rhs.unicodeScalars
+        guard lhsScalars.count == rhsScalars.count else {
+            return false
+        }
+        var hasAsciiCaseDiff = false
+        for (l, r) in zip(lhsScalars, rhsScalars) {
+            if l == r {
+                continue
+            }
+            if ContextLexicalScorer.isAsciiLetter(l),
+               ContextLexicalScorer.isAsciiLetter(r),
+               asciiLowercasedValue(l) == asciiLowercasedValue(r) {
+                hasAsciiCaseDiff = true
+                continue
+            }
+            return false
+        }
+        return hasAsciiCaseDiff
+    }
+
+    private static func asciiLowercasedValue(_ scalar: UnicodeScalar) -> UInt32 {
+        let v = scalar.value
+        if (0x0041...0x005A).contains(v) {
+            return v + 32
+        }
+        return v
     }
 }

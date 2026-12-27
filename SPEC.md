@@ -13,7 +13,7 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 - **Phase 4A（Step 4A-1 / 4A-2 完了）**:
   - **Step 4A-1**: 周囲テキストおよびウィンドウタイトル由来カタカナ語のステートレス・入力読みスコープ動的辞書注入（`ContextKatakanaExtractor` / `DynamicKatakanaVocabularyConfiguration`、既定 ON：`minimumLength = 3`・`maximumLength = 20`・`baseEntryValue = -10.0`・`shortEntryValuePenalty = -1.0`・`includeWindowTitle = true`・`enableVuBaFallback = true`・`enableNakaguroConcatenatedReading = false`、`AzooKeyConverter` の `NSLock` 内一時注入＋`defer` 空クリア、`InputContext.secure` 完全バイパス）。
   - **Step 4A-2**: カーソル前文脈の取得幅・確定履歴フォールバック上限を 300 文字 → **2,000 文字**へ拡張（`followingText` / `windowTitle` は 200 文字据え置き）しつつ、消費層ごとの独立トリミング（Zenzai 左文脈 40 文字＋文境界、リランカー 300 文字独立維持、動的カタカナ辞書 2,000 文字・近傍優先収集による 48 枠枯渇防止）および AX 部分取得最適化（`defaultPartialFetchThreshold = 3_000`・UTF-16 倍率 2・$O(\text{limit})$ 局所スライス・10 万文字超 `AXValue` フォールバック安全弁）を実装・実機計測完了（194 テスト全通過）。
-- **Phase 4B（完了）**: 自動文節リランカー（`AutoRerankingClausePostProcessor`）の安全ガード強化（ガード ① 混ぜ書き禁止・分断サブトークン除外、ガード ② 末尾連続ひらがな列整合・形態素 CID による非サ変名詞サ変結合抑制・語尾途中切り全文一致防止・1 文字漢字単独昇格抑制・2 文字部分一致下限 `2.2`）および 3 層高速化（軽量辞書専用 `ConvertRequestOptions`・独立セッションによる `zenz?.endSession()` 回避・2-gram 事前インデックス `PreparedContextSource`・事前スキップ・同一文内重複読みキャッシュ）を実装。3 データセット検証で全 Exact Loss = 0・BW 悪化 = 0・合算 Net Exact +4・全 CER 改善を達成し、`WarmupPromotingConverter.makeDefaultHybrid` で本番既定 ON 化（走査幅 2,000 文字・`proximityFloorRatio = 0.50`・`minimumTwoCharPartialPromotionBoost = 2.2`、全文リランカー本体 `ContextRerankingConfiguration.default` は 300 文字維持）、全 201 テスト通過・実機確認完了。
+- **Phase 4B / 4B.1（完了）**: 自動文節リランカー（`AutoRerankingClausePostProcessor`）の安全ガード強化（ガード ① 混ぜ書き禁止・分断サブトークン除外、ガード ② 末尾連続ひらがな列整合・形態素 CID による非サ変名詞サ変結合抑制・語尾途中切り全文一致防止・1 文字漢字単独昇格抑制・2 文字部分一致下限 `2.2`）および 3 層高速化（軽量辞書専用 `ConvertRequestOptions`・独立セッションによる `zenz?.endSession()` 回避・2-gram 事前インデックス `PreparedContextSource`・事前スキップ・同一文内重複読みキャッシュ）を実装し、`WarmupPromotingConverter.makeDefaultHybrid` で本番既定 ON 化（走査幅 2,000 文字・`proximityFloorRatio = 0.50`・`minimumTwoCharPartialPromotionBoost = 2.2`、全文リランカー本体 `ContextRerankingConfiguration.default` は 300 文字維持）。さらに **Phase 4B.1** で多ジャンル長文検証に基づくピンポイント補強（① 全ひらがな→内容語の語尾ドロップ例外厳格化、② 2 文字漢字の複合語内部分文字列 `[漢][AB]` / `[AB][漢][漢]` 除外＋遠方単発全文一致への `2.2` 閾値整合、③ ASCII 英数字含有読みの事前スキップ＋ASCII 大小文字差のみ候補の昇格禁止）を実施。全 5 データセット（計 866 文）で **Exact Loss = 0・Win 7 / Loss 0・BW 改善 12 vs 悪化 1・構造不変条件 100%** を達成、全 204 テスト通過・実機配置完了。
 - **Phase 4C（以降検討）**: ローカル完結のユーザー辞書導線、パーソナライズ学習、設定 UI 拡張の検討。
 
 ---
@@ -74,9 +74,13 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 - **文節後処理フックと自動リランク補正（Step 3-3 基盤 / Phase 4B 安全ガード強化・高速化・本番既定 ON）**:
   - 初回一括変換→文節分割の直後に差し込める `ClausePostProcessor` プロトコルおよび安全ランナー `ClausePostProcessorRunner`（機密入力欄バイパス・読み連結不変条件フォールバック付き）を備える。
   - 具象実装 `AutoRerankingClausePostProcessor` は、本番既定設定として走査幅 `defaultMaxPrecedingScanLength = 2_000`・距離減衰下限 `defaultProximityFloorRatio = 0.50`・2 文字部分一致下限 `defaultMinimumTwoCharPartialPromotionBoost = 2.2` を採用する（全文リランカー本体の `ContextRerankingConfiguration.default` の 300 文字 / `0.90` は責務分離のため独立維持）。
-  - **安全ガード強化（Phase 4B）**：従来の事前スキップ・末尾句読点分離復元・7 重過補正ガードに加え、以下を適用する。
+  - **安全ガード強化（Phase 4B / 4B.1）**：従来の事前スキップ・末尾句読点分離復元・7 重過補正ガードに加え、以下を適用する。
     - **ガード ①（混ぜ書き・ひらがな崩れ禁止＆分断サブトークン除外）**：元 1 位より内容語文字（漢字・カタカナ・英字）が減少しひらがなが増加する劣化候補を無条件却下し、元 1 位内容語トークンの真の部分文字列となる分断サブトークンを加点対象から除外する。
-    - **ガード ②（活用語尾・品詞整合＆境界チェック）**：末尾連続ひらがな列（付属語・活用語尾）の厳密整合（3 文字以上カタカナ固有名詞全文一致および全ひらがな→2 文字以上内容語全文一致のみ例外）、形態素 CID（`ClauseMorphemeInfo` / `DicdataElement`）による非サ変名詞（一般名詞・固有名詞等）への不自然なサ変結合抑制（形態素なしスタブ時の表層フォールバック併用）、`ContextLexicalScorer` 側の日本語混在語における語尾途中切り全文一致防止、内容語 1 文字以下候補の単独昇格抑制、2 文字内容語部分一致の下限ブースト `2.2` を適用する。
+    - **ガード ②（活用語尾・品詞整合＆境界チェック）**：末尾連続ひらがな列（付属語・活用語尾）の厳密整合（3 文字以上カタカナ固有名詞全文一致、および全ひらがな→内容語全文一致の例外のみ許可）、形態素 CID（`ClauseMorphemeInfo` / `DicdataElement`）による非サ変名詞（一般名詞・固有名詞等）への不自然なサ変結合抑制（形態素なしスタブ時の表層フォールバック併用）、`ContextLexicalScorer` 側の日本語混在語における語尾途中切り全文一致防止、内容語 1 文字以下候補の単独昇格抑制、2 文字内容語部分一致の下限ブースト `2.2` を適用する。
+    - **ガード ③（Phase 4B.1 ピンポイント補強）**：
+      1. **全ひらがな→内容語の語尾ドロップ例外厳格化**：3 文字以上内容語は従来どおり許可しつつ、2 文字内容語は近傍（300 文字以内／タイトル）または複数回出現に限定し、遠方単発の 2 文字漢字による誤昇格を抑止する。
+      2. **2 文字漢字の複合語内部分文字列除外＋遠方単発全文一致の閾値整合**：`ContextLexicalScorer` の自動文節リランカー経路で、2 文字漢字の照合時に直前が漢字（`[漢][AB]`）または直後が 2 文字以上の連続漢字（`[AB][漢][漢]`）となる複合語内部分文字列を一致除外する（`霞野市`・`汐見駅` 等の接尾 1 漢字付き固有名詞は維持）。あわせて 2 文字漢字が遠方（300 文字超）の単発出現に全文一致（`matchedFullText`）した場合も `minimumTwoCharPartialPromotionBoost`（`2.2`）を要求する。
+      3. **ASCII 英数字含有読みの事前スキップ＋ASCII 大小文字差のみ昇格禁止**：`coreReading` に ASCII 英数字を含む文節は辞書引き前にスキップし、元 1 位と候補が ASCII 大小文字の差のみとなる昇格を禁止する。
   - **3 層高速化（Phase 4B）**：`AzooKeyConverter` 側に軽量辞書専用 `dictionaryLookupBaseOptions`（`specialCandidateProviders: []`, `N_best <= 6`）と `KanaKanjiConverter` 独立一時セッション（`createSession()` / `withSession` / `removeSession` による `stopComposition()`・`zenz?.endSession()` 連打回避）および形態素付き候補返却 `lookupDictionaryCandidatesWithMorphemes` を実装し、`ContextLexicalScorer` 側で揮発性 2-gram 事前インデックス `PreparedContextSource`（O(1) 事前棄却）、`AutoRerankingClausePostProcessor` 側で無内容文脈・純機能語ひらがな文節スキップ、同一文内重複読みキャッシュ（メソッドローカル・非永続）、内容語文節優先キャップを行う。
   - 差し替え時は `ConversionClause.replacingPrimarySurfaceWithAutoRerank` により元 1 位を必ず第 2 候補（インデックス 1）として保持する。Phase 4B の 3 データセット検証（セクション 5.3 参照）で全 Exact Loss = 0・BW 悪化 = 0・合算 Net Exact +4 を確認し、`WarmupPromotingConverter.makeDefaultHybrid` で**本番既定 ON** とした。
 - **Zenzai ニューラル変換統合（`AzooKeyConverter` + `ZenzaiConfiguration` / `ZenzaiModelLocator`）**:
@@ -327,7 +331,13 @@ koto-type/
     - **`eval_dataset_longform_v1.json`（40 文）**：Exact `27/40 (67.5%) → 28/40 (70.0%)`（**Win 1 / Loss 0**、BW 改善 2 / 悪化 0）、CER `2.35% → 2.16%`（**-0.19pt**）、発火 3 文 / 3 文節、読み連結 40/40・第 2 候補元 1 位保持 3/3。
     - **ローカル長文コーパス（178 文、`--anonymize` 集計）**：Exact `89/178 (50.0%) → 92/178 (51.7%)`（**Win 3 / Loss 0**、BW 改善 3 / 悪化 0）、CER `4.60% → 4.36%`（**-0.24pt**）、発火 6 文 / 7 文節、読み連結 178/178・第 2 候補元 1 位保持 7/7。
     - **走査幅アブレーション（ローカル長文 178 文、`twoCharMin = 2.2`）**：`scan=300`（Win 0 / Loss 0, BW 改善 1, CER 4.57%）→ `scan=1000`（Win 1 / Loss 0, BW 改善 3, CER 4.45%）→ `scan=2000`（**Win 3 / Loss 0, BW 改善 3, CER 4.36%**）。2-gram 事前インデックスにより 300→2,000 文字拡張の追加コスト増を約 +0.7〜+1.1ms に抑えつつ長距離同音語救済を獲得。
-  - 単体テスト `201 tests in 19 suites` 全通過、実機ビルド配置・体感確認完了。
+  - **Phase 4B.1（多ジャンル検証に基づくピンポイントガード補強）全 5 データセット再計測結果（計 866 文、外部コーパスはすべて `--anonymize` 集計）**：
+    - **`eval_dataset_wiki_300.json`（300 文）**：Exact `215/300 (71.7%)` 維持（Win 0 / Loss 0、BW 改善 0 / 悪化 0）、CER `3.17% → 3.17%`、発火 0 文 / 0 文節、読み連結 300/300。
+    - **`eval_dataset_longform_v1.json`（40 文）**：Exact `27/40 (67.5%) → 28/40 (70.0%)`（**Win 1 / Loss 0**、BW 改善 2 / 悪化 0）、CER `2.35% → 2.16%`（**-0.19pt**）、発火 3 文 / 3 文節、読み連結 40/40・第 2 候補元 1 位保持 3/3。
+    - **ローカル長文小説コーパス（178 文、`--anonymize`）**：Exact `89/178 (50.0%) → 91/178 (51.1%)`（**Win 2 / Loss 0**、BW 改善 3 / 悪化 0）、CER `4.60% → 4.45%`（**-0.15pt**）、発火 5 文 / 5 文節、読み連結 178/178・第 2 候補元 1 位保持 5/5。
+    - **現代 Web 記事コーパス（4 記事・173 文、`--anonymize`）**：Exact `111/173 (64.2%) → 112/173 (64.7%)`（**Win 1 / Loss 0**、BW 改善 1 / 悪化 1）、CER `2.16% → 2.10%`（**-0.06pt**）、カタカナ再登場語 `175/176 (99.4%) → 176/176 (100.0%)`、発火 3 文 / 3 文節、読み連結 173/173・第 2 候補元 1 位保持 3/3（Phase 4B 時点の Exact Loss 5 件を全件解消）。
+    - **フォーマル話し言葉コーパス（3 ファイル・175 文、`--anonymize`）**：Exact `86/175 (49.1%) → 89/175 (50.9%)`（**Win 3 / Loss 0**、BW 改善 6 / 悪化 0）、CER `3.25% → 3.06%`（**-0.19pt**）、カタカナ再登場語 `28/29 (96.6%) → 29/29 (100.0%)`、発火 9 文 / 10 文節、読み連結 175/175・第 2 候補元 1 位保持 10/10。
+    - **5 データセット合算（全 866 文）**：Exact `528/866 (61.0%) → 535/866 (61.8%)`（**Win 7 / Loss 0 / Net +7**）、**BW 改善 12 vs 悪化 1**、長文 4 データセットすべてで CER 改善、構造不変条件（読み連結 `866/866`・第 2 候補元 1 位保持 `21/21`）**100%**。単体テスト `204 tests in 19 suites` 全通過、実機ビルド配置完了。
 
 ### 5.4 検証マイルストーン進捗
 1. **M1（完了）**: コアロジック単体テスト（ローマ字変換、Shift 一時英数、`Backspace` 復帰、`AzooKeyConverter` 変換、確定履歴バッファ）。
@@ -353,8 +363,9 @@ koto-type/
 8. **Phase 4A（Step 4A-1 / 4A-2 完了）**:
    - **Step 4A-1**：周囲テキストおよびウィンドウタイトル由来カタカナ語のステートレス・入力読みスコープ動的辞書注入（`ContextKatakanaExtractor`＋`AzooKeyConverter` `importDynamicUserDictionary` 一時注入・`defer` 空クリア・`InputContext.secure` 完全バイパス）を実装し、3 データセット実測（全データセット Loss 0、ローカル実在小説テキスト CER `7.91%→7.27%`・300 文字窓内カタカナ再登場語 `2/4→4/4 (100%)`・p95 増分 +1ms 未満）に基づき本番既定 ON で昇格（189 tests in 19 suites 全通過）。
    - **Step 4A-2**：カーソル前文脈の取得幅および `CommittedHistoryBuffer` 上限を 300 文字 → 2,000 文字へ拡張（`followingText` / `windowTitle` は 200 文字据え置き）しつつ、層別独立トリミング（Zenzai 左文脈 40 文字＋文境界、リランカー 300 文字独立維持、動的カタカナ辞書 2,000 文字・近傍優先収集による 48 枠枯渇防止）および AX 部分取得最適化（`defaultPartialFetchThreshold = 3_000`、UTF-16 倍率 2、$O(\text{limit})$ 局所スライス、10 万文字超 `AXValue` フォールバック安全弁）を実装。ローカル長文コーパス（178 文・約 6,943 文字）で `301〜2,000 文字` 帯域カタカナ再登場語 `78.6%→100.0%`・Win 4 / Loss 0・CER `-0.19pt`、実機 `probe_context.sh` で `precedingLen=2000` 定常 `1.03〜2.29 ms`・Chrome 機密欄 `0.01〜0.04 ms` (`secureSkipped`) を確認（194 tests in 19 suites 全通過）。
-9. **Phase 4B（完了）**:
-   - 自動文節リランカー（`AutoRerankingClausePostProcessor`）の安全ガード強化（ガード ① 混ぜ書き禁止・分断サブトークン除外、ガード ② 末尾連続ひらがな列整合・形態素 CID 非サ変結合抑制・語尾途中切り全文一致防止・1 文字漢字単独抑制・2 文字部分一致下限 `2.2`）および 3 層高速化（軽量辞書専用オプション・独立セッション・2-gram 事前インデックス `PreparedContextSource`・事前スキップ・同一文内キャッシュ）を実装。
-   - 3 データセット検証で全 Exact Loss = 0・BW 悪化 = 0・合算 Net Exact +4・全 CER 改善・読み連結＆第 2 候補元 1 位保持 100% を確認し、`WarmupPromotingConverter.makeDefaultHybrid` で本番既定 ON 化（走査幅 2,000 文字・`proximityFloorRatio = 0.50`・`minimumTwoCharPartialPromotionBoost = 2.2`、全文リランカー本体は 300 文字維持）、全 201 テスト通過および実機ビルド配置・体感確認完了。
+9. **Phase 4B / 4B.1（完了）**:
+   - 自動文節リランカー（`AutoRerankingClausePostProcessor`）の安全ガード強化（ガード ① 混ぜ書き禁止・分断サブトークン除外、ガード ② 末尾連続ひらがな列整合・形態素 CID 非サ変結合抑制・語尾途中切り全文一致防止・1 文字漢字単独抑制・2 文字部分一致下限 `2.2`）および 3 層高速化（軽量辞書専用オプション・独立セッション・2-gram 事前インデックス `PreparedContextSource`・事前スキップ・同一文内キャッシュ）を実装し、`WarmupPromotingConverter.makeDefaultHybrid` で本番既定 ON 化（走査幅 2,000 文字・`proximityFloorRatio = 0.50`・`minimumTwoCharPartialPromotionBoost = 2.2`、全文リランカー本体は 300 文字維持）。
+   - **Phase 4B.1** にて多ジャンル長文検証で顕在化した 3 つの抜け穴を補強（① 全ひらがな→2 文字内容語の語尾ドロップ例外を近傍 300 文字以内／タイトル・複数回出現へ限定、② 2 文字漢字の複合語内部分文字列 `[漢][AB]` / `[AB][漢][漢]` 除外＋遠方単発全文一致への `2.2` 閾値整合、③ ASCII 英数字含有読みの事前スキップ＋ASCII 大小文字差のみ候補の昇格禁止）。
+   - 全 5 データセット（計 866 文）で **Exact Loss = 0・Win 7 / Loss 0・BW 改善 12 vs 悪化 1・構造不変条件 100%** を達成、全 204 テスト通過および実機ビルド配置完了。
 10. **Phase 4C（以降検討）**:
    - ローカル完結のユーザー辞書導線、パーソナライズ学習、設定 UI 拡張の検討。

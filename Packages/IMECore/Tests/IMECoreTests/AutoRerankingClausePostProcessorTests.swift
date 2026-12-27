@@ -716,7 +716,10 @@ struct AutoRerankingClausePostProcessorTests {
         #expect(rerankDefault.proximityFloorRatio == 0.90)
 
         // 3. 500 文字前（300 文字超・2,000 文字以内）に出現した同音語が本番既定で昇格すること
-        let longPreceding = "明日は汐見駅の時計台を見に行く。" + String(repeating: "あ", count: 500)
+        //    （単発 2 文字漢字の遠方低ブースト抑止を満たす高ブースト領域: 1,000 文字前文＋対象語＋500 文字後文）
+        let longPreceding = String(repeating: "あ", count: 1_000)
+            + "明日は汐見駅の時計台を見に行く。"
+            + String(repeating: "あ", count: 500)
         let processor = AutoRerankingClausePostProcessor()
         let longScanResult = processor.process(
             clauses: [ConversionClause(reading: "しおみ", originalSurface: "潮見")],
@@ -1241,5 +1244,254 @@ struct AutoRerankingClausePostProcessorTests {
                 EvalDatasetExporter.clauseRerankTwoCharPartialMinBoostEnvKey: "-0.1",
             ])
         }
+    }
+
+    // MARK: - 6. Phase 4B.1 ピンポイント安全ガード補強の単体テスト
+
+    @Test("Phase 4B.1 補強①: 全ひらがな→2文字漢字の遠方単発語尾ドロップを却下し、近傍・複数回・3文字以上・カタカナは許可する")
+    func enforcesStrictFullHiraganaToContentFullMatchGuard() {
+        let processor = AutoRerankingClausePostProcessor()
+
+        // 1. 遠方（300 文字超）かつ単発出現の 2 文字漢字（高ブースト領域であっても）への語尾ドロップは却下
+        let distantHighBoostSingle = String(repeating: "あ", count: 1_200)
+            + "昨日の会議で詳細を確認した。"
+            + String(repeating: "あ", count: 700)
+        let blockedHighBoost = processor.process(
+            clauses: [ConversionClause(reading: "かいぎ", originalSurface: "かいぎ")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: distantHighBoostSingle),
+                fullReading: "かいぎ",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "かいぎ": ["かいぎ", "会議"],
+                ])
+            )
+        )
+        #expect(blockedHighBoost[0].surface == "かいぎ")
+        #expect(blockedHighBoost[0].wasAutoReranked == false)
+
+        // 2. 遠方単発かつ低ブーストの 4 文字全ひらがな→2 文字漢字（kaden_012 相当）も却下
+        let distantLowBoostSingle = "画面に表示された設定を確認する。" + String(repeating: "あ", count: 590)
+        let blockedLowBoost = processor.process(
+            clauses: [ConversionClause(reading: "せってい", originalSurface: "せってい")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: distantLowBoostSingle),
+                fullReading: "せってい",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "せってい": ["せってい", "設定"],
+                ])
+            )
+        )
+        #expect(blockedLowBoost[0].surface == "せってい")
+        #expect(blockedLowBoost[0].wasAutoReranked == false)
+
+        // 3. 正当境界: 近傍（300 文字以内）の 2 文字漢字（かすみの → 霞野）は許可
+        let nearValid = processor.process(
+            clauses: [ConversionClause(reading: "かすみの", originalSurface: "かすみの")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: "霞野市の防災計画を策定した。"),
+                fullReading: "かすみの",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "かすみの": ["かすみの", "霞野"],
+                ])
+            )
+        )
+        #expect(nearValid[0].surface == "霞野")
+        #expect(nearValid[0].wasAutoReranked == true)
+
+        // 4. 正当境界: 遠方（300 文字超）でも 2 回以上出現する 2 文字漢字は許可
+        let distantMultiple = "霞野で打ち合わせを行い、再び霞野を訪れた。" + String(repeating: "あ", count: 1_500)
+        let allowedMultiple = processor.process(
+            clauses: [ConversionClause(reading: "かすみの", originalSurface: "かすみの")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: distantMultiple),
+                fullReading: "かすみの",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "かすみの": ["かすみの", "霞野"],
+                ])
+            )
+        )
+        #expect(allowedMultiple[0].surface == "霞野")
+        #expect(allowedMultiple[0].wasAutoReranked == true)
+
+        // 5. 正当境界: 遠方単発でも 3 文字以上の内容語（白樺坂）および 3 文字以上全カタカナ（ケール）は許可
+        let distantThreeChar = "夕暮れの白樺坂を歩き、ケールを買った。" + String(repeating: "あ", count: 1_200)
+        let allowedThreeChar = processor.process(
+            clauses: [
+                ConversionClause(reading: "しらかばざか", originalSurface: "しらかばざか"),
+                ConversionClause(reading: "けーる", originalSurface: "けーる"),
+            ],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: distantThreeChar),
+                fullReading: "しらかばざかけーる",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "しらかばざか": ["しらかばざか", "白樺坂"],
+                    "けーる": ["けーる", "ケール"],
+                ])
+            )
+        )
+        #expect(allowedThreeChar[0].surface == "白樺坂")
+        #expect(allowedThreeChar[0].wasAutoReranked == true)
+        #expect(allowedThreeChar[1].surface == "ケール")
+        #expect(allowedThreeChar[1].wasAutoReranked == true)
+    }
+
+    @Test("Phase 4B.1 補強②: 2文字漢字の漢字複合語内 substring 誤一致除外と遠方単発 matchedFullText 閾値整合を検証する")
+    func blocksTwoCharKanjiCompoundSubstringAndEnforcesDistantSingleFullMatchThreshold() {
+        let scorer = ContextLexicalScorer(configuration: AutoRerankingClausePostProcessorConfiguration.defaultRerankingConfiguration)
+
+        // 1. ContextLexicalScorer 単体: 3 文字以上漢字複合語の途中・末尾・4 文字複合語先頭を除外
+        let compoundSources = scorer.prepareContextSources(
+            from: InputContext(precedingText: "国立大学と帝国大学の仕様設計を確認する。")
+        )
+        for blockedTerm in ["立大", "大学", "国立", "仕様", "設計"] {
+            let eval = scorer.evaluateBoost(
+                for: blockedTerm,
+                preparedSources: compoundSources,
+                fixedAlphanumericTerms: [],
+                partialTokens: [blockedTerm],
+                allowPartialMatch: true,
+                checkTruncatedKanjiHiraganaBoundary: true,
+                checkTwoCharKanjiCompoundBoundary: true
+            )
+            #expect(eval.boost == 0, "複合語内 2 文字漢字サブストリング「\(blockedTerm)」は除外されるべき")
+        }
+
+        // 2. ContextLexicalScorer 単体: 単独 2 文字漢字および固有名詞＋1 文字接尾漢字（霞野市・汐見駅）は許可
+        let validSources = scorer.prepareContextSources(
+            from: InputContext(precedingText: "霞野市の汐見駅で原稿の校正を行った。")
+        )
+        for allowedTerm in ["霞野", "汐見", "校正"] {
+            let eval = scorer.evaluateBoost(
+                for: allowedTerm,
+                preparedSources: validSources,
+                fixedAlphanumericTerms: [],
+                partialTokens: [allowedTerm],
+                allowPartialMatch: true,
+                checkTruncatedKanjiHiraganaBoundary: true,
+                checkTwoCharKanjiCompoundBoundary: true
+            )
+            #expect(eval.boost > 0, "正当な 2 文字漢字「\(allowedTerm)」は一致すべき")
+            #expect(eval.matchedFullText == true)
+        }
+
+        // 3. AutoRerankingClausePostProcessor 経由: 複合語末尾（帝国大学→大学）の誤昇格を抑止
+        let processor = AutoRerankingClausePostProcessor()
+        let compoundSuffixBlocked = processor.process(
+            clauses: [ConversionClause(reading: "だいがく", originalSurface: "大額")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: "歴史ある帝国大学の資料を読む。"),
+                fullReading: "だいがく",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "だいがく": ["大額", "大学"],
+                ])
+            )
+        )
+        #expect(compoundSuffixBlocked[0].surface == "大額")
+        #expect(compoundSuffixBlocked[0].wasAutoReranked == false)
+
+        // 4. 遠方（300 文字超）の単発 2 文字漢字全文一致（boost < 2.2）は KK / KKH とも抑止
+        let distantLowBoost = "原稿の校正を依頼した。" + String(repeating: "あ", count: 550)
+        let blockedDistantKK = processor.process(
+            clauses: [ConversionClause(reading: "こうせい", originalSurface: "構成")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: distantLowBoost),
+                fullReading: "こうせい",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "こうせい": ["構成", "校正"],
+                ])
+            )
+        )
+        #expect(blockedDistantKK[0].surface == "構成")
+        #expect(blockedDistantKK[0].wasAutoReranked == false)
+
+        let blockedDistantKKH = processor.process(
+            clauses: [ConversionClause(reading: "こうせいを", originalSurface: "構成を")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: distantLowBoost),
+                fullReading: "こうせいを",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "こうせいを": ["構成を", "校正を"],
+                ])
+            )
+        )
+        #expect(blockedDistantKKH[0].surface == "構成を")
+        #expect(blockedDistantKKH[0].wasAutoReranked == false)
+
+        // 5. 正当境界: 近傍（300 文字以内）または遠方複数回出現の 2 文字漢字全文一致は許可
+        let nearSingle = "原稿の校正を依頼した。" + String(repeating: "あ", count: 150)
+        let allowedNear = processor.process(
+            clauses: [ConversionClause(reading: "こうせい", originalSurface: "構成")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: nearSingle),
+                fullReading: "こうせい",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "こうせい": ["構成", "校正"],
+                ])
+            )
+        )
+        #expect(allowedNear[0].surface == "校正")
+        #expect(allowedNear[0].wasAutoReranked == true)
+
+        let distantMulti = "原稿の校正を進め、その後に校正を終えた。" + String(repeating: "あ", count: 1_200)
+        let allowedDistantMulti = processor.process(
+            clauses: [ConversionClause(reading: "こうせい", originalSurface: "構成")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: distantMulti),
+                fullReading: "こうせい",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "こうせい": ["構成", "校正"],
+                ])
+            )
+        )
+        #expect(allowedDistantMulti[0].surface == "校正")
+        #expect(allowedDistantMulti[0].wasAutoReranked == true)
+    }
+
+    @Test("Phase 4B.1 補強③: ASCII 英数字含有読みのスキップと ASCII 大小文字差のみ候補の昇格禁止を検証する")
+    func blocksAsciiAlphanumericReadingsAndCaseOnlySwaps() {
+        let processor = AutoRerankingClausePostProcessor()
+
+        // 1. coreReading に ASCII 英数字を含む文節は辞書引き 0 回でスキップ（smax_048 相当）
+        let asciiReadingLookup = RecordingDictionaryLookup(responses: [
+            "ios": ["ios", "IOS", "iOS"],
+            "apiを": ["apiを", "APIを"],
+            "ver2": ["ver2", "VER2"],
+        ])
+        let asciiReadingClauses = [
+            ConversionClause(reading: "ios", originalSurface: "ios"),
+            ConversionClause(reading: "apiを", originalSurface: "apiを"),
+            ConversionClause(reading: "ver2", originalSurface: "ver2"),
+        ]
+        let asciiReadingResult = processor.process(
+            clauses: asciiReadingClauses,
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: "IOS と APIを VER2 で検証する。"),
+                fullReading: "iosapiをver2",
+                dictionaryLookup: asciiReadingLookup
+            )
+        )
+        #expect(asciiReadingResult == asciiReadingClauses)
+        #expect(asciiReadingLookup.recordedReadings.isEmpty)
+
+        // 2. かな読みであっても、元 1 位と候補が ASCII 大小文字の差のみの場合は昇格禁止
+        let caseSwapResult = processor.process(
+            clauses: [ConversionClause(reading: "あいおーえす", originalSurface: "iOS")],
+            context: ClausePostProcessingContext(
+                inputContext: InputContext(precedingText: "最新の IOS 端末をテストする。"),
+                fullReading: "あいおーえす",
+                dictionaryLookup: RecordingDictionaryLookup(responses: [
+                    "あいおーえす": ["iOS", "IOS"],
+                ])
+            )
+        )
+        #expect(caseSwapResult[0].surface == "iOS")
+        #expect(caseSwapResult[0].wasAutoReranked == false)
+
+        // 3. ヘルパー関数の直接境界検証
+        #expect(AutoRerankingClausePostProcessor.isAsciiCaseOnlyDifference("ios", "IOS") == true)
+        #expect(AutoRerankingClausePostProcessor.isAsciiCaseOnlyDifference("iOS端末", "IOS端末") == true)
+        #expect(AutoRerankingClausePostProcessor.isAsciiCaseOnlyDifference("iOS", "iOS") == false)
+        #expect(AutoRerankingClausePostProcessor.isAsciiCaseOnlyDifference("構成", "校正") == false)
+        #expect(AutoRerankingClausePostProcessor.isAsciiCaseOnlyDifference("Go", "Golang") == false)
     }
 }

@@ -93,6 +93,26 @@ internal struct ContextLexicalScorer: Sendable {
         let matchedPartialCharacters: Int
         /// 部分一致の評価対象となった固有内容語トークンの総文字数。
         let totalPartialCharacters: Int
+        /// 全文一致が近傍（直近／直後 `nearFullTextDistanceThreshold` 文字以内）またはタイトル（`uniform`）で成立したか。
+        let matchedFullTextWithinNearDistance: Bool
+        /// 全文一致が文脈ソース全体で 2 回以上成立したか（複数ソース一致または同一ソース内複数出現）。
+        let matchedFullTextMultipleOccurrences: Bool
+
+        init(
+            boost: Double,
+            matchedFullText: Bool,
+            matchedPartialCharacters: Int,
+            totalPartialCharacters: Int,
+            matchedFullTextWithinNearDistance: Bool = false,
+            matchedFullTextMultipleOccurrences: Bool = false
+        ) {
+            self.boost = boost
+            self.matchedFullText = matchedFullText
+            self.matchedPartialCharacters = matchedPartialCharacters
+            self.totalPartialCharacters = totalPartialCharacters
+            self.matchedFullTextWithinNearDistance = matchedFullTextWithinNearDistance
+            self.matchedFullTextMultipleOccurrences = matchedFullTextMultipleOccurrences
+        }
 
         /// 内容語カバー率（全文一致時は `1.0`、部分一致対象が空のときは `0.0`）。
         var contentTokenCoverage: Double {
@@ -232,7 +252,9 @@ internal struct ContextLexicalScorer: Sendable {
         fixedAlphanumericTerms: Set<String>,
         partialTokens: [String],
         allowPartialMatch: Bool,
-        checkTruncatedKanjiHiraganaBoundary: Bool = false
+        checkTruncatedKanjiHiraganaBoundary: Bool = false,
+        checkTwoCharKanjiCompoundBoundary: Bool = false,
+        nearFullTextDistanceThreshold: Int = ContextRerankingConfiguration.defaultMaxPrecedingScanLength
     ) -> BoostEvaluation {
         let prepared = sources.map(PreparedContextSource.init(source:))
         return evaluateBoost(
@@ -241,7 +263,9 @@ internal struct ContextLexicalScorer: Sendable {
             fixedAlphanumericTerms: fixedAlphanumericTerms,
             partialTokens: partialTokens,
             allowPartialMatch: allowPartialMatch,
-            checkTruncatedKanjiHiraganaBoundary: checkTruncatedKanjiHiraganaBoundary
+            checkTruncatedKanjiHiraganaBoundary: checkTruncatedKanjiHiraganaBoundary,
+            checkTwoCharKanjiCompoundBoundary: checkTwoCharKanjiCompoundBoundary,
+            nearFullTextDistanceThreshold: nearFullTextDistanceThreshold
         )
     }
 
@@ -251,7 +275,9 @@ internal struct ContextLexicalScorer: Sendable {
         fixedAlphanumericTerms: Set<String>,
         partialTokens: [String],
         allowPartialMatch: Bool,
-        checkTruncatedKanjiHiraganaBoundary: Bool = false
+        checkTruncatedKanjiHiraganaBoundary: Bool = false,
+        checkTwoCharKanjiCompoundBoundary: Bool = false,
+        nearFullTextDistanceThreshold: Int = ContextRerankingConfiguration.defaultMaxPrecedingScanLength
     ) -> BoostEvaluation {
         let totalPartialCharacters = allowPartialMatch
             ? partialTokens.reduce(0) { $0 + $1.count }
@@ -268,17 +294,29 @@ internal struct ContextLexicalScorer: Sendable {
         let canMatchFullText = !fixedAlphanumericTerms.contains(text) && isEligibleTerm(text)
         var totalBoost = 0.0
         var matchedFullText = false
+        var matchedFullTextSourceCount = 0
+        var matchedFullTextWithinNearDistance = false
+        var matchedFullTextMultipleOccurrences = false
         var matchedTokens = Set<String>()
 
         for prepared in preparedSources {
             if canMatchFullText,
-               let proximityFactor = findProximityFactor(
+               let fullMatch = findFullTextMatch(
                    of: text,
                    in: prepared,
-                   checkTruncatedKanjiHiraganaBoundary: checkTruncatedKanjiHiraganaBoundary
+                   checkTruncatedKanjiHiraganaBoundary: checkTruncatedKanjiHiraganaBoundary,
+                   checkTwoCharKanjiCompoundBoundary: checkTwoCharKanjiCompoundBoundary,
+                   nearDistanceThreshold: nearFullTextDistanceThreshold
                ) {
-                totalBoost += prepared.source.weight * proximityFactor
+                totalBoost += prepared.source.weight * fullMatch.proximityFactor
                 matchedFullText = true
+                matchedFullTextSourceCount += 1
+                if fullMatch.isWithinNearDistance {
+                    matchedFullTextWithinNearDistance = true
+                }
+                if fullMatch.hasMultipleOccurrences || matchedFullTextSourceCount >= 2 {
+                    matchedFullTextMultipleOccurrences = true
+                }
                 continue
             }
 
@@ -291,7 +329,8 @@ internal struct ContextLexicalScorer: Sendable {
                 if let proximityFactor = findProximityFactor(
                     of: token,
                     in: prepared,
-                    checkTruncatedKanjiHiraganaBoundary: false
+                    checkTruncatedKanjiHiraganaBoundary: false,
+                    checkTwoCharKanjiCompoundBoundary: checkTwoCharKanjiCompoundBoundary
                 ) {
                     weightedMatchedCharacters += Double(token.count) * proximityFactor
                     matchedTokens.insert(token)
@@ -312,7 +351,9 @@ internal struct ContextLexicalScorer: Sendable {
             boost: min(totalBoost, configuration.maxBoost),
             matchedFullText: matchedFullText,
             matchedPartialCharacters: matchedPartialCharacters,
-            totalPartialCharacters: totalPartialCharacters
+            totalPartialCharacters: totalPartialCharacters,
+            matchedFullTextWithinNearDistance: matchedFullTextWithinNearDistance,
+            matchedFullTextMultipleOccurrences: matchedFullTextMultipleOccurrences
         )
     }
 
@@ -434,10 +475,109 @@ internal struct ContextLexicalScorer: Sendable {
 
     // MARK: - 照合・近接係数・境界チェック
 
+    private struct FullTextMatchDetail {
+        let proximityFactor: Double
+        let isWithinNearDistance: Bool
+        let hasMultipleOccurrences: Bool
+    }
+
+    private func findFullTextMatch(
+        of term: String,
+        in prepared: PreparedContextSource,
+        checkTruncatedKanjiHiraganaBoundary: Bool,
+        checkTwoCharKanjiCompoundBoundary: Bool,
+        nearDistanceThreshold: Int
+    ) -> FullTextMatchDetail? {
+        let source = prepared.source
+        guard !term.isEmpty, !source.text.isEmpty, prepared.mayContain(term) else {
+            return nil
+        }
+
+        let needsLeadingAsciiBoundary = term.unicodeScalars.first.map(Self.isAsciiAlphanumeric) ?? false
+        let needsTrailingAsciiBoundary = term.unicodeScalars.last.map(Self.isAsciiAlphanumeric) ?? false
+        let needsShortKatakanaBoundary = Self.isShortKatakanaTerm(term)
+        let needsTruncatedStemBoundary = checkTruncatedKanjiHiraganaBoundary
+            && Self.isMixedKanjiHiraganaEndingWithKanji(term)
+        let needsTwoCharKanjiCompoundBoundary = checkTwoCharKanjiCompoundBoundary
+            && Self.isTwoCharKanjiTerm(term)
+
+        let searchBackwards = (source.proximity == .preferEnd)
+        let options: String.CompareOptions = searchBackwards ? [.literal, .backwards] : .literal
+
+        var searchRange = source.text.startIndex..<source.text.endIndex
+        var firstMatchRange: Range<String.Index>?
+        var hasMultipleOccurrences = false
+
+        while searchRange.lowerBound < searchRange.upperBound {
+            guard let matchRange = source.text.range(of: term, options: options, range: searchRange) else {
+                break
+            }
+
+            let asciiOK = satisfiesAsciiBoundaries(
+                matchRange,
+                in: source.text,
+                needsLeading: needsLeadingAsciiBoundary,
+                needsTrailing: needsTrailingAsciiBoundary
+            )
+            let katakanaOK = !needsShortKatakanaBoundary
+                || satisfiesKatakanaBoundaries(matchRange, in: source.text)
+            let stemBoundaryOK = !needsTruncatedStemBoundary
+                || satisfiesNonHiraganaFollowingBoundary(matchRange, in: source.text)
+            let kanjiCompoundOK = !needsTwoCharKanjiCompoundBoundary
+                || satisfiesTwoCharKanjiCompoundBoundary(matchRange, in: source.text)
+
+            if asciiOK && katakanaOK && stemBoundaryOK && kanjiCompoundOK {
+                if firstMatchRange == nil {
+                    firstMatchRange = matchRange
+                } else {
+                    hasMultipleOccurrences = true
+                    break
+                }
+            }
+
+            if searchBackwards {
+                let nextUpper = (firstMatchRange == matchRange)
+                    ? matchRange.lowerBound
+                    : (matchRange.upperBound > source.text.startIndex
+                        ? source.text.index(before: matchRange.upperBound)
+                        : source.text.startIndex)
+                if nextUpper <= source.text.startIndex {
+                    break
+                }
+                searchRange = source.text.startIndex..<nextUpper
+            } else {
+                let nextLower = (firstMatchRange == matchRange)
+                    ? matchRange.upperBound
+                    : (matchRange.lowerBound < source.text.endIndex
+                        ? source.text.index(after: matchRange.lowerBound)
+                        : source.text.endIndex)
+                if nextLower >= source.text.endIndex {
+                    break
+                }
+                searchRange = nextLower..<source.text.endIndex
+            }
+        }
+
+        guard let matchedRange = firstMatchRange else {
+            return nil
+        }
+
+        return FullTextMatchDetail(
+            proximityFactor: proximityFactor(for: matchedRange, in: source),
+            isWithinNearDistance: isWithinNearDistance(
+                matchedRange,
+                in: source,
+                threshold: max(0, nearDistanceThreshold)
+            ),
+            hasMultipleOccurrences: hasMultipleOccurrences
+        )
+    }
+
     private func findProximityFactor(
         of term: String,
         in prepared: PreparedContextSource,
-        checkTruncatedKanjiHiraganaBoundary: Bool
+        checkTruncatedKanjiHiraganaBoundary: Bool,
+        checkTwoCharKanjiCompoundBoundary: Bool = false
     ) -> Double? {
         let source = prepared.source
         guard !term.isEmpty, !source.text.isEmpty, prepared.mayContain(term) else {
@@ -449,6 +589,8 @@ internal struct ContextLexicalScorer: Sendable {
         let needsShortKatakanaBoundary = Self.isShortKatakanaTerm(term)
         let needsTruncatedStemBoundary = checkTruncatedKanjiHiraganaBoundary
             && Self.isMixedKanjiHiraganaEndingWithKanji(term)
+        let needsTwoCharKanjiCompoundBoundary = checkTwoCharKanjiCompoundBoundary
+            && Self.isTwoCharKanjiTerm(term)
 
         let searchBackwards = (source.proximity == .preferEnd)
         let options: String.CompareOptions = searchBackwards ? [.literal, .backwards] : .literal
@@ -469,8 +611,10 @@ internal struct ContextLexicalScorer: Sendable {
                 || satisfiesKatakanaBoundaries(matchRange, in: source.text)
             let stemBoundaryOK = !needsTruncatedStemBoundary
                 || satisfiesNonHiraganaFollowingBoundary(matchRange, in: source.text)
+            let kanjiCompoundOK = !needsTwoCharKanjiCompoundBoundary
+                || satisfiesTwoCharKanjiCompoundBoundary(matchRange, in: source.text)
 
-            if asciiOK && katakanaOK && stemBoundaryOK {
+            if asciiOK && katakanaOK && stemBoundaryOK && kanjiCompoundOK {
                 return proximityFactor(for: matchRange, in: source)
             }
 
@@ -490,6 +634,88 @@ internal struct ContextLexicalScorer: Sendable {
         }
 
         return nil
+    }
+
+    /// 2 文字の漢字語（`々` 含む）かを判定する。
+    internal static func isTwoCharKanjiTerm(_ term: String) -> Bool {
+        var count = 0
+        var hasKanji = false
+        for scalar in term.unicodeScalars {
+            count += 1
+            if count > 2 {
+                return false
+            }
+            if isKanji(scalar) {
+                hasKanji = true
+            } else if !isKanjiIterationMark(scalar) {
+                return false
+            }
+        }
+        return count == 2 && hasKanji
+    }
+
+    /// 2 文字漢字のマッチが 3 文字以上の漢字複合語・熟語の途中部分文字列に過ぎないかを検証する。
+    /// - 直前が漢字（`[漢][AB]` の中間・末尾サブストリング、例: `国立大学` の `立大`・`大学`）は却下。
+    /// - 直後が 2 文字以上連続する漢字（`[AB][漢][漢]` の 4 文字以上複合語先頭、例: `国立大学` の `国立`・`仕様設計` の `仕様`）も却下。
+    /// - 固有名詞＋1 文字接尾漢字（例: `霞野市`・`汐見駅` のように直前が非漢字かつ直後 1 文字のみ漢字）は許可。
+    private func satisfiesTwoCharKanjiCompoundBoundary(
+        _ range: Range<String.Index>,
+        in text: String
+    ) -> Bool {
+        if range.lowerBound > text.startIndex {
+            let previousIndex = text.index(before: range.lowerBound)
+            if let prevScalar = text[previousIndex].unicodeScalars.last,
+               Self.isKanji(prevScalar) || Self.isKanjiIterationMark(prevScalar) {
+                return false
+            }
+        }
+
+        if range.upperBound < text.endIndex,
+           let nextScalar = text[range.upperBound].unicodeScalars.first,
+           Self.isKanji(nextScalar) || Self.isKanjiIterationMark(nextScalar) {
+            let afterNextIndex = text.index(after: range.upperBound)
+            if afterNextIndex < text.endIndex,
+               let next2Scalar = text[afterNextIndex].unicodeScalars.first,
+               Self.isKanji(next2Scalar) || Self.isKanjiIterationMark(next2Scalar) {
+                return false
+            }
+        }
+
+        return true
+    }
+
+    /// マッチ位置がカーソル近傍（`threshold` 文字以内）またはタイトル（`uniform`）であるかを判定する。
+    private func isWithinNearDistance(
+        _ range: Range<String.Index>,
+        in source: ContextSource,
+        threshold: Int
+    ) -> Bool {
+        switch source.proximity {
+        case .uniform:
+            return true
+        case .preferEnd:
+            var distance = 0
+            var idx = range.upperBound
+            while idx < source.text.endIndex {
+                distance += 1
+                if distance > threshold {
+                    return false
+                }
+                idx = source.text.index(after: idx)
+            }
+            return true
+        case .preferStart:
+            var distance = 0
+            var idx = source.text.startIndex
+            while idx < range.lowerBound {
+                distance += 1
+                if distance > threshold {
+                    return false
+                }
+                idx = source.text.index(after: idx)
+            }
+            return true
+        }
     }
 
     /// 漢字とひらがなが混在し、かつ末尾が漢字で終わる語（例: `"繰り返"` のような送り仮名欠落語幹）かを判定する。
