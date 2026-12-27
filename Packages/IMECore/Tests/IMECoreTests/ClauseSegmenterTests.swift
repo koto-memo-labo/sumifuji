@@ -742,4 +742,155 @@ struct ClauseSegmenterTests {
             )
         }
     }
+
+    // MARK: - 未登録カタカナ語・入力揺れ時の過細分化防止ガード（Stage 2）
+
+    @Test("未登録カタカナ語・1文字タイプミス由来の純カタカナ短断片連続が 1 文節へ結合される")
+    func mergesConsecutiveShortPureKatakanaFragmentsIntoSingleClause() {
+        let nounCID = CIDData.一般名詞.cid
+
+        // おーけすとれーたーには → オー | ケス | トレー | ター | に | は → 1 文節
+        assertSegment(
+            data: [
+                DicdataElement(word: "オー", ruby: "オー", cid: nounCID, mid: 1, value: -6),
+                DicdataElement(word: "ケス", ruby: "ケス", cid: nounCID, mid: 1, value: -6),
+                DicdataElement(word: "トレー", ruby: "トレー", cid: nounCID, mid: 1, value: -6),
+                DicdataElement(word: "ター", ruby: "ター", cid: nounCID, mid: 1, value: -6),
+                DicdataElement(word: "に", ruby: "ニ", cid: 151, mid: 1, value: -2),
+                DicdataElement(word: "は", ruby: "ハ", cid: 261, mid: 1, value: -2),
+            ],
+            inputReading: "おーけすとれーたーには",
+            expectedSurfaces: ["オーケストレーターには"]
+        )
+
+        // とーくないざーには → トーク | ナイ | ザー | に | は → 1 文節
+        assertSegment(
+            data: [
+                DicdataElement(word: "トーク", ruby: "トーク", cid: nounCID, mid: 1, value: -6),
+                DicdataElement(word: "ナイ", ruby: "ナイ", cid: nounCID, mid: 1, value: -6),
+                DicdataElement(word: "ザー", ruby: "ザー", cid: nounCID, mid: 1, value: -6),
+                DicdataElement(word: "に", ruby: "ニ", cid: 151, mid: 1, value: -2),
+                DicdataElement(word: "は", ruby: "ハ", cid: 261, mid: 1, value: -2),
+            ],
+            inputReading: "とーくないざーには",
+            expectedSurfaces: ["トークナイザーには"]
+        )
+
+        // でぃすぱっちゃーには → 短断片分割（ディス | パッ | チャー | に | は）→ 1 文節
+        assertSegment(
+            data: [
+                DicdataElement(word: "ディス", ruby: "ディス", cid: nounCID, mid: 1, value: -6),
+                DicdataElement(word: "パッ", ruby: "パッ", cid: nounCID, mid: 1, value: -6),
+                DicdataElement(word: "チャー", ruby: "チャー", cid: nounCID, mid: 1, value: -6),
+                DicdataElement(word: "に", ruby: "ニ", cid: 151, mid: 1, value: -2),
+                DicdataElement(word: "は", ruby: "ハ", cid: 261, mid: 1, value: -2),
+            ],
+            inputReading: "でぃすぱっちゃーには",
+            expectedSurfaces: ["ディスパッチャーには"]
+        )
+
+        // でぃすぱっちゃーには → 条件 (a) 小書きカタカナ「ッ」先頭（4文字 + 4文字）でも 1 文節へ結合
+        assertSegment(
+            data: [
+                DicdataElement(word: "ディスパ", ruby: "ディスパ", cid: nounCID, mid: 1, value: -6),
+                DicdataElement(word: "ッチャー", ruby: "ッチャー", cid: nounCID, mid: 1, value: -6),
+                DicdataElement(word: "に", ruby: "ニ", cid: 151, mid: 1, value: -2),
+                DicdataElement(word: "は", ruby: "ハ", cid: 261, mid: 1, value: -2),
+            ],
+            inputReading: "でぃすぱっちゃーには",
+            expectedSurfaces: ["ディスパッチャーには"]
+        )
+
+        // 条件 (a) 長音「ー」先頭（4文字 + 3文字）でも 1 文節へ結合
+        assertSegment(
+            data: [
+                DicdataElement(word: "コンピュ", ruby: "コンピュ", cid: nounCID, mid: 1, value: -6),
+                DicdataElement(word: "ーター", ruby: "ーター", cid: nounCID, mid: 1, value: -6),
+            ],
+            inputReading: "こんぴゅーたー",
+            expectedSurfaces: ["コンピューター"]
+        )
+
+        // こんばにおん（1文字タイプミス）→ コン | バニ | オン → 1 文節
+        assertSegment(
+            data: [
+                DicdataElement(word: "コン", ruby: "コン", cid: nounCID, mid: 1, value: -6),
+                DicdataElement(word: "バニ", ruby: "バニ", cid: nounCID, mid: 1, value: -6),
+                DicdataElement(word: "オン", ruby: "オン", cid: nounCID, mid: 1, value: -6),
+            ],
+            inputReading: "こんばにおん",
+            expectedSurfaces: ["コンバニオン"]
+        )
+    }
+
+    @Test("3文字以上同士の自然なカタカナ2語分割および非対象境界は従来どおり維持される")
+    func preservesNaturalMultiWordKatakanaSplitAndGuardConditions() {
+        let nounCID = CIDData.一般名詞.cid
+
+        // ですくとっぷこんぱにおんには → デスクトップ | コンパニオンには（2文節を維持）
+        let companionData = [
+            DicdataElement(word: "デスクトップ", ruby: "デスクトップ", cid: nounCID, mid: 1, value: -5),
+            DicdataElement(word: "コンパニオン", ruby: "コンパニオン", cid: nounCID, mid: 1, value: -5),
+            DicdataElement(word: "に", ruby: "ニ", cid: 151, mid: 1, value: -2),
+            DicdataElement(word: "は", ruby: "ハ", cid: 261, mid: 1, value: -2),
+        ]
+        let companionClauses = ClauseSegmenter.segment(
+            data: companionData,
+            candidateText: companionData.map(\.word).joined(),
+            inputReading: "ですくとっぷこんぱにおんには"
+        )
+        #expect(companionClauses.map(\.surface) == ["デスクトップ", "コンパニオンには"])
+        #expect(companionClauses.map(\.reading) == ["ですくとっぷ", "こんぱにおんには"])
+
+        // デスクトップ | アプリ（6文字 + 3文字）→ 2文節を維持
+        assertSegment(
+            data: [
+                DicdataElement(word: "デスクトップ", ruby: "デスクトップ", cid: nounCID, mid: 1, value: -5),
+                DicdataElement(word: "アプリ", ruby: "アプリ", cid: nounCID, mid: 1, value: -5),
+            ],
+            inputReading: "ですくとっぷあぷり",
+            expectedSurfaces: ["デスクトップ", "アプリ"]
+        )
+
+        // コンテキスト | ウィンドウ（6文字 + 5文字）→ 2文節を維持
+        assertSegment(
+            data: [
+                DicdataElement(word: "コンテキスト", ruby: "コンテキスト", cid: nounCID, mid: 1, value: -5),
+                DicdataElement(word: "ウィンドウ", ruby: "ウィンドウ", cid: nounCID, mid: 1, value: -5),
+            ],
+            inputReading: "こんてきすとうぃんどう",
+            expectedSurfaces: ["コンテキスト", "ウィンドウ"]
+        )
+
+        // 非カタカナ（漢字）と 2 文字カタカナの境界は結合しない
+        assertSegment(
+            data: [
+                DicdataElement(word: "設定", ruby: "セッテイ", cid: nounCID, mid: 1, value: -5),
+                DicdataElement(word: "タブ", ruby: "タブ", cid: nounCID, mid: 1, value: -5),
+            ],
+            inputReading: "せっていたぶ",
+            expectedSurfaces: ["設定", "タブ"]
+        )
+
+        // word != ruby のカタカナ境界は結合しない
+        assertSegment(
+            data: [
+                DicdataElement(word: "オー", ruby: "オウ", cid: nounCID, mid: 1, value: -5),
+                DicdataElement(word: "ケス", ruby: "ケス", cid: nounCID, mid: 1, value: -5),
+            ],
+            inputReading: "おうけす",
+            expectedSurfaces: ["オー", "ケス"]
+        )
+
+        // Stage 1 展開由来の forceCutBefore を持つトークン境界は結合しない
+        assertSegment(
+            data: [
+                DicdataElement(word: "テスト", ruby: "テスト", cid: nounCID, mid: 1, value: -5),
+                DicdataElement(word: "のタブ", ruby: "ノタブ", lcid: 368, rcid: nounCID, mid: 17, value: -8),
+                DicdataElement(word: "一覧", ruby: "イチラン", cid: nounCID, mid: 1, value: -5),
+            ],
+            inputReading: "てすとのたぶいちらん",
+            expectedSurfaces: ["テストの", "タブ", "一覧"]
+        )
+    }
 }

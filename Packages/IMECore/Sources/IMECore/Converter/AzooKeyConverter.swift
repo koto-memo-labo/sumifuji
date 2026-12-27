@@ -178,7 +178,8 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         context: InputContext = .empty
     ) -> InitialConversionResult {
         let safeContext = context.isSecureField ? .secure : context
-        let segmentedCandidates = convertWithSegmentedCandidates(segments: segments, context: safeContext)
+        let segmentedOutput = convertWithSegmentedCandidatesOutput(segments: segments, context: safeContext)
+        let segmentedCandidates = segmentedOutput.candidates
         guard let primary = segmentedCandidates.first else {
             return InitialConversionResult(clauses: [], fullCandidates: [])
         }
@@ -186,10 +187,25 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         let fullCandidates = segmentedCandidates.map(\.candidate)
         var resolvedClauses = primary.clauses
         if resolvedClauses.count == 1, resolvedClauses[0].kind == .kana {
+            let clauseCandidates: [ConversionCandidate]
+            if segmentedOutput.usedZenzai {
+                let dictionaryCandidates = lookupDictionaryCandidates(
+                    reading: resolvedClauses[0].reading,
+                    maxCount: maxCandidateCount
+                )
+                clauseCandidates = Self.mergeSupplementaryCandidates(
+                    primary: fullCandidates,
+                    supplementary: dictionaryCandidates,
+                    reading: resolvedClauses[0].reading,
+                    maxCount: maxCandidateCount
+                )
+            } else {
+                clauseCandidates = fullCandidates
+            }
             resolvedClauses[0] = ClauseSegmenter.makeFallbackSingleClause(
                 reading: resolvedClauses[0].reading,
                 surface: resolvedClauses[0].originalSurface,
-                fullCandidates: fullCandidates
+                fullCandidates: clauseCandidates
             )
         }
 
@@ -201,6 +217,84 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             dictionaryLookup: self
         )
         return InitialConversionResult(clauses: postProcessed, fullCandidates: fullCandidates)
+    }
+
+    /// 注目文節の単一かな読みを合成済み文脈で再変換する。
+    /// Zenzai ON（`requestRichCandidates == false`）時は候補数が 2〜3 件へ枯渇しやすいため、
+    /// Zenzai 結果の後ろに軽量辞書専用セッション（`lookupDictionaryCandidates`）の候補を重複排除して追加する。
+    public func reconvertClause(
+        reading: String,
+        context: InputContext = .empty
+    ) -> [ConversionCandidate] {
+        guard !reading.isEmpty else {
+            return []
+        }
+
+        let safeContext = context.isSecureField ? .secure : context
+        let rawResult = convertKanaRawCandidatesWithZenzaiStatus(reading, context: safeContext)
+        let primaryTexts: [String]
+        if rawResult.candidates.isEmpty {
+            primaryTexts = Self.fallbackFullTexts(for: reading, maxCount: maxCandidateCount)
+        } else {
+            primaryTexts = rawResult.candidates.map(\.text)
+        }
+
+        guard rawResult.usedZenzai else {
+            return buildCandidateList(from: primaryTexts, fallbackReading: reading)
+        }
+
+        let primaryCandidates = primaryTexts.map { ConversionCandidate(text: $0, reading: reading) }
+        let dictionaryCandidates = lookupDictionaryCandidates(
+            reading: reading,
+            maxCount: maxCandidateCount
+        )
+        return Self.mergeSupplementaryCandidates(
+            primary: primaryCandidates,
+            supplementary: dictionaryCandidates,
+            reading: reading,
+            maxCount: maxCandidateCount
+        )
+    }
+
+    /// プライマリ候補（Zenzai 結果等）の後ろに補助候補（軽量辞書候補等）を重複排除して結合する。
+    /// - プライマリ候補の順序（特に先頭の 1 位）は一切変更しない。
+    /// - `maxCount` 上限内へ収めつつ、元の未変換読み `reading` もフォールバック候補として選択可能に保つ。
+    internal static func mergeSupplementaryCandidates(
+        primary: [ConversionCandidate],
+        supplementary: [ConversionCandidate],
+        reading: String,
+        maxCount: Int
+    ) -> [ConversionCandidate] {
+        let effectiveLimit = max(1, maxCount)
+        var merged: [ConversionCandidate] = []
+        merged.reserveCapacity(min(effectiveLimit + 1, primary.count + supplementary.count + 1))
+        var seen = Set<String>()
+
+        func appendCandidate(_ candidate: ConversionCandidate) -> Bool {
+            guard !candidate.text.isEmpty, seen.insert(candidate.text).inserted else {
+                return false
+            }
+            merged.append(ConversionCandidate(text: candidate.text, reading: reading))
+            return merged.count >= effectiveLimit
+        }
+
+        for candidate in primary {
+            if appendCandidate(candidate) {
+                break
+            }
+        }
+        if merged.count < effectiveLimit {
+            for candidate in supplementary {
+                if appendCandidate(candidate) {
+                    break
+                }
+            }
+        }
+
+        if !reading.isEmpty, seen.insert(reading).inserted {
+            merged.append(ConversionCandidate(text: reading, reading: reading))
+        }
+        return merged
     }
 
     /// 軽量辞書（Zenzai オフ・文脈なし）で単文節の同音候補を取得する（Step 3-3 / Phase 4B 後処理フック用）。
@@ -289,14 +383,18 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         return results
     }
 
-    /// 全文候補とそれぞれに対応する文節列を生成する（`ContextRerankingConverter` のリランク連携用）。
-    internal func convertWithSegmentedCandidates(
+    internal var candidateLimit: Int {
+        maxCandidateCount
+    }
+
+    /// 全文候補とそれぞれに対応する文節列・Zenzai 使用有無を生成する（`ContextRerankingConverter` のリランク連携用）。
+    internal func convertWithSegmentedCandidatesOutput(
         segments: [CompositionSegment],
         context: InputContext
-    ) -> [SegmentedCandidate] {
+    ) -> SegmentedConversionOutput {
         let normalized = Self.normalizeSegments(segments)
         guard !normalized.isEmpty else {
-            return []
+            return SegmentedConversionOutput(candidates: [], usedZenzai: false)
         }
 
         let safeContext = context.isSecureField ? .secure : context
@@ -312,14 +410,17 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
 
         if !hasKanaSegment {
             let candidate = ConversionCandidate(text: fullReading, reading: fullReading)
-            return [SegmentedCandidate(candidate: candidate, clauses: [.fixedAlphanumeric(fullReading)])]
+            return SegmentedConversionOutput(
+                candidates: [SegmentedCandidate(candidate: candidate, clauses: [.fixedAlphanumeric(fullReading)])],
+                usedZenzai: false
+            )
         }
 
         if !hasAlphanumericSegment {
-            return convertKanaSegmentedCandidates(fullReading, context: safeContext)
+            return convertKanaSegmentedCandidatesOutput(fullReading, context: safeContext)
         }
 
-        return convertMixedSegmentedCandidates(normalized, fullReading: fullReading, context: safeContext)
+        return convertMixedSegmentedCandidatesOutput(normalized, fullReading: fullReading, context: safeContext)
     }
 
     // MARK: - Zenzai オプション構築（テストから直接検証可能な純粋ロジック）
@@ -667,8 +768,15 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
     }
 
     private func convertKanaRawCandidates(_ reading: String, context: InputContext) -> [Candidate] {
+        convertKanaRawCandidatesWithZenzaiStatus(reading, context: context).candidates
+    }
+
+    private func convertKanaRawCandidatesWithZenzaiStatus(
+        _ reading: String,
+        context: InputContext
+    ) -> (candidates: [Candidate], usedZenzai: Bool) {
         guard !reading.isEmpty else {
-            return []
+            return ([], false)
         }
 
         let safeContext = context.isSecureField ? .secure : context
@@ -710,6 +818,7 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             isDisabledByRuntimeFailure: isZenzaiDisabledByRuntimeFailure
         )
         let requestedZenzai = (requestOptions.zenzaiMode != .off)
+        var usedZenzai = requestedZenzai
 
         var execution = executeConversionLocked(reading: reading, options: requestOptions)
 
@@ -720,14 +829,16 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
            let configuredURL = zenzaiConfiguration?.modelURL,
            converter.zenzStatus != "load \(configuredURL.absoluteString)" {
             isZenzaiDisabledByRuntimeFailure = true
+            usedZenzai = false
             execution = executeConversionLocked(reading: reading, options: baseOptions)
         }
 
-        return Self.extractFullInputCandidates(
+        let candidates = Self.extractFullInputCandidates(
             from: execution.result.mainResults,
             for: execution.composingText,
             maxCount: maxCandidateCount
         )
+        return (candidates, usedZenzai)
     }
 
     private func convertKanaTexts(_ reading: String, context: InputContext) -> [String] {
@@ -738,11 +849,12 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         return rawCandidates.map(\.text)
     }
 
-    private func convertKanaSegmentedCandidates(
+    private func convertKanaSegmentedCandidatesOutput(
         _ reading: String,
         context: InputContext
-    ) -> [SegmentedCandidate] {
-        let rawCandidates = convertKanaRawCandidates(reading, context: context)
+    ) -> SegmentedConversionOutput {
+        let rawResult = convertKanaRawCandidatesWithZenzaiStatus(reading, context: context)
+        let rawCandidates = rawResult.candidates
         var results: [SegmentedCandidate] = []
         var seen = Set<String>()
 
@@ -760,7 +872,7 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
                 )
                 results.append(SegmentedCandidate(candidate: conversionCandidate, clauses: [clause]))
             }
-            return results
+            return SegmentedConversionOutput(candidates: results, usedZenzai: rawResult.usedZenzai)
         }
 
         for raw in rawCandidates {
@@ -788,7 +900,7 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             results.append(SegmentedCandidate(candidate: fallbackCandidate, clauses: [fallbackClause]))
         }
 
-        return results
+        return SegmentedConversionOutput(candidates: results, usedZenzai: rawResult.usedZenzai)
     }
 
     private enum ResolvedSegmentedPart {
@@ -817,12 +929,13 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         }
     }
 
-    private func convertMixedSegmentedCandidates(
+    private func convertMixedSegmentedCandidatesOutput(
         _ segments: [CompositionSegment],
         fullReading: String,
         context: InputContext
-    ) -> [SegmentedCandidate] {
+    ) -> SegmentedConversionOutput {
         var accumulatedPrefix = ""
+        var anyUsedZenzai = false
         let resolvedParts: [ResolvedSegmentedPart] = segments.map { segment in
             switch segment {
             case .alphanumeric(let text):
@@ -835,11 +948,14 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
                     baseContext: context,
                     accumulatedPrefix: accumulatedPrefix
                 )
-                let segmented = convertKanaSegmentedCandidates(reading, context: segmentContext)
-                if !context.isSecureField {
-                    accumulatedPrefix += segmented.first?.candidate.text ?? reading
+                let segmentedOutput = convertKanaSegmentedCandidatesOutput(reading, context: segmentContext)
+                if segmentedOutput.usedZenzai {
+                    anyUsedZenzai = true
                 }
-                return .kana(reading: reading, candidates: segmented)
+                if !context.isSecureField {
+                    accumulatedPrefix += segmentedOutput.candidates.first?.candidate.text ?? reading
+                }
+                return .kana(reading: reading, candidates: segmentedOutput.candidates)
             }
         }
 
@@ -895,7 +1011,7 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             appendIfUnique(text: fullReading, clauses: fallbackClauses)
         }
 
-        return results
+        return SegmentedConversionOutput(candidates: results, usedZenzai: anyUsedZenzai)
     }
 
     private func executeDictionaryLookupLocked(

@@ -176,10 +176,18 @@ internal struct SegmentedCandidate: Equatable, Sendable {
     let clauses: [ConversionClause]
 }
 
+/// ベース変換器が全文候補ごとの文節分割情報と Zenzai 使用有無を `ContextRerankingConverter` へ引き渡すための内部表現。
+internal struct SegmentedConversionOutput: Equatable, Sendable {
+    let candidates: [SegmentedCandidate]
+    let usedZenzai: Bool
+}
+
 /// リランカーによる全文候補順位変更後も 1 位候補の文節境界を正確に引き継ぐための内部プロトコル。
 internal protocol SegmentedCandidateProvidingConverter: ClauseAwareConverter {
-    func convertWithSegmentedCandidates(
+    var candidateLimit: Int { get }
+
+    func convertWithSegmentedCandidatesOutput(
         segments: [CompositionSegment],
         context: InputContext
-    ) -> [SegmentedCandidate]
+    ) -> SegmentedConversionOutput
 }

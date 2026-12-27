@@ -20,8 +20,8 @@ macOS 専用の完全ローカル・無通信・文脈認識型日本語 IME で
   - **層別独立トリミング**：Zenzai ニューラル変換（既定 `zenz-v3.2-small`＋右文脈 ON・直前 40 文字の文境界／読点境界クリーン化済み左文脈・`topic` 注入は既定 OFF）、軽量ルールベース全文リランカー（直前 300 文字独立維持・`windowTitleWeight = 2.2` を含む語彙一致評価）、および安全ガード強化済み **自動文節リランカー（`AutoRerankingClausePostProcessor`・Phase 4B 既定 ON：走査幅 2,000 文字・距離減衰下限 `0.50`・2 文字部分一致下限 `2.2`）** を組み合わせた Hybrid 候補生成
   - 周囲テキスト（直前最大 2,000 文字・近傍優先収集による 48 枠枯渇防止）およびウィンドウタイトル由来のカタカナ語をステートレスに抽出し、入力読みに一致する語のみ変換前に動的辞書へ一時注入・`defer` で即時クリアする **動的カタカナ辞書注入（Phase 4A Step 4A-1 / 4A-2）**（完全メモリ完結・`InputContext.secure` 完全バイパス）
 - **文節単位の変換・フォーカス移動・伸縮（Phase 3 / 3.5）**：
-  - 初回一括変換で日本語文法に則った 2 段階パイプライン（`ClauseSegmenter`）により文節分割し、複数文節時は注目文節に太下線・非注目文節に細下線（TSM 標準属性 `mark(forStyle:at:)` 準拠）を表示（単一文節時は初回から候補ウィンドウ表示）
-  - `←` / `→` で注目文節を移動し、未取得文節は前後文節表記を文脈合成したうえでバックグラウンドプリフェッチ再変換（表示のチラつきを防止）
+  - 初回一括変換で日本語文法に則った 2 段階パイプライン（`ClauseSegmenter`：未登録カタカナ語や入力揺れ由来の連続純カタカナ短断片結合ガード付き、3 文字以上同士の自然な 2 語分割は維持）により文節分割し、複数文節時は注目文節に太下線・非注目文節に細下線（TSM 標準属性 `mark(forStyle:at:)` 準拠）を表示（単一文節時は初回から候補ウィンドウ表示）
+  - `←` / `→` で注目文節を移動し、未取得文節は前後文節表記を文脈合成したうえでバックグラウンドプリフェッチ再変換（表示のチラつきを防止）。Zenzai ON 時の単文節再変換（`reconvertClause`）および単文節初回変換では、Zenzai 結果の後ろへ軽量辞書候補を重複排除補完してリカバリ性を向上（1 位順位・複文節初回変換レイテンシ・`InputContext.secure` へ非干渉）
   - `Shift + ←` / `Shift + →` で注目文節の読み長を伸縮し、残余かな塊を自動再分割（固定英字区間を跨がない境界保護付き）
   - 候補ウィンドウは **注目文節先頭 → 未確定先頭 → マウスカーソル近傍 → メインスクリーン下部中央** の 4 段フォールバックで追従し、Spaces 切替時は非追従で自動非表示化
 
@@ -54,7 +54,7 @@ InputController (IMKInputController / TSM mark(forStyle:at:))
 ```
 
 - **`ContextRerankingConverter`**：直前テキスト（300 文字独立維持）・直後テキスト・ウィンドウタイトル・確定履歴フォールバックを用いた軽量ルールベースリランカー（平均 1ms 未満）。有理飽和式の部分一致スコアと共通トークン除外・境界チェックを備え、リランク後 1 位候補の文節境界をそのまま保持します。
-- **`AzooKeyConverter` + Zenzai + `ClauseSegmenter`**：`ZenzaiConfiguration` / `ZenzaiModelLocator` を通じてローカル GGUF モデルで文脈連想を含むニューラル変換を行います（`ContextTextExtractor.trimPreceding(..., alignToSentenceBoundary: true)` による文境界・読点境界クリーン化済み左文脈、`zenz-v3.2` 系での右文脈自動有効化、メタタイトル誤爆防止のため `enableWindowTitleAsTopic` は既定 `false`・オプトイン維持、非対応モデルへの安全弁および破損モデル等でロード失敗時は通常辞書変換へ自動フォールバック）。初回一括変換結果は `ClauseSegmenter` で文節列（`[ConversionClause]`）へ分割します。
+- **`AzooKeyConverter` + Zenzai + `ClauseSegmenter`**：`ZenzaiConfiguration` / `ZenzaiModelLocator` を通じてローカル GGUF モデルで文脈連想を含むニューラル変換を行います（`ContextTextExtractor.trimPreceding(..., alignToSentenceBoundary: true)` による文境界・読点境界クリーン化済み左文脈、`zenz-v3.2` 系での右文脈自動有効化、メタタイトル誤爆防止のため `enableWindowTitleAsTopic` は既定 `false`・オプトイン維持、非対応モデルへの安全弁および破損モデル等でロード失敗時は通常辞書変換へ自動フォールバック）。初回一括変換結果は `ClauseSegmenter`（Stage 2 の連続純カタカナ短断片結合ガード付き：小書きカタカナ／長音始まり、または 2 文字以下の純カタカナ断片を結合し、3 文字以上同士の自然な 2 語分割は維持）で文節列（`[ConversionClause]`）へ分割します。また Zenzai ON 時の単文節再変換（`reconvertClause`）および単文節初回変換では、軽量辞書専用セッション（`lookupDictionaryCandidates`）の候補を Zenzai 結果の後ろへ重複排除して補完します（1 位順位・複文節初回変換レイテンシ・`InputContext.secure` バイパスへ非干渉）。
 - **`ClausePostProcessor` / `AutoRerankingClausePostProcessor`（Phase 4B 安全ガード強化・高速化・本番既定 ON）**：初回一括変換・文節分割の直後に、軽量辞書（Zenzai オフ・独立セッション・特殊候補プロバイダ無効化）で形態素 CID 付き同音候補を補完し、文脈（走査幅 2,000 文字・距離減衰下限 `0.50`）と高確度一致した候補のみ 1 位を差し替えます（元 1 位を必ず第 2 候補に保持）。混ぜ書き・ひらがな崩れ禁止（ガード ①）、末尾連続ひらがな整合・形態素 CID による非サ変名詞サ変結合抑制・1 文字漢字単独抑制・2 文字部分一致下限 `2.2`（ガード ②）、および 2-gram 事前インデックス `PreparedContextSource`・事前スキップ・同一文内重複読みキャッシュにより、3 データセットすべてで Exact Loss 0・BW 悪化 0 を達成したため `WarmupPromotingConverter.makeDefaultHybrid` で本番既定 ON としました。
 - **`WarmupPromotingConverter`**：変換リクエスト時はロックをアクティブ変換器参照の取り出しのみに使用するため、バックグラウンドのプリウォーム中も入力を待たせません。
 - **機密入力欄バイパス**：`InputContext.isSecureField == true`（`InputContext.secure`）のときは、すべての層で文脈解析・動的カタカナ辞書注入・Zenzai 推論・リランキング・文節文脈合成（`ClauseContextComposer`）・文節後処理フック（`ClausePostProcessorRunner`）・履歴記録を完全にスキップします。

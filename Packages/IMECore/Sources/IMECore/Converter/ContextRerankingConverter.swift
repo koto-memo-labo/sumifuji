@@ -97,6 +97,26 @@ public struct ContextRerankingConverter: ClauseAwareConverter, Sendable {
         return rerankCandidates(baseCandidates, segments: segments, context: context)
     }
 
+    /// 注目文節の単一かな読みを再変換する。
+    /// ベース変換器が `ClauseAwareConverter`（`AzooKeyConverter` 等）の場合は
+    /// ベースの `reconvertClause`（Zenzai ON 時の軽量辞書補完付き）を経由したうえで文脈リランクする。
+    public func reconvertClause(
+        reading: String,
+        context: InputContext = .empty
+    ) -> [ConversionCandidate] {
+        guard !reading.isEmpty else {
+            return []
+        }
+        let safeContext = context.isSecureField ? .secure : context
+        let baseCandidates: [ConversionCandidate]
+        if let clauseAware = base as? any ClauseAwareConverter {
+            baseCandidates = clauseAware.reconvertClause(reading: reading, context: safeContext)
+        } else {
+            baseCandidates = base.convert(segments: [.kana(reading)], context: safeContext)
+        }
+        return rerankCandidates(baseCandidates, segments: [.kana(reading)], context: safeContext)
+    }
+
     /// 初回一括変換を実行し、リランク後の 1 位候補の文節境界を保持したうえで
     /// オプトインの文節後処理フック（`ClausePostProcessor`）を適用する。
     /// 機密入力欄（`context.isSecureField == true`）ではリランキングおよび後処理フックを完全にバイパスする。
@@ -111,10 +131,11 @@ public struct ContextRerankingConverter: ClauseAwareConverter, Sendable {
         }
 
         if let segmentedProvider = base as? any SegmentedCandidateProvidingConverter {
-            let segmentedCandidates = segmentedProvider.convertWithSegmentedCandidates(
+            let segmentedOutput = segmentedProvider.convertWithSegmentedCandidatesOutput(
                 segments: segments,
                 context: safeContext
             )
+            let segmentedCandidates = segmentedOutput.candidates
             guard !segmentedCandidates.isEmpty else {
                 return InitialConversionResult(clauses: [], fullCandidates: [])
             }
@@ -132,10 +153,26 @@ public struct ContextRerankingConverter: ClauseAwareConverter, Sendable {
 
             var topClauses = segmentedCandidates[topIndex].clauses
             if topClauses.count == 1, topClauses[0].kind == .kana {
+                let clauseCandidates: [ConversionCandidate]
+                if segmentedOutput.usedZenzai, let dictionaryLookup {
+                    let limit = max(1, segmentedProvider.candidateLimit)
+                    let dictionaryCandidates = dictionaryLookup.lookupDictionaryCandidates(
+                        reading: topClauses[0].reading,
+                        maxCount: limit
+                    )
+                    clauseCandidates = AzooKeyConverter.mergeSupplementaryCandidates(
+                        primary: rerankedCandidates,
+                        supplementary: dictionaryCandidates,
+                        reading: topClauses[0].reading,
+                        maxCount: limit
+                    )
+                } else {
+                    clauseCandidates = rerankedCandidates
+                }
                 topClauses[0] = ClauseSegmenter.makeFallbackSingleClause(
                     reading: topClauses[0].reading,
                     surface: topClauses[0].originalSurface,
-                    fullCandidates: rerankedCandidates
+                    fullCandidates: clauseCandidates
                 )
             }
 

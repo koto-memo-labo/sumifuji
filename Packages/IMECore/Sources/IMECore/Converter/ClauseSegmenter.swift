@@ -729,7 +729,11 @@ public enum ClauseSegmenter {
         currentClauseRubyLen: Int
     ) -> Bool {
         // B0：既存の DicdataStore.isClause(prev.rcid, next.lcid) と同等の wordType 判定
+        // ただし連続する純全角カタカナ短断片（未登録カタカナ語・入力揺れ由来）の過細分化は抑止する。
         if isClauseBoundary(formerWordType: prev.wordTypeR, latterWordType: next.wordTypeL) {
+            if shouldMergeKatakanaFragments(prev: prev, next: next) {
+                return false
+            }
             return true
         }
 
@@ -752,6 +756,34 @@ public enum ClauseSegmenter {
             }
         }
 
+        return false
+    }
+
+    /// 連続する純全角カタカナ短断片（未登録カタカナ語・入力揺れ由来）について、
+    /// B0（`prev.wordTypeR == 1 && next.wordTypeL == 1`）での過細分化を抑止して結合すべきかを判定する。
+    private static func shouldMergeKatakanaFragments(prev: SubToken, next: SubToken) -> Bool {
+        guard prev.wordTypeR == 1, next.wordTypeL == 1 else {
+            return false
+        }
+        guard !prev.forceCutBefore, !next.forceCutBefore else {
+            return false
+        }
+        guard !endsWithPunctuation(prev.word), !endsWithPunctuation(next.word) else {
+            return false
+        }
+        guard prev.word == prev.ruby, next.word == next.ruby else {
+            return false
+        }
+        guard isPureFullWidthKatakana(prev.word), isPureFullWidthKatakana(next.word) else {
+            return false
+        }
+
+        if let nextFirst = next.word.first, smallKatakanaOrLongVowelStarts.contains(nextFirst) {
+            return true
+        }
+        if prev.word.count <= 2 || next.word.count <= 2 {
+            return true
+        }
         return false
     }
 
@@ -852,6 +884,24 @@ public enum ClauseSegmenter {
             return false
         }
         return scalar.value >= 0x3041 && scalar.value <= 0x3096
+    }
+
+    private static func endsWithPunctuation(_ text: String) -> Bool {
+        text.hasSuffix("、") || text.hasSuffix("。")
+    }
+
+    private static func isPureFullWidthKatakana(_ text: String) -> Bool {
+        guard !text.isEmpty else {
+            return false
+        }
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            let isKata = (v >= 0x30A1 && v <= 0x30F6) || v == 0x30FC // ァ〜ヶ, ー
+            if !isKata {
+                return false
+            }
+        }
+        return true
     }
 
     private static func isPureKanaOrPunctuation(_ text: String) -> Bool {
@@ -1319,6 +1369,13 @@ public enum ClauseSegmenter {
     /// S2（連体「な」）の残余として分割を抑止する機能語開始プレフィックス。
     private static let blockedAdnominalNaRemainderPrefixes: [String] = [
         "の", "ん", "だけ", "ばかり", "ほど", "くらい", "ぐらい", "など", "かも", "もん", "ので", "のに", "なら", "だ", "で", "です",
+    ]
+
+    /// Stage 2 の純カタカナ断片結合ガードで次断片先頭として結合対象にする小書きカタカナ・長音記号。
+    private static let smallKatakanaOrLongVowelStarts: Set<Character> = [
+        "ァ", "ィ", "ゥ", "ェ", "ォ",
+        "ャ", "ュ", "ョ", "ッ", "ヮ",
+        "ヵ", "ヶ", "ー",
     ]
 
     /// S3 で残余先頭に孤立させない助詞文字集合。

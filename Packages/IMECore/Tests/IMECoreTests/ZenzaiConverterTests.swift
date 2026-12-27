@@ -826,4 +826,82 @@ struct ZenzaiConverterTests {
             }
         }
     }
+
+    @Test(
+        "実 Zenzai ON 時の reconvertClause および単文節初回変換で 1 位を維持しつつ軽量辞書候補が重複排除補完される",
+        .enabled(if: ZenzaiBenchmarkTests.canRunRealZenzaiBenchmark)
+    )
+    func supplementsDictionaryCandidatesOnRealZenzaiReconvertAndSingleClause() throws {
+        let modelURL = try #require(ZenzaiModelLocator.resolveModelURL())
+        let config = ZenzaiConfiguration(modelURL: modelURL)
+        #expect(config.requestRichCandidates == false)
+
+        let zenzaiConverter = AzooKeyConverter(preloadDictionary: true, zenzaiConfiguration: config)
+        let hybridConverter = ContextRerankingConverter(base: zenzaiConverter)
+
+        #expect(zenzaiConverter.warmUpZenzai() == true)
+        #expect(!zenzaiConverter.isZenzaiDisabledForFallback)
+
+        let reading = "こうせいを"
+        let context = InputContext(precedingText: "編集者が出版前の原稿の誤字脱字を丁寧に確認して")
+
+        zenzaiConverter.purgeZenzaiMemoizationCache()
+        let rawConvert = zenzaiConverter.convert(reading: reading, context: context)
+        let zenzaiTop1 = try #require(rawConvert.first?.text)
+
+        zenzaiConverter.purgeZenzaiMemoizationCache()
+        let reconverted = zenzaiConverter.reconvertClause(reading: reading, context: context)
+        let reconvertedTexts = reconverted.map(\.text)
+        #expect(reconvertedTexts.first == zenzaiTop1)
+        #expect(reconvertedTexts.count > rawConvert.count)
+        #expect(reconvertedTexts.contains(reading))
+        #expect(Set(reconvertedTexts).count == reconvertedTexts.count)
+
+        // ContextRerankingConverter 経由でも reconvertClause の辞書補完が効くこと
+        zenzaiConverter.purgeZenzaiMemoizationCache()
+        let hybridReconverted = hybridConverter.reconvertClause(reading: reading, context: .empty)
+        #expect(hybridReconverted.count > rawConvert.count)
+        #expect(Set(hybridReconverted.map(\.text)).count == hybridReconverted.count)
+
+        // 単文節初回変換（clauses.count == 1, .loaded）でも 1 位を維持しつつ候補補完されること
+        zenzaiConverter.purgeZenzaiMemoizationCache()
+        let singleInitial = hybridConverter.convertWithClauses(segments: [.kana(reading)], context: context)
+        #expect(singleInitial.clauses.count == 1)
+        #expect(singleInitial.clauses[0].candidatesState == .loaded)
+        #expect(singleInitial.clauses[0].originalSurface == zenzaiTop1)
+        #expect(singleInitial.clauses[0].candidates.first?.text == zenzaiTop1)
+        #expect(singleInitial.clauses[0].candidates.count > rawConvert.count)
+        #expect(Set(singleInitial.clauses[0].candidates.map(\.text)).count == singleInitial.clauses[0].candidates.count)
+
+        // 機密入力欄では Zenzai をバイパスして通常辞書変換と完全一致すること
+        let plainReconvert = Self.plainConverter.reconvertClause(reading: reading, context: .empty)
+        let secureReconvert = zenzaiConverter.reconvertClause(reading: reading, context: .secure)
+        #expect(secureReconvert == plainReconvert)
+
+        // 実 Zenzai ON での未登録カタカナ語 1 文節結合と自然な 2 語分割維持を確認
+        for singleKatakanaReading in [
+            "おーけすとれーたーには",
+            "とーくないざーには",
+            "でぃすぱっちゃーには",
+            "こんばにおん",
+        ] {
+            zenzaiConverter.purgeZenzaiMemoizationCache()
+            let res = zenzaiConverter.convertWithClauses(segments: [.kana(singleKatakanaReading)], context: .empty)
+            #expect(
+                res.clauses.count == 1,
+                "reading=\(singleKatakanaReading) actual=\(res.clauses.map(\.surface))"
+            )
+            #expect(res.clauses.map(\.reading).joined() == singleKatakanaReading)
+        }
+
+        zenzaiConverter.purgeZenzaiMemoizationCache()
+        let twoWord = zenzaiConverter.convertWithClauses(
+            segments: [.kana("ですくとっぷこんぱにおんには")],
+            context: .empty
+        )
+        #expect(
+            twoWord.clauses.map(\.reading) == ["ですくとっぷ", "こんぱにおんには"],
+            "actual=\(twoWord.clauses.map(\.surface))"
+        )
+    }
 }
