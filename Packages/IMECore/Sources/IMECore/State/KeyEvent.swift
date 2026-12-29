@@ -149,19 +149,32 @@ public struct ShortcutConfiguration: Equatable, Hashable, Sendable {
 }
 
 /// `InputStateMachine` に注入する入力方式構成。
-/// 将来のローマ字カスタムテーブル等も同じ構成モデルで一貫して受け渡せるように分離している。
+/// 入力方式とローマ字カスタムルールテーブルを一貫して受け渡す。
 public struct InputConfiguration: Equatable, Hashable, Sendable {
     /// 現在の入力方式（ローマ字入力 / かな入力）。
     public var inputMode: InputMode
+    /// ローマ字入力時に適用する不変変換ルールテーブル（既定は `.default`）。
+    public var romajiTable: RomajiRuleTable
 
-    /// 既定の入力構成（ローマ字入力）。
-    public static let `default` = InputConfiguration(inputMode: .romaji)
+    /// 既定の入力構成（ローマ字入力・既定ローマ字テーブル）。
+    public static let `default` = InputConfiguration(
+        inputMode: .romaji,
+        romajiTable: .default
+    )
 
-    public init(inputMode: InputMode = .romaji) {
+    public init(
+        inputMode: InputMode = .romaji,
+        romajiTable: RomajiRuleTable = .default
+    ) {
         self.inputMode = inputMode
+        self.romajiTable = romajiTable
     }
 
-    public init(settings: KotoTypeSettings) {
+    public init(
+        settings: KotoTypeSettings,
+        romajiTable: RomajiRuleTable = .default
+    ) {
         self.inputMode = settings.inputMode
+        self.romajiTable = settings.romajiCustomEnabled ? romajiTable : .default
     }
 }

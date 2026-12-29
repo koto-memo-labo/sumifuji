@@ -18,7 +18,7 @@ enum ClientSelectionProbe: Equatable, Sendable {
 /// IME アプリプロセス内で共有するランタイムサービス。
 /// 変換エンジンは必ず `ClauseAwareConverter`（`ContextAwareConverter`）プロトコル越しに扱い、
 /// 取得した文脈および確定履歴バッファは揮発性メモリ上のみで保持する（ディスク保存・ログ出力は行わない）。
-/// 永続データ（`user_dictionary.tsv`・`settings.json`）は 3 重経路（分散通知・ディレクトリ監視・スロットル付きメタデータ検査）で
+/// 永続データ（`user_dictionary.tsv`・`romaji_custom.tsv`・`settings.json`）は 3 重経路（分散通知・ディレクトリ監視・スロットル付きメタデータ検査）で
 /// メインスレッドをブロックせずに自動反映する。
 final class RuntimeServices: @unchecked Sendable {
     static let shared = RuntimeServices()
@@ -26,6 +26,7 @@ final class RuntimeServices: @unchecked Sendable {
     private let paths = KotoTypePaths.default
     private let settingsStore: SettingsStore
     private let userDictionaryStore: UserDictionaryStore
+    private let romajiCustomStore: RomajiCustomStore
     private let reloadThrottleSeconds: TimeInterval = 1.0
 
     private let converterQueue = DispatchQueue(
@@ -46,6 +47,11 @@ final class RuntimeServices: @unchecked Sendable {
     private let settingsOpenLock = NSLock()
     private var settingsOpenGeneration: UInt64 = 0
 
+    private let romajiTableCacheLock = NSLock()
+    private var cachedRomajiTable: RomajiRuleTable = .default
+    private var cachedRomajiTableGeneration: UInt64 = 0
+    private var hasBuiltRomajiTableCache = false
+
     private let watcherLock = NSLock()
     private var isMonitoringConfiguration = false
     private var notificationObservers: [NSObjectProtocol] = []
@@ -56,6 +62,7 @@ final class RuntimeServices: @unchecked Sendable {
     private init() {
         self.settingsStore = SettingsStore(paths: paths)
         self.userDictionaryStore = UserDictionaryStore(paths: paths)
+        self.romajiCustomStore = RomajiCustomStore(paths: paths)
         let helperExecutableURL = Bundle.main.bundleURL
             .appendingPathComponent("Contents", isDirectory: true)
             .appendingPathComponent("Helpers", isDirectory: true)
@@ -68,6 +75,7 @@ final class RuntimeServices: @unchecked Sendable {
                 expectedExecutableURL: helperExecutableURL
             )
         )
+        refreshRomajiTableCache()
     }
 
     /// 起動直後に設定・ユーザー辞書の非同期監視を開始する（メインスレッド非ブロック）。
@@ -115,6 +123,22 @@ final class RuntimeServices: @unchecked Sendable {
             }
         }
 
+        let romajiCustomObserver = center.addObserver(
+            forName: KotoTypeIPCConstants.romajiCustomDidChangeNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.converterQueue.async {
+                if self.romajiCustomStore.reloadIfChanged() {
+                    self.refreshRomajiTableCache()
+                }
+                self.watcherQueue.async {
+                    self.attachDirectoryWatcherIfNeeded()
+                }
+            }
+        }
+
         // KotoType 本体自身の Accessibility 権限状態（Bool のみ）を設定アプリへ応答する。
         // 本文・登録語・ファイルパスは一切乗せない。
         let statusRequestObserver = center.addObserver(
@@ -129,7 +153,7 @@ final class RuntimeServices: @unchecked Sendable {
         }
 
         watcherLock.lock()
-        notificationObservers = [dictObserver, settingsObserver, statusRequestObserver]
+        notificationObservers = [dictObserver, settingsObserver, romajiCustomObserver, statusRequestObserver]
         watcherLock.unlock()
 
         watcherQueue.async { [self] in
@@ -234,11 +258,19 @@ final class RuntimeServices: @unchecked Sendable {
         ShortcutConfiguration(settings: settingsStore.currentSettings())
     }
 
-    /// 現在のメモリキャッシュから入力方式構成を取得する（ディスク I/O なし・メインスレッド非ブロック）。
-    /// 変換を伴わない入力中でも設定変更を拾えるよう、一定間隔ごとに非同期で軽量再検査をスケジュールする。
+    /// 現在のメモリキャッシュから入力方式構成および世代番号キャッシュ済みローマ字テーブルを O(1) で取得する
+    /// （ディスク I/O なし・メインスレッド非ブロック）。
+    /// 変換を伴わない入力中でも設定・ローマ字カスタム変更を拾えるよう、一定間隔ごとに非同期で軽量再検査をスケジュールする。
     func currentInputConfiguration() -> InputConfiguration {
         scheduleThrottledSettingsCheckIfNeeded()
-        return InputConfiguration(settings: settingsStore.currentSettings())
+        let settings = settingsStore.currentSettings()
+        let romajiTable: RomajiRuleTable = settings.romajiCustomEnabled
+            ? currentCachedRomajiTable()
+            : .default
+        return InputConfiguration(
+            inputMode: settings.inputMode,
+            romajiTable: romajiTable
+        )
     }
 
     /// 現在のメモリキャッシュから周囲文脈読み込み設定値を取得する（ディスク I/O なし）。
@@ -503,7 +535,38 @@ final class RuntimeServices: @unchecked Sendable {
         return created
     }
 
-    /// 経路 (C) 補助: キー入力ホットパスを一切ブロックせず、スロットル間隔経過時のみバックグラウンドで設定再検査を行う。
+    /// 現在の `RomajiCustomStore` 世代番号に同期した不変 `RomajiRuleTable` を O(1) で返す。
+    private func currentCachedRomajiTable() -> RomajiRuleTable {
+        let storeGeneration = romajiCustomStore.currentGeneration()
+
+        romajiTableCacheLock.lock()
+        if hasBuiltRomajiTableCache, cachedRomajiTableGeneration == storeGeneration {
+            let table = cachedRomajiTable
+            romajiTableCacheLock.unlock()
+            return table
+        }
+        romajiTableCacheLock.unlock()
+
+        return refreshRomajiTableCache()
+    }
+
+    @discardableResult
+    private func refreshRomajiTableCache() -> RomajiRuleTable {
+        let snapshot = romajiCustomStore.currentLoadResult()
+        let rebuilt = RomajiRuleTable.overlaying(
+            customEntries: snapshot.entries,
+            enabled: true
+        )
+
+        romajiTableCacheLock.lock()
+        cachedRomajiTable = rebuilt
+        cachedRomajiTableGeneration = snapshot.generation
+        hasBuiltRomajiTableCache = true
+        romajiTableCacheLock.unlock()
+        return rebuilt
+    }
+
+    /// 経路 (C) 補助: キー入力ホットパスを一切ブロックせず、スロットル間隔経過時のみバックグラウンドで設定・ローマ字カスタム再検査を行う。
     private func scheduleThrottledSettingsCheckIfNeeded() {
         let now = CFAbsoluteTimeGetCurrent()
         watcherLock.lock()
@@ -519,6 +582,9 @@ final class RuntimeServices: @unchecked Sendable {
         watcherQueue.async { [weak self] in
             guard let self else { return }
             _ = self.settingsStore.reloadIfNeeded(minInterval: self.reloadThrottleSeconds)
+            if self.romajiCustomStore.reloadIfNeeded(minInterval: self.reloadThrottleSeconds) {
+                self.refreshRomajiTableCache()
+            }
             self.attachDirectoryWatcherIfNeeded()
         }
     }
@@ -527,6 +593,9 @@ final class RuntimeServices: @unchecked Sendable {
     private func refreshStoresIfNeededOnQueue() {
         _ = userDictionaryStore.reloadIfNeeded(minInterval: reloadThrottleSeconds)
         _ = settingsStore.reloadIfNeeded(minInterval: reloadThrottleSeconds)
+        if romajiCustomStore.reloadIfNeeded(minInterval: reloadThrottleSeconds) {
+            refreshRomajiTableCache()
+        }
 
         watcherLock.lock()
         let hasWatcher = (directoryWatcherSource != nil)
@@ -607,6 +676,9 @@ final class RuntimeServices: @unchecked Sendable {
             self.converterQueue.async {
                 _ = self.userDictionaryStore.reloadIfChanged()
                 _ = self.settingsStore.reloadIfChanged()
+                if self.romajiCustomStore.reloadIfChanged() {
+                    self.refreshRomajiTableCache()
+                }
             }
             self.attachDirectoryWatcherIfNeeded()
         }

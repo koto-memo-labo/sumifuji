@@ -297,11 +297,14 @@ public struct KanaComposition: Equatable, Sendable {
 
     /// ローマ字バッファをフラッシュして区間および生ローマ字エントリへ統合する。
     mutating func flushRomajiBuffer() {
-        guard let flushed = romajiBuffer.flushUnit() else {
+        let flushedUnits = romajiBuffer.flushUnits()
+        guard !flushedUnits.isEmpty else {
             return
         }
-        entries.appendKanaUnit(flushed)
-        segments.appendKana(flushed.kana)
+        for flushed in flushedUnits {
+            entries.appendKanaUnit(flushed)
+            segments.appendKana(flushed.kana)
+        }
     }
 
     /// 末尾の1文字を削除する（ローマ字バッファを優先）。

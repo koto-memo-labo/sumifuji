@@ -149,7 +149,7 @@ struct ContextPrivacyView: View {
                 )
                 privacyBullet(
                     icon: "folder",
-                    text: "ディスクへ保存されるのは ~/Library/Application Support/KotoType/ 配下の user_dictionary.tsv と settings.json のみです。"
+                    text: "ディスクへ保存されるのは ~/Library/Application Support/KotoType/ 配下の user_dictionary.tsv・romaji_custom.tsv・settings.json のみです。"
                 )
             }
         }

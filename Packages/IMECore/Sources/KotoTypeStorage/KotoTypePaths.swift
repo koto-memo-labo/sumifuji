@@ -8,6 +8,8 @@ public struct KotoTypePaths: Equatable, Hashable, Sendable {
     public static let applicationDirectoryName = "KotoType"
     /// ユーザー辞書 TSV ファイル名。
     public static let userDictionaryFileName = "user_dictionary.tsv"
+    /// ローマ字カスタム TSV ファイル名。
+    public static let romajiCustomFileName = "romaji_custom.tsv"
     /// 設定 JSON ファイル名。
     public static let settingsFileName = "settings.json"
     /// ローカル GGUF モデル配置ディレクトリ名。
@@ -43,6 +45,13 @@ public struct KotoTypePaths: Equatable, Hashable, Sendable {
     public var userDictionaryFileURL: URL {
         baseDirectoryURL
             .appendingPathComponent(Self.userDictionaryFileName, isDirectory: false)
+            .standardizedFileURL
+    }
+
+    /// ローマ字カスタム TSV ファイルの URL（`romaji_custom.tsv`）。
+    public var romajiCustomFileURL: URL {
+        baseDirectoryURL
+            .appendingPathComponent(Self.romajiCustomFileName, isDirectory: false)
             .standardizedFileURL
     }
 
@@ -137,6 +146,10 @@ public enum KotoTypeIPCConstants {
     /// ユーザー辞書 TSV 更新通知（ペイロードなし）。
     public static let userDictionaryDidChangeNotification = Notification.Name(
         "io.github.koto-memo-labo.KotoType.userDictionaryDidChange"
+    )
+    /// ローマ字カスタム TSV 更新通知（ペイロードなし）。
+    public static let romajiCustomDidChangeNotification = Notification.Name(
+        "io.github.koto-memo-labo.KotoType.romajiCustomDidChange"
     )
     /// 設定 JSON 更新通知（ペイロードなし）。
     public static let settingsDidChangeNotification = Notification.Name(

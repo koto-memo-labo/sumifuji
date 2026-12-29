@@ -31,21 +31,25 @@ public struct KotoTypeSettings: Equatable, Hashable, Codable, Sendable {
     public var accessibilityContextEnabled: Bool
     /// 入力方式（ローマ字入力 / かな入力）。
     public var inputMode: InputMode
+    /// ローマ字カスタムテーブル（`romaji_custom.tsv`）を有効にするか（既定 `true`）。
+    public var romajiCustomEnabled: Bool
     /// ユーザー辞書を直接開くショートカット設定。
     public var userDictionaryShortcut: UserDictionaryShortcutSetting
 
-    /// 既定設定（周囲文脈読み込み ON・ローマ字入力・ユーザー辞書ショートカット `Ctrl+Shift+D` 有効・スキーマバージョン 1）。
+    /// 既定設定（周囲文脈読み込み ON・ローマ字入力・ローマ字カスタム ON・ユーザー辞書ショートカット `Ctrl+Shift+D` 有効・スキーマバージョン 1）。
     public static let `default` = KotoTypeSettings()
 
     public init(
         schemaVersion: Int = KotoTypeSettings.currentSchemaVersion,
         accessibilityContextEnabled: Bool = true,
         inputMode: InputMode = .romaji,
+        romajiCustomEnabled: Bool = true,
         userDictionaryShortcut: UserDictionaryShortcutSetting = .defaultShortcut
     ) {
         self.schemaVersion = schemaVersion > 0 ? schemaVersion : Self.currentSchemaVersion
         self.accessibilityContextEnabled = accessibilityContextEnabled
         self.inputMode = inputMode
+        self.romajiCustomEnabled = romajiCustomEnabled
         self.userDictionaryShortcut = userDictionaryShortcut
     }
 
@@ -53,6 +57,7 @@ public struct KotoTypeSettings: Equatable, Hashable, Codable, Sendable {
         case schemaVersion
         case accessibilityContextEnabled
         case inputMode
+        case romajiCustomEnabled
         case userDictionaryShortcut
     }
 
@@ -64,6 +69,8 @@ public struct KotoTypeSettings: Equatable, Hashable, Codable, Sendable {
             ?? true
         let decodedRawInputMode = try? container.decodeIfPresent(String.self, forKey: .inputMode)
         let decodedInputMode = decodedRawInputMode.flatMap { InputMode(rawValue: $0) } ?? .romaji
+        let decodedRomajiCustomEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .romajiCustomEnabled))
+            ?? true
         let decodedShortcut = (try? container.decodeIfPresent(
             UserDictionaryShortcutSetting.self,
             forKey: .userDictionaryShortcut
@@ -71,6 +78,7 @@ public struct KotoTypeSettings: Equatable, Hashable, Codable, Sendable {
         self.schemaVersion = decodedVersion > 0 ? decodedVersion : Self.currentSchemaVersion
         self.accessibilityContextEnabled = decodedContextEnabled
         self.inputMode = decodedInputMode
+        self.romajiCustomEnabled = decodedRomajiCustomEnabled
         self.userDictionaryShortcut = decodedShortcut
     }
 
@@ -79,6 +87,7 @@ public struct KotoTypeSettings: Equatable, Hashable, Codable, Sendable {
         try container.encode(schemaVersion, forKey: .schemaVersion)
         try container.encode(accessibilityContextEnabled, forKey: .accessibilityContextEnabled)
         try container.encode(inputMode, forKey: .inputMode)
+        try container.encode(romajiCustomEnabled, forKey: .romajiCustomEnabled)
         try container.encode(userDictionaryShortcut, forKey: .userDictionaryShortcut)
     }
 }

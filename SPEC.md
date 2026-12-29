@@ -17,7 +17,10 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 - **Phase 4C（Step 4C-1 / Step 4C-2 完了）**:
   - **Step 4C-1**: `Foundation` のみ依存の軽量共有モジュール `KotoTypeStorage` を分離新設し、ローカル完結のユーザー辞書（`~/Library/Application Support/KotoType/user_dictionary.tsv`：UTF-8 BOM なし LF・コメント保持・9 品詞 CID/MID マッピング・10,000 件 / 2 MB 上限・入力読みスコープ最大 32 件一時注入＋完全一致 2 位以降補完・日常語 1 位非干渉・`InputContext.secure` 完全バイパス）、周囲文脈読み込み ON/OFF 設定（`settings.json`：`disabledBySetting` フォールバック・OFF 時 AXUIElement / AXManualAccessibility 完全スキップ＋`IsSecureEventInputEnabled()` 遮断維持）、および別プロセス設定アプリ `KotoType.app/Contents/Helpers/KotoTypeSettings.app`（`ZenzBackend.framework` 非リンク・ウィンドウ閉鎖即終了・3 重経路による IME 再起動なし自動反映）を実装。
   - **Step 4C-2**: ユーザー辞書を直接開くショートカット導線（既定 `Ctrl+Shift+D`、`idle` 時のみ反応・非 `idle` 時は透過、`settings.json` からのキーバインド変更・有効/無効・初期値リセット＋IME 再起動なし即時反映）、クリップボード不使用の 2 段構え選択テキスト取得（第 1 経路 `IMKTextInput`・第 2 経路 AX `kAXSelectedTextAttribute` 非同期 80ms フォールバック・`IsSecureEventInputEnabled()` / `AXSecureTextField` 完全遮断・`UserDictionaryPrefillSanitizer` サニタイズ）、`0600` ローカル `AF_UNIX` ソケットによる揮発性ワンショット IPC（`getpeereid` / `LOCAL_PEERPID` / `proc_pidpath` 検証・TTL 10 秒・未起動／既起動単一経路）、および `KotoTypeSettings` のタブ切替・単語欄プリフィル・「読み」欄初期フォーカス＋Enter 登録 UX を実装。
-  - **Step 4C-3 以降（検討）**: 他 IME 辞書インポート、ローマ字打鍵カスタム等。
+  - **Step 4C-3 以降（検討）**: 他 IME 辞書インポート等。
+- **Phase 4D（Step 4D-1 / Step 4D-2 完了）**:
+  - **Step 4D-1**: 設定アプリへ「入力・キー操作」タブを新設（辞書ショートカットカードを移設）し、`settings.json` の `inputMode`（`romaji` / `kana`）によるローマ字入力・JIS かな標準配列（全 48 物理キー・濁点 21 文字／半濁点 5 文字の NFC 後置合成・JIS 固有キー `kVK_JIS_Yen` / `kVK_JIS_Underscore` 対応・かな入力時 Shift 一時英数無効化）の切替と `InputStateMachine` の `idle` 境界安全反映を実装。
+  - **Step 4D-2**: ローマ字カスタム（`~/Library/Application Support/KotoType/romaji_custom.tsv`：UTF-8 BOM なし LF・BOM/CRLF/CR 許容・`#` コメント保持での追加／削除／全クリア・先勝ち重複排除・上限 1,000 件 / 256 KB・設定アプリ初回操作時のみテンプレート生成、`settings.json` の `romajiCustomEnabled` 既定 `true`）、`IMECore` の不変 `RomajiRuleTable` オーバーレイ（無効・0 件時は `.default` で既存挙動と 100% 一致）と `RomajiBuffer` 最長一致プレフィックスバックトラック・`flushUnit()` テーブル照合、`RuntimeServices` の 3 重監視統合＋世代番号キャッシュによる O(1) 即時反映、および `KotoTypeSettings` の `RomajiCustomCard`（かな入力選択時は保存値を変更せず `.disabled(true)`・`.opacity(0.52)` でグレーアウト）を実装。
 
 ---
 
@@ -142,7 +145,7 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 ### 2.7 ユーザー辞書・文脈読み込み ON/OFF・別プロセス設定アプリ（Step 4C-1）
 - **軽量共有モジュール `KotoTypeStorage`**:
   - `Packages/IMECore/Package.swift` に `Foundation` のみ依存のライブラリ `KotoTypeStorage` を分離し、`IMECore`（IME 本体）と `KotoTypeSettings`（設定アプリ）の双方から依存する（設定アプリへ `ZenzBackend.framework` をリンクさせない）。
-  - 永続データは `~/Library/Application Support/KotoType/` 配下の `user_dictionary.tsv` と `settings.json` のみに厳格分離し、取得文脈・動的辞書は揮発性を維持する。
+  - 永続データは `~/Library/Application Support/KotoType/` 配下の `user_dictionary.tsv`・`romaji_custom.tsv`・`settings.json` のみに厳格分離し、取得文脈・動的辞書は揮発性を維持する。
 - **ユーザー辞書（`user_dictionary.tsv`）と変換統合**:
   - 形式：`読み\t単語\t品詞(任意)\tコメント(任意)`（UTF-8 BOM なし LF 書き出し、読み込み時は BOM・CRLF 許容、`#` コメント行・空行を保持して atomic 置換）。未作成時は設定アプリ初回起動または「TSV を開く」押下時のみテンプレート生成（変換ホットパスでは自動生成しない）。
   - バリデーション：読みは NFC 正規化後ひらがな・全角カタカナ・`ー`・`・` のみ 1〜20 文字、単語は 1〜128 文字（制御文字・タブ・改行不可）、重複 `(katakanaReading, word)` 先勝ち排除、上限 10,000 件 / 2 MB。
@@ -155,7 +158,7 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   - 設定 OFF 時でも `IsSecureEventInputEnabled()` による機密入力遮断と確定履歴記録抑止は確実に維持する。
 - **入力メニューと別プロセス設定アプリ（`KotoTypeSettings.app`）**:
   - `InputController.menu()` は「KotoType 設定…」の 1 項目のみを返す。
-  - `KotoType.app/Contents/Helpers/KotoTypeSettings.app`（Bundle ID: `io.github.koto-memo-labo.inputmethod.KotoType.Settings`、無通信 entitlements）として同梱。左サイドバー（「ユーザー辞書」「文脈・プライバシー」）＋右ペインカード型 UI で変更は自動保存。
+  - `KotoType.app/Contents/Helpers/KotoTypeSettings.app`（Bundle ID: `io.github.koto-memo-labo.inputmethod.KotoType.Settings`、無通信 entitlements）として同梱。左サイドバー（「ユーザー辞書」「入力・キー操作」「文脈・プライバシー」）＋右ペインカード型 UI で変更は自動保存。
   - 通常アプリ（Dock 表示、`Cmd+W` / `Cmd+Q` 対応）かつ `applicationShouldTerminateAfterLastWindowClosed(_:)` で `true` を返しウィンドウ閉鎖時に即終了（常駐メモリ 0）。重複起動時は既存ウィンドウを最前面化。
   - `RuntimeServices` は（A）ローカル `DistributedNotificationCenter`（通知名と最小限の Bool 権限フラグのみ、本文・登録語・パスは一切乗せない）、（B）設定ディレクトリ `DispatchSource` 監視、（C）`converterQueue` でのスロットル付き `(mtime, size, inode)` チェックの 3 重経路でメインスレッド非接触のまま IME 再起動なしに自動反映する。
 
@@ -176,6 +179,24 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   - `KotoType` 本体側が `confstr(_CS_DARWIN_USER_TEMP_DIR)` 配下の `0700` 専用ディレクトリ内に `0600` の `AF_UNIX` ソケット（`DispatchSource.makeReadSource` 非ブロッキング）を待ち受け、保留中の `SettingsLaunchIntent` をメモリ上に最大 1 件（TTL 10 秒）保持する。
   - `accept()` 後に `getpeereid`（同一実効 UID）および `LOCAL_PEERPID`＋`proc_pidpath`（バンドル同梱の `Contents/Helpers/KotoTypeSettings.app/Contents/MacOS/KotoTypeSettings` と完全一致）を検証し、正規クライアントへ送信した瞬間にメモリから即破棄する（ワンショット消費）。
   - `KotoTypeSettings` は新規起動時（二重起動チェック通過後）および既起動時の再前面化通知受信時の単一経路でソケットからインテントを非同期 pull し、タブ切替・単語欄プリフィル・「読み」欄への初期フォーカス（`@FocusState`＋サイドバー奪取補完）を行う。通常起動（「KotoType 設定…」メニュー等）時は `KotoType` 側が保留インテントをクリアするため、既存入力内容を消さずに開く。
+
+### 2.9 入力方式切替（JIS かな入力）およびローマ字カスタム（Step 4D-1 / Step 4D-2）
+- **入力方式切替と JIS かな入力（Step 4D-1：`JISKanaMapper` / `InputMode` / `InputConfiguration`）**:
+  - `settings.json` の `inputMode`（`romaji` / `kana`、既定 `romaji`、欠損・不正値時は他フィールドを壊さず `romaji` へフォールバック）によりローマ字入力と JIS かな標準配列を切り替える。
+  - `JISKanaMapper` は JIS かな標準配列の全 48 物理仮想キーコード（`kVK_JIS_Yen` / `kVK_JIS_Underscore` 含む）を重複なく定義し、濁点（`゛`・21 文字）および半濁点（`゜`・5 文字）は直前の未確定かなへ NFC 単一スカラーとして自動合成する（結合不可時は記号をそのまま出力）。かな入力時は Shift を小書き文字・記号入力に割り当て、Shift 一時英数モードを無効化する。
+  - `InputStateMachine` は `InputConfiguration`（`inputMode`・`romajiTable`）を保持し、未確定・変換中の設定変更は保留して `idle` 境界（確定・Esc・Backspace 全消去・`reset()`・変換中次文字入力）で安全反映する。
+- **ローマ字カスタムの永続化とバリデーション（Step 4D-2：`RomajiCustomEntry` / `RomajiCustomTSVCodec` / `RomajiCustomStore`）**:
+  - 永続ファイル：`~/Library/Application Support/KotoType/romaji_custom.tsv`（`打鍵\t出力\tコメント(任意)`、UTF-8 BOM なし LF 書き出し・BOM/CRLF/CR 許容読み込み、`#` コメント行・空行保持での追加／削除／全クリア、先勝ち重複排除、上限 **1,000 件 / 256 KB**）。変換・入力ホットパスでは自動生成せず、設定アプリの初回操作時（追加／TSV を開く）のみテンプレート生成する。
+  - `settings.json` に `romajiCustomEnabled: Bool`（既定 `true`、欠損・型不正時は他フィールドを壊さず `true` へ安全フォールバック）を保持する。
+  - バリデーション：打鍵（`input`）は空白を除く ASCII 印字文字（`0x21...0x7E`）1〜6 文字・英字小文字正規化・先頭 `#` 禁止（制御文字・タブ・改行・非 ASCII 不可）。出力（`output`）は NFC 正規化後 1〜16 文字・空文字／空白のみ／制御文字／タブ／改行／`U+2028`/`U+2029` 不可（ひらがな・全角カタカナ・記号・漢字・英数字を許可）。コメントは 1 行正規化。
+  - `RomajiCustomStore` は `(mtime, size, inode)` 変更検知と世代番号管理を備え、不正 UTF-8 バイト列・256 KB 超過・書式不正行でもクラッシュせず安全フォールバックする。
+- **オーバーレイテーブル・最長一致バックトラック・即時反映（`RomajiRuleTable` / `RomajiBuffer` / `RuntimeServices`）**:
+  - `RomajiRuleTable` は共有不変 `.default` とカスタムオーバーレイ構築（`entries`・`validPrefixes`・`maxKeyLength` 事前計算・不変参照共有による O(1) コピー＆等価比較）を提供する。`romajiCustomEnabled == false` または有効エントリ 0 件時は `.default` を使用し、既存デフォルト挙動と 100% 一致させる。
+  - `RomajiBuffer` は `RomajiRuleTable` を参照し、**排他的完全一致 → プレフィックス待機 → 最長一致プレフィックス確定 → 撥音 `n` ルール → 促音ルール → 安全フォールバック** の順でバックトラック解決する。`flushUnit()` / `flushUnits()` も `table.entries` および最長一致プレフィックスを照合してから未登録単独 `n` → `ん` を適用するため、`"-"`＋`"--"` や `"ca"`＋`"can"`、単一子音カスタムでも取りこぼしなく確定できる。
+  - `RuntimeServices` は `RomajiCustomStore` を既存 3 重監視経路（`romajiCustomDidChangeNotification` 分散通知・設定ディレクトリ `DispatchSource`・スロットル付きメタデータ検査）へ統合し、世代番号キャッシュ済みの `RomajiRuleTable` を `currentInputConfiguration()` で O(1) 提供する（IME 再起動なし即反映）。
+- **設定画面 UI（`InputKeyOperationsView` / `RomajiCustomCard` / `ContextPrivacyView`）**:
+  - 「入力・キー操作」タブの 2 段目へ `RomajiCustomCard` を配置し、有効／無効トグル（自動保存＋通知）、追加フォーム（打鍵・出力・コメント任意・クリア／追加ボタン・エラー／ステータス表示）、操作バー（再読み込み・TSV を開く・確認アラート付きすべてクリア）、診断表示、個別削除付き一覧を提供する。
+  - かな入力選択中（`inputMode == .kana`）は `romajiCustomEnabled` や `romaji_custom.tsv` の保存値を変更・削除せず、カード内操作を `.disabled(true)`・`.opacity(0.52)` でグレーアウトして「ローマ字入力のときに有効になります」を表示する。
 
 ---
 
@@ -217,7 +238,7 @@ koto-type/
 │   └── IMECore/                              # InputMethodKit / AppKit 非依存の純粋 Swift Package
 │       ├── Package.swift                     # KotoTypeStorage（Foundation のみ）＋ IMECore（opt-in Trait: Zenzai / ZenzaiCPU）
 │       ├── Sources/
-│       │   ├── KotoTypeStorage/              # 永続パス・設定 JSON・ユーザー辞書 TSV・ショートカット設定・プリフィルサニタイザ・0600 ローカル IPC
+│       │   ├── KotoTypeStorage/              # 永続パス・設定 JSON・ユーザー辞書 TSV・ローマ字カスタム TSV・ショートカット設定・プリフィルサニタイザ・0600 ローカル IPC
 │       │   └── IMECore/
 │       │   ├── IMECore.swift
 │       │   ├── Context/
@@ -237,9 +258,11 @@ koto-type/
 │       │   │   ├── AutoRerankingClausePostProcessor.swift # 文節自動リランク後処理（Phase 4B ガード強化・高速化・既定 ON）
 │       │   │   ├── WarmupPromotingConverter.swift # 非同期プリウォーム・Hybrid 自動昇格
 │       │   │   └── ZenzaiConfiguration.swift      # Zenzai 設定・Backend 判定・ローカルモデルロケータ
+│       │   ├── Kana/
+│       │   │   └── JISKanaMapper.swift            # JIS かな標準配列（48 物理キー・濁点/半濁点 NFC 合成）
 │       │   ├── Romaji/
-│       │   │   ├── RomajiTable.swift
-│       │   │   └── RomajiBuffer.swift
+│       │   │   ├── RomajiTable.swift              # 既定ローマ字テーブル・不変 RomajiRuleTable オーバーレイ
+│       │   │   └── RomajiBuffer.swift             # 最長一致バックトラック・flushUnit() テーブル照合対応バッファ
 │       │   ├── State/
 │       │   │   ├── KeyEvent.swift
 │       │   │   ├── ConversionClause.swift         # 1 文節モデル・MarkedTextPresentation・再変換リクエスト
@@ -420,4 +443,7 @@ koto-type/
 10. **Phase 4C（Step 4C-1 / Step 4C-2 完了）**:
     - **Step 4C-1**：`KotoTypeStorage` モジュール分離、ユーザー辞書（`user_dictionary.tsv`：TSV コーデック・バリデーション・9 品詞 CID/MID・入力読みスコープ注入＋完全一致 2 位以降補完・日常語非干渉・`InputContext.secure` 完全バイパス）、周囲文脈読み込み ON/OFF トグル（`settings.json`・`disabledBySetting`・OFF 時 AX 完全スキップ＋`IsSecureEventInputEnabled()` 遮断維持）、別プロセス設定アプリ `KotoTypeSettings.app`（`ZenzBackend.framework` 非リンク・ウィンドウ閉鎖即終了・3 重自動反映）を実装。
     - **Step 4C-2**：ユーザー辞書直接起動ショートカット（既定 `Ctrl+Shift+D`、`idle` のみ反応・非 `idle` 透過、設定画面からのキーバインド変更・有効/無効・初期値リセット＋安全バリデーション＋IME 再起動なし即時反映）、クリップボード不使用の 2 段構え選択テキスト取得（`IMKTextInput`＋AX `kAXSelectedTextAttribute` 80ms フォールバック・`IsSecureEventInputEnabled()`/`AXSecureTextField` 完全遮断・`UserDictionaryPrefillSanitizer`）、`0600` ローカル `AF_UNIX` ソケットによるワンショット揮発性 IPC（`getpeereid`/`LOCAL_PEERPID`/`proc_pidpath` 検証・TTL 10 秒）、および「読み」欄初期フォーカス＋Enter 登録 UX を実装。単体テスト 234 tests / 21 suites（Trait なし・`-c release --traits Zenzai` 双方）・静的規約チェック 0 件違反・実機ビルド配置／固定証明書署名／依存検証を全通過。
-    - Step 4C-3 以降で他 IME 辞書インポート、ローマ字打鍵カスタム等を検討。
+    - Step 4C-3 以降で他 IME 辞書インポート等を検討。
+11. **Phase 4D（Step 4D-1 / Step 4D-2 完了）**:
+    - **Step 4D-1**：設定アプリへ「入力・キー操作」タブを新設（辞書ショートカットカード移設）し、`settings.json` の `inputMode` によるローマ字入力／JIS かな標準配列（全 48 物理キー・濁点 21 文字／半濁点 5 文字 NFC 後置合成・JIS 固有キー対応・Shift 一時英数無効化）の切替と `InputStateMachine` の `idle` 境界安全反映を実装。
+    - **Step 4D-2**：ローマ字カスタム（`romaji_custom.tsv`：TSV コーデック・バリデーション・コメント保持での追加／削除／全クリア・1,000 件 / 256 KB 上限・設定初回操作時のみテンプレート生成・破損データ安全フォールバック、`settings.json` の `romajiCustomEnabled`）、不変 `RomajiRuleTable` オーバーレイ（無効・0 件時は `.default` で既存挙動 100% 一致）、`RomajiBuffer` 最長一致プレフィックスバックトラック＆`flushUnit()` テーブル照合、`RuntimeServices` の 3 重監視統合＋世代番号キャッシュによる O(1) 即時反映、`KotoTypeSettings` の `RomajiCustomCard`（かな入力選択時のグレーアウト＆保存値非破壊）および `ContextPrivacyView` 反映を実装。単体テスト **262 tests / 23 suites**（Trait なし・`-c release --traits Zenzai` 双方）・静的規約チェック違反 0 件・実機ビルド配置／固定証明書署名／`KotoTypeSettings` の `ZenzBackend.framework` 非リンク検証を全通過。

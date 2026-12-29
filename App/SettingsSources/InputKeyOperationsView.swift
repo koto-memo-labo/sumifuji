@@ -11,7 +11,7 @@ struct InputKeyOperationsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("入力・キー操作")
                         .font(.system(size: 23, weight: .semibold))
-                    Text("入力方式の切り替えやショートカットキーを設定できます。変更は自動的に保存され、IME の再起動なしで即時反映されます。")
+                    Text("入力方式の切り替え・ローマ字カスタム・ショートカットキーを設定できます。変更は自動的に保存され、IME の再起動なしで即時反映されます。")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -20,7 +20,8 @@ struct InputKeyOperationsView: View {
                 // 1 段目: 入力方式（ローマ字入力 / かな入力）
                 inputModeCard
 
-                // 2 段目（次ステップでローマ字カスタムカードを配置予定）
+                // 2 段目: ローマ字カスタム
+                RomajiCustomCard(viewModel: viewModel)
 
                 // 3 段目: 辞書を開くショートカット
                 UserDictionaryShortcutCard(viewModel: viewModel)

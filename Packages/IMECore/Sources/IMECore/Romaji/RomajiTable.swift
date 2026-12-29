@@ -1,4 +1,5 @@
 import Foundation
+import KotoTypeStorage
 
 /// ローマ字からひらがなへの変換テーブルとプレフィックス判定を提供する。
 public enum RomajiTable: Sendable {
@@ -108,7 +109,10 @@ public enum RomajiTable: Sendable {
     ]
 
     /// いずれかのキーの真接頭辞（部分一致で追加入力を待つべき文字列）の集合。
-    public static let validPrefixes: Set<String> = {
+    public static let validPrefixes: Set<String> = computeValidPrefixes(for: entries)
+
+    /// 指定テーブル内の全キーから真接頭辞集合を事前計算する。
+    public static func computeValidPrefixes(for entries: [String: String]) -> Set<String> {
         var prefixes = Set<String>()
         for key in entries.keys where key.count > 1 {
             var currentIndex = key.startIndex
@@ -119,5 +123,114 @@ public enum RomajiTable: Sendable {
             }
         }
         return prefixes
-    }()
+    }
+}
+
+/// デフォルトテーブルまたはカスタムオーバーレイを不変スナップショットとして保持するローマ字変換ルールテーブル。
+/// 内部ストレージを不変参照共有することで、`InputConfiguration` や `RomajiBuffer` のコピー・等価比較を O(1) で行える。
+public struct RomajiRuleTable: Equatable, Hashable, Sendable {
+    private final class Storage: Sendable {
+        let entries: [String: String]
+        let validPrefixes: Set<String>
+        let maxKeyLength: Int
+        let isDefault: Bool
+
+        init(
+            entries: [String: String],
+            validPrefixes: Set<String>,
+            maxKeyLength: Int,
+            isDefault: Bool
+        ) {
+            self.entries = entries
+            self.validPrefixes = validPrefixes
+            self.maxKeyLength = maxKeyLength
+            self.isDefault = isDefault
+        }
+    }
+
+    private let storage: Storage
+
+    /// 既定のローマ字テーブル（共有不変インスタンス）。
+    public static let `default` = RomajiRuleTable(
+        entries: RomajiTable.entries,
+        validPrefixes: RomajiTable.validPrefixes,
+        isDefault: true
+    )
+
+    /// ローマ字列（小文字）から出力文字列へのマッピング。
+    public var entries: [String: String] { storage.entries }
+    /// いずれかのキーの真接頭辞集合。
+    public var validPrefixes: Set<String> { storage.validPrefixes }
+    /// 登録済みキーの最大文字数。
+    public var maxKeyLength: Int { storage.maxKeyLength }
+    /// 既定テーブル（カスタムオーバーレイなし）であるか。
+    public var isDefault: Bool { storage.isDefault }
+
+    private init(
+        entries: [String: String],
+        validPrefixes: Set<String>,
+        isDefault: Bool
+    ) {
+        let maxLength = entries.keys.reduce(into: 0) { partialResult, key in
+            let count = key.count
+            if count > partialResult {
+                partialResult = count
+            }
+        }
+        self.storage = Storage(
+            entries: entries,
+            validPrefixes: validPrefixes,
+            maxKeyLength: maxLength,
+            isDefault: isDefault
+        )
+    }
+
+    /// 任意のルール辞書から不変テーブルを構築する。
+    public init(entries: [String: String]) {
+        if entries == RomajiTable.entries {
+            self = .default
+            return
+        }
+        let prefixes = RomajiTable.computeValidPrefixes(for: entries)
+        self.init(entries: entries, validPrefixes: prefixes, isDefault: false)
+    }
+
+    /// 既定テーブルへカスタムエントリ群をオーバーレイ適用した不変テーブルを構築する。
+    /// `enabled == false` または有効エントリ 0 件時は `.default` をそのまま返し、既存デフォルト挙動と 100% 一致させる。
+    /// 同一打鍵が複数渡された場合は先勝ちで適用する。
+    public static func overlaying(
+        customEntries: [RomajiCustomEntry],
+        enabled: Bool = true
+    ) -> RomajiRuleTable {
+        guard enabled, !customEntries.isEmpty else {
+            return .default
+        }
+
+        var merged = RomajiTable.entries
+        var seenInputs = Set<String>()
+        seenInputs.reserveCapacity(customEntries.count)
+        for entry in customEntries {
+            guard seenInputs.insert(entry.input).inserted else {
+                continue
+            }
+            merged[entry.input] = entry.output
+        }
+
+        if merged == RomajiTable.entries {
+            return .default
+        }
+        let prefixes = RomajiTable.computeValidPrefixes(for: merged)
+        return RomajiRuleTable(entries: merged, validPrefixes: prefixes, isDefault: false)
+    }
+
+    public static func == (lhs: RomajiRuleTable, rhs: RomajiRuleTable) -> Bool {
+        if lhs.storage === rhs.storage {
+            return true
+        }
+        return lhs.storage.entries == rhs.storage.entries
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(storage.entries)
+    }
 }

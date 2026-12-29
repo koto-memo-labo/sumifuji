@@ -340,7 +340,9 @@ public struct InputStateMachine: Equatable, Sendable {
             guard let unit = resolveKanaModeUnit(for: event) else {
                 return .passThrough
             }
-            var composition = KanaComposition()
+            var composition = KanaComposition(
+                romajiBuffer: RomajiBuffer(table: inputConfiguration.romajiTable)
+            )
             composition.appendKanaUnitWithMarkComposition(unit)
             state = .composingKana(composition)
             return .handled([.updateMarkedText(composition.displayText)])
@@ -360,7 +362,9 @@ public struct InputStateMachine: Equatable, Sendable {
             }
 
             // Shift + 記号や通常文字はすべてかな未確定として開始する。
-            var composition = KanaComposition()
+            var composition = KanaComposition(
+                romajiBuffer: RomajiBuffer(table: inputConfiguration.romajiTable)
+            )
             for character in text {
                 composition.appendCharacter(character)
             }
@@ -480,7 +484,7 @@ public struct InputStateMachine: Equatable, Sendable {
                 }
                 let kanaComposition = KanaComposition(
                     segments: composition.prefixSegments,
-                    romajiBuffer: RomajiBuffer(),
+                    romajiBuffer: RomajiBuffer(table: inputConfiguration.romajiTable),
                     entries: composition.prefixEntries
                 )
                 state = .composingKana(kanaComposition)
@@ -579,7 +583,7 @@ public struct InputStateMachine: Equatable, Sendable {
         case .escape:
             let kanaComposition = KanaComposition(
                 segments: session.originalSegments,
-                romajiBuffer: RomajiBuffer(),
+                romajiBuffer: RomajiBuffer(table: inputConfiguration.romajiTable),
                 entries: session.originalEntries
             )
             state = .composingKana(kanaComposition)
@@ -588,7 +592,7 @@ public struct InputStateMachine: Equatable, Sendable {
         case .backspace:
             var kanaComposition = KanaComposition(
                 segments: session.originalSegments,
-                romajiBuffer: RomajiBuffer(),
+                romajiBuffer: RomajiBuffer(table: inputConfiguration.romajiTable),
                 entries: session.originalEntries
             )
             kanaComposition.deleteLast()

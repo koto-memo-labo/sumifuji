@@ -68,6 +68,20 @@ final class SettingsViewModel: ObservableObject {
     @Published var inputMode: InputMode = .romaji
     @Published var inputModeErrorMessage: String?
 
+    // ローマ字カスタム設定・状態
+    @Published var romajiCustomEnabled: Bool = true
+    @Published var romajiCustomEntries: [RomajiCustomEntry] = []
+    @Published var romajiCustomInvalidLineCount: Int = 0
+    @Published var romajiCustomDuplicateCount: Int = 0
+    @Published var romajiCustomTruncatedByLimit: Bool = false
+    @Published var romajiCustomExceededFileSizeLimit: Bool = false
+    @Published var romajiCustomDidFailUTF8Decode: Bool = false
+    @Published var romajiCustomInputText: String = ""
+    @Published var romajiCustomOutputText: String = ""
+    @Published var romajiCustomCommentText: String = ""
+    @Published var romajiCustomFormErrorMessage: String?
+    @Published var romajiCustomStatusNoticeMessage: String?
+
     // ユーザー辞書ショートカット設定
     @Published var userDictionaryShortcut: UserDictionaryShortcutSetting = .defaultShortcut
     @Published var shortcutValidationError: String?
@@ -81,6 +95,7 @@ final class SettingsViewModel: ObservableObject {
     private let paths: KotoTypePaths
     private let settingsStore: SettingsStore
     private let userDictionaryStore: UserDictionaryStore
+    private let romajiCustomStore: RomajiCustomStore
     private var accessibilityResponseObserver: NSObjectProtocol?
     private var statusRequestGeneration: UInt64 = 0
     private var isUpdatingToggleFromReload = false
@@ -89,6 +104,7 @@ final class SettingsViewModel: ObservableObject {
         self.paths = paths
         self.settingsStore = SettingsStore(paths: paths)
         self.userDictionaryStore = UserDictionaryStore(paths: paths)
+        self.romajiCustomStore = RomajiCustomStore(paths: paths)
     }
 
     deinit {
@@ -130,10 +146,14 @@ final class SettingsViewModel: ObservableObject {
         refreshMainAppAccessibilityStatus()
     }
 
-    /// ディスクから `user_dictionary.tsv` と `settings.json` を最新状態へ再読み込みする。
+    /// ディスクから `user_dictionary.tsv`・`romaji_custom.tsv`・`settings.json` を最新状態へ再読み込みする。
+    /// `romaji_custom.tsv` は未作成でも自動生成しない。
     func reloadAllFromDisk() {
         let dictResult = userDictionaryStore.forceReload()
         applyDictionaryLoadResult(dictResult)
+
+        let romajiResult = romajiCustomStore.forceReload()
+        applyRomajiCustomLoadResult(romajiResult)
 
         let settingsResult = settingsStore.forceReload()
         applySettingsLoadResult(settingsResult)
@@ -242,6 +262,7 @@ final class SettingsViewModel: ObservableObject {
     }
 
     /// 入力方式（ローマ字入力 / かな入力）を自動保存し、IME へ即時反映を通知する。
+    /// かな入力へ切り替えても `romajiCustomEnabled` や `romaji_custom.tsv` の保存値は上書き・削除しない。
     func setInputMode(_ mode: InputMode) {
         guard !isUpdatingToggleFromReload, mode != inputMode else {
             return
@@ -258,6 +279,149 @@ final class SettingsViewModel: ObservableObject {
             postSettingsDidChange()
         } catch {
             inputModeErrorMessage = "入力方式の保存に失敗しました: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - ローマ字カスタム操作
+
+    /// ローマ字カスタム設定が現在操作可能か（ローマ字入力選択時のみ有効）。
+    var isRomajiCustomInteractive: Bool {
+        inputMode == .romaji
+    }
+
+    /// ローマ字カスタム追加フォームにクリア対象があるか。
+    var canClearRomajiCustomAddForm: Bool {
+        !romajiCustomInputText.isEmpty
+            || !romajiCustomOutputText.isEmpty
+            || !romajiCustomCommentText.isEmpty
+    }
+
+    /// ローマ字カスタム追加フォームの入力欄・ステータス表示を初期状態へ戻す。
+    func clearRomajiCustomAddForm() {
+        romajiCustomInputText = ""
+        romajiCustomOutputText = ""
+        romajiCustomCommentText = ""
+        romajiCustomFormErrorMessage = nil
+        romajiCustomStatusNoticeMessage = nil
+    }
+
+    /// ローマ字カスタムの有効／無効を自動保存し、IME へ即時反映を通知する。
+    /// かな入力選択中は既存保存値を上書きしない。
+    func setRomajiCustomEnabled(_ enabled: Bool) {
+        guard !isUpdatingToggleFromReload, isRomajiCustomInteractive else {
+            return
+        }
+        romajiCustomFormErrorMessage = nil
+        romajiCustomEnabled = enabled
+
+        var updated = settingsStore.currentSettings()
+        updated.romajiCustomEnabled = enabled
+
+        do {
+            try settingsStore.save(updated)
+            didFallbackFromCorruptSettings = false
+            postSettingsDidChange()
+        } catch {
+            romajiCustomFormErrorMessage = "ローマ字カスタム設定の保存に失敗しました: \(error.localizedDescription)"
+        }
+    }
+
+    /// ディスクから `romaji_custom.tsv` を再読み込みする（未作成時は生成しない）。
+    func reloadRomajiCustomFromDisk() {
+        guard isRomajiCustomInteractive else {
+            return
+        }
+        romajiCustomFormErrorMessage = nil
+        let result = romajiCustomStore.forceReload()
+        applyRomajiCustomLoadResult(result)
+        romajiCustomStatusNoticeMessage = "ローマ字カスタムを再読み込みしました。"
+    }
+
+    /// フォーム入力を検証し、ローマ字カスタムへ 1 エントリを追加保存して IME へ通知する。
+    func addRomajiCustomEntry() {
+        guard isRomajiCustomInteractive else {
+            return
+        }
+        romajiCustomFormErrorMessage = nil
+        romajiCustomStatusNoticeMessage = nil
+
+        let trimmedComment = romajiCustomCommentText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        do {
+            _ = try romajiCustomStore.addEntry(
+                input: romajiCustomInputText,
+                output: romajiCustomOutputText,
+                comment: trimmedComment
+            )
+            applyRomajiCustomLoadResult(romajiCustomStore.currentLoadResult())
+            romajiCustomInputText = ""
+            romajiCustomOutputText = ""
+            romajiCustomCommentText = ""
+            romajiCustomStatusNoticeMessage = "ローマ字ルールを追加しました。"
+            postRomajiCustomDidChange()
+        } catch let validationError as RomajiCustomValidationError {
+            romajiCustomFormErrorMessage = validationError.errorDescription
+        } catch {
+            romajiCustomFormErrorMessage = "保存に失敗しました: \(error.localizedDescription)"
+        }
+    }
+
+    /// 指定のローマ字カスタムエントリを削除保存し、IME へ即時反映を通知する。
+    func deleteRomajiCustomEntry(_ entry: RomajiCustomEntry) {
+        guard isRomajiCustomInteractive else {
+            return
+        }
+        romajiCustomFormErrorMessage = nil
+        romajiCustomStatusNoticeMessage = nil
+
+        do {
+            let removed = try romajiCustomStore.removeEntry(input: entry.input)
+            applyRomajiCustomLoadResult(romajiCustomStore.currentLoadResult())
+            if removed {
+                romajiCustomStatusNoticeMessage = "ローマ字ルールを削除しました。"
+                postRomajiCustomDidChange()
+            }
+        } catch let validationError as RomajiCustomValidationError {
+            romajiCustomFormErrorMessage = validationError.errorDescription
+        } catch {
+            romajiCustomFormErrorMessage = "削除に失敗しました: \(error.localizedDescription)"
+        }
+    }
+
+    /// 登録済みのすべてのローマ字カスタムエントリを `#` コメント行を保持したままクリアし、IME へ通知する。
+    func clearAllRomajiCustomEntries() {
+        guard isRomajiCustomInteractive else {
+            return
+        }
+        romajiCustomFormErrorMessage = nil
+        romajiCustomStatusNoticeMessage = nil
+
+        do {
+            let removedCount = try romajiCustomStore.clearAllEntries()
+            applyRomajiCustomLoadResult(romajiCustomStore.currentLoadResult())
+            if removedCount > 0 {
+                romajiCustomStatusNoticeMessage = "ローマ字ルールをすべてクリアしました（\(removedCount) 件）。"
+                postRomajiCustomDidChange()
+            }
+        } catch let validationError as RomajiCustomValidationError {
+            romajiCustomFormErrorMessage = validationError.errorDescription
+        } catch {
+            romajiCustomFormErrorMessage = "クリアに失敗しました: \(error.localizedDescription)"
+        }
+    }
+
+    /// `romaji_custom.tsv`（未作成時はテンプレート生成）を既定エディタで開く。
+    func openRomajiCustomFile() {
+        guard isRomajiCustomInteractive else {
+            return
+        }
+        romajiCustomFormErrorMessage = nil
+        do {
+            let fileURL = try romajiCustomStore.ensureTemplateFileExistsIfNeeded()
+            applyRomajiCustomLoadResult(romajiCustomStore.currentLoadResult())
+            NSWorkspace.shared.open(fileURL)
+        } catch {
+            romajiCustomFormErrorMessage = "ローマ字カスタムファイルを開けませんでした: \(error.localizedDescription)"
         }
     }
 
@@ -410,10 +574,20 @@ final class SettingsViewModel: ObservableObject {
         exceededFileSizeLimit = result.exceededFileSizeLimit
     }
 
+    private func applyRomajiCustomLoadResult(_ result: RomajiCustomLoadResult) {
+        romajiCustomEntries = result.entries
+        romajiCustomInvalidLineCount = result.parseResult.invalidLineCount
+        romajiCustomDuplicateCount = result.parseResult.duplicateCount
+        romajiCustomTruncatedByLimit = result.parseResult.truncatedByLimit
+        romajiCustomExceededFileSizeLimit = result.exceededFileSizeLimit
+        romajiCustomDidFailUTF8Decode = result.didFailToDecodeUTF8
+    }
+
     private func applySettingsLoadResult(_ result: SettingsLoadResult) {
         isUpdatingToggleFromReload = true
         accessibilityContextEnabled = result.settings.accessibilityContextEnabled
         inputMode = result.settings.inputMode
+        romajiCustomEnabled = result.settings.romajiCustomEnabled
         userDictionaryShortcut = result.settings.userDictionaryShortcut
         didFallbackFromCorruptSettings = result.didFallbackFromCorruptJSON
         isUpdatingToggleFromReload = false
@@ -442,6 +616,15 @@ final class SettingsViewModel: ObservableObject {
     private func postUserDictionaryDidChange() {
         DistributedNotificationCenter.default().postNotificationName(
             KotoTypeIPCConstants.userDictionaryDidChangeNotification,
+            object: nil,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+    }
+
+    private func postRomajiCustomDidChange() {
+        DistributedNotificationCenter.default().postNotificationName(
+            KotoTypeIPCConstants.romajiCustomDidChangeNotification,
             object: nil,
             userInfo: nil,
             deliverImmediately: true
