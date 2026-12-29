@@ -1,5 +1,6 @@
 import Foundation
 import KanaKanjiConverterModuleWithDefaultDictionary
+import KotoTypeStorage
 
 /// `AzooKeyKanaKanjiConverter`（デフォルト辞書付き）をラップする変換アダプタ。
 /// オプションで `ZenzaiConfiguration` を注入でき、モデル未配置や読み込み失敗時は通常の辞書変換へ安全にフォールバックする。
@@ -7,6 +8,16 @@ import KanaKanjiConverterModuleWithDefaultDictionary
 public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLookup, SegmentedCandidateProvidingConverter, @unchecked Sendable {
     /// Zenzai 用トピック文字列の最大文字数（`ZenzPromptBuilder` の上限 25 文字と整合）。
     internal static let maxTopicLength = 25
+    /// 変換 1 回あたりに動的ユーザー辞書へ一時注入する最大ユーザー辞書エントリ数。
+    internal static let maxUserDictionaryInjectedEntries = 32
+    /// 読み 3 文字以上のユーザー辞書エントリ基準コスト。
+    internal static let userDictionaryStandardCost: Float = -10.0
+    /// 読み 1〜2 文字のユーザー辞書エントリ基準コスト（短読み日常語への干渉抑止）。
+    internal static let userDictionaryShortReadingCost: Float = -11.5
+    /// 同一読みに複数登録がある場合の 1 件あたり段階コスト差。
+    internal static let userDictionarySameReadingStep: Float = -0.05
+    /// ユーザー辞書エントリのコスト下限。
+    internal static let userDictionaryMinimumCost: Float = -14.5
 
     /// コンパイル時に Zenzai バックエンド（`Zenzai` / `ZenzaiCPU` Trait）が有効化されているか。
     public static var isZenzaiBackendCompiled: Bool {
@@ -18,6 +29,7 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
     private let dictionaryLookupBaseOptions: ConvertRequestOptions
     private let zenzaiConfiguration: ZenzaiConfiguration?
     private let dynamicKatakanaConfiguration: DynamicKatakanaVocabularyConfiguration
+    private let userDictionaryProvider: (any UserDictionaryProviding)?
     private let clausePostProcessor: any ClausePostProcessor
     private let maxCandidateCount: Int
     private let lock = NSLock()
@@ -28,12 +40,14 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         maxCandidateCount: Int = 10,
         zenzaiConfiguration: ZenzaiConfiguration? = nil,
         clausePostProcessor: any ClausePostProcessor = NoOpClausePostProcessor(),
-        dynamicKatakanaConfiguration: DynamicKatakanaVocabularyConfiguration = .default
+        dynamicKatakanaConfiguration: DynamicKatakanaVocabularyConfiguration = .default,
+        userDictionaryProvider: (any UserDictionaryProviding)? = nil
     ) {
         let clampedCount = max(1, maxCandidateCount)
         self.maxCandidateCount = clampedCount
         self.zenzaiConfiguration = zenzaiConfiguration
         self.dynamicKatakanaConfiguration = dynamicKatakanaConfiguration
+        self.userDictionaryProvider = userDictionaryProvider
         self.clausePostProcessor = clausePostProcessor
         self.converter = KanaKanjiConverter.withDefaultDictionary(
             preloadDictionary: preloadDictionary
@@ -164,8 +178,15 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
 
         // かな区間のみの場合は全体を一括変換する。
         if !hasAlphanumericSegment {
-            let texts = convertKanaTexts(fullReading, context: context)
-            return buildCandidateList(from: texts, fallbackReading: fullReading)
+            let safeContext = context.isSecureField ? .secure : context
+            let texts = convertKanaTexts(fullReading, context: safeContext)
+            let baseCandidates = buildCandidateList(from: texts, fallbackReading: fullReading)
+            return completeSingleClauseUserDictionaryCandidates(
+                in: baseCandidates,
+                reading: fullReading,
+                maxCount: maxCandidateCount,
+                context: safeContext
+            )
         }
 
         // かな・英字混在の場合は英字区間を固定保持し、かな区間ごとに分割変換して合成する。
@@ -187,11 +208,12 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         let fullCandidates = segmentedCandidates.map(\.candidate)
         var resolvedClauses = primary.clauses
         if resolvedClauses.count == 1, resolvedClauses[0].kind == .kana {
-            let clauseCandidates: [ConversionCandidate]
-            if segmentedOutput.usedZenzai {
-                let dictionaryCandidates = lookupDictionaryCandidates(
+            var clauseCandidates: [ConversionCandidate]
+            if segmentedOutput.usedZenzai, !safeContext.isSecureField {
+                let dictionaryCandidates = lookupDictionaryCandidatesInternal(
                     reading: resolvedClauses[0].reading,
-                    maxCount: maxCandidateCount
+                    maxCount: maxCandidateCount,
+                    allowUserDictionary: true
                 )
                 clauseCandidates = Self.mergeSupplementaryCandidates(
                     primary: fullCandidates,
@@ -202,6 +224,12 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             } else {
                 clauseCandidates = fullCandidates
             }
+            clauseCandidates = completeSingleClauseUserDictionaryCandidates(
+                in: clauseCandidates,
+                reading: resolvedClauses[0].reading,
+                maxCount: maxCandidateCount,
+                context: safeContext
+            )
             resolvedClauses[0] = ClauseSegmenter.makeFallbackSingleClause(
                 reading: resolvedClauses[0].reading,
                 surface: resolvedClauses[0].originalSurface,
@@ -240,19 +268,32 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         }
 
         guard rawResult.usedZenzai else {
-            return buildCandidateList(from: primaryTexts, fallbackReading: reading)
+            let baseCandidates = buildCandidateList(from: primaryTexts, fallbackReading: reading)
+            return completeSingleClauseUserDictionaryCandidates(
+                in: baseCandidates,
+                reading: reading,
+                maxCount: maxCandidateCount,
+                context: safeContext
+            )
         }
 
         let primaryCandidates = primaryTexts.map { ConversionCandidate(text: $0, reading: reading) }
-        let dictionaryCandidates = lookupDictionaryCandidates(
+        let dictionaryCandidates = lookupDictionaryCandidatesInternal(
             reading: reading,
-            maxCount: maxCandidateCount
+            maxCount: maxCandidateCount,
+            allowUserDictionary: !safeContext.isSecureField
         )
-        return Self.mergeSupplementaryCandidates(
+        let merged = Self.mergeSupplementaryCandidates(
             primary: primaryCandidates,
             supplementary: dictionaryCandidates,
             reading: reading,
             maxCount: maxCandidateCount
+        )
+        return completeSingleClauseUserDictionaryCandidates(
+            in: merged,
+            reading: reading,
+            maxCount: maxCandidateCount,
+            context: safeContext
         )
     }
 
@@ -302,8 +343,23 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         reading: String,
         maxCount: Int = 10
     ) -> [ConversionCandidate] {
-        lookupDictionaryCandidatesWithMorphemes(reading: reading, maxCount: maxCount)
-            .map(\.candidate)
+        lookupDictionaryCandidatesInternal(
+            reading: reading,
+            maxCount: maxCount,
+            allowUserDictionary: true
+        )
+    }
+
+    private func lookupDictionaryCandidatesInternal(
+        reading: String,
+        maxCount: Int,
+        allowUserDictionary: Bool
+    ) -> [ConversionCandidate] {
+        lookupDictionaryCandidatesWithMorphemesInternal(
+            reading: reading,
+            maxCount: maxCount,
+            allowUserDictionary: allowUserDictionary
+        ).map(\.candidate)
     }
 
     /// 軽量辞書（Zenzai オフ・文脈なし）で形態素品詞情報（CID/MID）付きの単文節同音候補を取得する。
@@ -312,12 +368,32 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         reading: String,
         maxCount: Int = 10
     ) -> [ClauseDictionaryCandidate] {
+        lookupDictionaryCandidatesWithMorphemesInternal(
+            reading: reading,
+            maxCount: maxCount,
+            allowUserDictionary: true
+        )
+    }
+
+    internal func lookupDictionaryCandidatesWithMorphemesInternal(
+        reading: String,
+        maxCount: Int,
+        allowUserDictionary: Bool
+    ) -> [ClauseDictionaryCandidate] {
         guard !reading.isEmpty else {
             return []
         }
         let clampedMax = max(1, maxCount)
+        let userElements = allowUserDictionary
+            ? makeUserDictionaryElements(for: reading)
+            : []
+
         lock.lock()
-        let execution = executeDictionaryLookupLocked(reading: reading, maxCount: clampedMax)
+        let execution = executeDictionaryLookupLocked(
+            reading: reading,
+            maxCount: clampedMax,
+            userDictionaryElements: userElements
+        )
         lock.unlock()
 
         let rawCandidates = Self.extractFullInputCandidates(
@@ -370,6 +446,17 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             }
         }
 
+        if allowUserDictionary {
+            let exactMatches = makeUserDictionaryExactMatches(for: reading)
+            results = Self.insertMissingExactUserDictionaryMorphemeCandidates(
+                into: results,
+                exactMatches: exactMatches,
+                reading: reading,
+                maxCount: clampedMax
+            )
+            seen = Set(results.map(\.text))
+        }
+
         // 元の未変換文字列をフォールバック候補として選択可能に保つ（buildCandidateList と同一契約）。
         if seen.insert(reading).inserted {
             results.append(
@@ -385,6 +472,150 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
 
     internal var candidateLimit: Int {
         maxCandidateCount
+    }
+
+    /// 既存 1 位順位を変えず、候補から漏れた完全一致ユーザー辞書語のみを 2 位以降へ重複排除して補完する。
+    /// 機密入力欄（`context.isSecureField == true`）では完全にバイパスする。
+    internal func completeSingleClauseUserDictionaryCandidates(
+        in candidates: [ConversionCandidate],
+        reading: String,
+        maxCount: Int,
+        context: InputContext
+    ) -> [ConversionCandidate] {
+        guard !context.isSecureField, !reading.isEmpty, !candidates.isEmpty else {
+            return candidates
+        }
+        let exactMatches = makeUserDictionaryExactMatches(for: reading)
+        guard !exactMatches.isEmpty else {
+            return candidates
+        }
+        return Self.insertMissingExactUserDictionaryCandidates(
+            into: candidates,
+            exactMatches: exactMatches,
+            reading: reading,
+            maxCount: maxCount
+        )
+    }
+
+    // MARK: - ユーザー辞書コスト・補完ロジック（テストから直接検証可能）
+
+    internal static func userDictionaryCost(readingLength: Int, sameReadingIndex: Int) -> Float {
+        let base = readingLength >= 3 ? userDictionaryStandardCost : userDictionaryShortReadingCost
+        let adjusted = base + userDictionarySameReadingStep * Float(max(0, sameReadingIndex))
+        return max(userDictionaryMinimumCost, adjusted)
+    }
+
+    internal static func insertMissingExactUserDictionaryCandidates(
+        into candidates: [ConversionCandidate],
+        exactMatches: [UserDictionaryEntry],
+        reading: String,
+        maxCount: Int
+    ) -> [ConversionCandidate] {
+        guard !candidates.isEmpty, !exactMatches.isEmpty else {
+            return candidates
+        }
+
+        let effectiveLimit = max(1, maxCount)
+        let existingTexts = Set(candidates.map(\.text))
+        let missing = exactMatches.filter { !existingTexts.contains($0.word) }
+        guard !missing.isEmpty else {
+            return candidates
+        }
+
+        var result: [ConversionCandidate] = []
+        result.reserveCapacity(min(effectiveLimit + 1, candidates.count + missing.count + 1))
+        var seen = Set<String>()
+
+        // 1 位は絶対に動かさない。
+        let first = candidates[0]
+        if !first.text.isEmpty && seen.insert(first.text).inserted {
+            result.append(first)
+        }
+
+        // 漏れた完全一致ユーザー辞書語を 2 位以降へ重複排除して補完する。
+        for entry in missing {
+            if result.count >= effectiveLimit {
+                break
+            }
+            if !entry.word.isEmpty && seen.insert(entry.word).inserted {
+                result.append(ConversionCandidate(text: entry.word, reading: reading))
+            }
+        }
+
+        // 元の 2 位以降を続けて詰める。
+        for candidate in candidates.dropFirst() {
+            if result.count >= effectiveLimit {
+                break
+            }
+            if !candidate.text.isEmpty && seen.insert(candidate.text).inserted {
+                result.append(candidate)
+            }
+        }
+
+        if !reading.isEmpty && seen.insert(reading).inserted {
+            result.append(ConversionCandidate(text: reading, reading: reading))
+        }
+        return result
+    }
+
+    internal static func insertMissingExactUserDictionaryMorphemeCandidates(
+        into candidates: [ClauseDictionaryCandidate],
+        exactMatches: [UserDictionaryEntry],
+        reading: String,
+        maxCount: Int
+    ) -> [ClauseDictionaryCandidate] {
+        guard !candidates.isEmpty, !exactMatches.isEmpty else {
+            return candidates
+        }
+
+        let effectiveLimit = max(1, maxCount)
+        let existingTexts = Set(candidates.map(\.text))
+        let missing = exactMatches.filter { !existingTexts.contains($0.word) }
+        guard !missing.isEmpty else {
+            return candidates
+        }
+
+        var result: [ClauseDictionaryCandidate] = []
+        result.reserveCapacity(min(effectiveLimit + 1, candidates.count + missing.count + 1))
+        var seen = Set<String>()
+
+        // 1 位は絶対に動かさない。
+        let first = candidates[0]
+        if !first.text.isEmpty && seen.insert(first.text).inserted {
+            result.append(first)
+        }
+
+        // 漏れた完全一致ユーザー辞書語を品詞 CID/MID 付きで 2 位以降へ補完する。
+        for entry in missing {
+            if result.count >= effectiveLimit {
+                break
+            }
+            if !entry.word.isEmpty && seen.insert(entry.word).inserted {
+                let morpheme = ClauseMorphemeInfo(
+                    word: entry.word,
+                    ruby: entry.katakanaReading,
+                    lcid: entry.partOfSpeech.cid,
+                    rcid: entry.partOfSpeech.cid,
+                    mid: entry.partOfSpeech.mid
+                )
+                result.append(
+                    ClauseDictionaryCandidate(
+                        candidate: ConversionCandidate(text: entry.word, reading: reading),
+                        morphemes: [morpheme]
+                    )
+                )
+            }
+        }
+
+        for candidate in candidates.dropFirst() {
+            if result.count >= effectiveLimit {
+                break
+            }
+            if !candidate.text.isEmpty && seen.insert(candidate.text).inserted {
+                result.append(candidate)
+            }
+        }
+        return result
     }
 
     /// 全文候補とそれぞれに対応する文節列・Zenzai 使用有無を生成する（`ContextRerankingConverter` のリランク連携用）。
@@ -771,6 +1002,121 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         convertKanaRawCandidatesWithZenzaiStatus(reading, context: context).candidates
     }
 
+    private struct DynamicDictionaryEntryKey: Hashable {
+        let word: String
+        let katakanaReading: String
+    }
+
+    private func makeUserDictionaryExactMatches(for reading: String) -> [UserDictionaryEntry] {
+        guard let userDictionaryProvider, !reading.isEmpty else {
+            return []
+        }
+        let index = userDictionaryProvider.currentIndex()
+        guard !index.isEmpty else {
+            return []
+        }
+        let katakanaInput = CharacterTransformer.toFullWidthKatakana(
+            reading.precomposedStringWithCanonicalMapping
+        )
+        return index.exactMatches(forKatakanaReading: katakanaInput)
+    }
+
+    private func makeUserDictionaryElements(for reading: String) -> [DicdataElement] {
+        guard let userDictionaryProvider, !reading.isEmpty else {
+            return []
+        }
+        let index = userDictionaryProvider.currentIndex()
+        guard !index.isEmpty else {
+            return []
+        }
+        let katakanaInput = CharacterTransformer.toFullWidthKatakana(
+            reading.precomposedStringWithCanonicalMapping
+        )
+        let matches = index.matchingEntries(
+            forKatakanaReading: katakanaInput,
+            maxCount: Self.maxUserDictionaryInjectedEntries
+        )
+        guard !matches.isEmpty else {
+            return []
+        }
+        return matches.map { match in
+            let entry = match.entry
+            let cost = Self.userDictionaryCost(
+                readingLength: entry.katakanaReading.count,
+                sameReadingIndex: match.sameReadingIndex
+            )
+            return DicdataElement(
+                word: entry.word,
+                ruby: entry.katakanaReading,
+                cid: entry.partOfSpeech.cid,
+                mid: entry.partOfSpeech.mid,
+                value: PValue(cost)
+            )
+        }
+    }
+
+    /// ユーザー辞書（最大 32 件）と周囲文脈由来動的カタカナ辞書（最大 16 件）を統合構築する。
+    /// 同一 `(word, katakanaReading)` 重複時はユーザー辞書側を優先し、機密入力欄では常に空配列を返す。
+    internal func buildCombinedDynamicElements(
+        for reading: String,
+        context safeContext: InputContext
+    ) -> [DicdataElement] {
+        guard !safeContext.isSecureField, !reading.isEmpty else {
+            return []
+        }
+
+        let userElements = makeUserDictionaryElements(for: reading)
+        let katakanaEntries: [DynamicKatakanaEntry]
+        if dynamicKatakanaConfiguration.isEnabled {
+            katakanaEntries = ContextKatakanaExtractor.extractMatching(
+                from: safeContext,
+                forReading: reading,
+                configuration: dynamicKatakanaConfiguration
+            )
+        } else {
+            katakanaEntries = []
+        }
+
+        if userElements.isEmpty && katakanaEntries.isEmpty {
+            return []
+        }
+        if katakanaEntries.isEmpty {
+            return userElements
+        }
+
+        var combined: [DicdataElement] = []
+        combined.reserveCapacity(userElements.count + katakanaEntries.count)
+        var seenUserKeys = Set<DynamicDictionaryEntryKey>()
+        seenUserKeys.reserveCapacity(userElements.count)
+
+        for element in userElements {
+            combined.append(element)
+            seenUserKeys.insert(
+                DynamicDictionaryEntryKey(word: element.word, katakanaReading: element.ruby)
+            )
+        }
+
+        for entry in katakanaEntries {
+            let key = DynamicDictionaryEntryKey(
+                word: entry.word,
+                katakanaReading: entry.katakanaReading
+            )
+            guard !seenUserKeys.contains(key) else {
+                continue
+            }
+            combined.append(
+                DicdataElement(
+                    word: entry.word,
+                    ruby: entry.katakanaReading,
+                    cid: CIDData.固有名詞.cid,
+                    mid: MIDData.一般.mid,
+                    value: PValue(entry.value)
+                )
+            )
+        }
+        return combined
+    }
+
     private func convertKanaRawCandidatesWithZenzaiStatus(
         _ reading: String,
         context: InputContext
@@ -780,25 +1126,7 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         }
 
         let safeContext = context.isSecureField ? .secure : context
-        let dynamicElements: [DicdataElement]
-        if safeContext.isSecureField || !dynamicKatakanaConfiguration.isEnabled {
-            dynamicElements = []
-        } else {
-            let matchedEntries = ContextKatakanaExtractor.extractMatching(
-                from: safeContext,
-                forReading: reading,
-                configuration: dynamicKatakanaConfiguration
-            )
-            dynamicElements = matchedEntries.map { entry in
-                DicdataElement(
-                    word: entry.word,
-                    ruby: entry.katakanaReading,
-                    cid: CIDData.固有名詞.cid,
-                    mid: MIDData.一般.mid,
-                    value: PValue(entry.value)
-                )
-            }
-        }
+        let dynamicElements = buildCombinedDynamicElements(for: reading, context: safeContext)
 
         lock.lock()
         defer { lock.unlock() }
@@ -1016,8 +1344,19 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
 
     private func executeDictionaryLookupLocked(
         reading: String,
-        maxCount: Int
+        maxCount: Int,
+        userDictionaryElements: [DicdataElement]
     ) -> (mainResults: [Candidate], composingText: ComposingText) {
+        let injectedUserDictionary = !userDictionaryElements.isEmpty
+        if injectedUserDictionary {
+            converter.importDynamicUserDictionary(userDictionaryElements)
+        }
+        defer {
+            if injectedUserDictionary {
+                converter.importDynamicUserDictionary([])
+            }
+        }
+
         var options = dictionaryLookupBaseOptions
         options.N_best = min(max(1, maxCount), 6)
         var composingText = ComposingText()

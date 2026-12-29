@@ -45,6 +45,22 @@ final class InputController: IMKInputController {
         Int(NSEvent.EventTypeMask.keyDown.rawValue)
     }
 
+    override func menu() -> NSMenu? {
+        let menu = NSMenu(title: "KotoType")
+        let settingsItem = NSMenuItem(
+            title: "KotoType 設定…",
+            action: #selector(openSettings(_:)),
+            keyEquivalent: ""
+        )
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+        return menu
+    }
+
+    @objc private func openSettings(_ sender: Any?) {
+        services.openSettingsApp()
+    }
+
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event else {
             return false

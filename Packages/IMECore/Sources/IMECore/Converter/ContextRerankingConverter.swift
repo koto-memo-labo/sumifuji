@@ -153,9 +153,9 @@ public struct ContextRerankingConverter: ClauseAwareConverter, Sendable {
 
             var topClauses = segmentedCandidates[topIndex].clauses
             if topClauses.count == 1, topClauses[0].kind == .kana {
-                let clauseCandidates: [ConversionCandidate]
-                if segmentedOutput.usedZenzai, let dictionaryLookup {
-                    let limit = max(1, segmentedProvider.candidateLimit)
+                let limit = max(1, segmentedProvider.candidateLimit)
+                var clauseCandidates: [ConversionCandidate]
+                if segmentedOutput.usedZenzai, !safeContext.isSecureField, let dictionaryLookup {
                     let dictionaryCandidates = dictionaryLookup.lookupDictionaryCandidates(
                         reading: topClauses[0].reading,
                         maxCount: limit
@@ -169,6 +169,12 @@ public struct ContextRerankingConverter: ClauseAwareConverter, Sendable {
                 } else {
                     clauseCandidates = rerankedCandidates
                 }
+                clauseCandidates = segmentedProvider.completeSingleClauseUserDictionaryCandidates(
+                    in: clauseCandidates,
+                    reading: topClauses[0].reading,
+                    maxCount: limit,
+                    context: safeContext
+                )
                 topClauses[0] = ClauseSegmenter.makeFallbackSingleClause(
                     reading: topClauses[0].reading,
                     surface: topClauses[0].originalSurface,

@@ -19,6 +19,7 @@ let package = Package(
             name: "KotoType",
             dependencies: [
                 .product(name: "IMECore", package: "IMECore"),
+                .product(name: "KotoTypeStorage", package: "IMECore"),
             ],
             path: "Sources",
             swiftSettings: [
@@ -29,6 +30,17 @@ let package = Package(
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("InputMethodKit"),
                 .linkedFramework("Carbon"),
+            ]
+        ),
+        .executableTarget(
+            name: "KotoTypeSettings",
+            dependencies: [
+                .product(name: "KotoTypeStorage", package: "IMECore"),
+            ],
+            path: "SettingsSources",
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("SwiftUI"),
             ]
         ),
     ],

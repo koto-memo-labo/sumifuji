@@ -16,6 +16,10 @@ APP_NAME="KotoType"
 BUNDLE_NAME="${APP_NAME}.app"
 INFO_PLIST_SRC="${APP_DIR}/Resources/Info.plist"
 ENTITLEMENTS_SRC="${APP_DIR}/Resources/KotoType.entitlements"
+SETTINGS_APP_NAME="KotoTypeSettings"
+SETTINGS_BUNDLE_NAME="${SETTINGS_APP_NAME}.app"
+SETTINGS_INFO_PLIST_SRC="${APP_DIR}/SettingsResources/Info.plist"
+SETTINGS_ENTITLEMENTS_SRC="${APP_DIR}/SettingsResources/KotoTypeSettings.entitlements"
 INSTALL_DIR="${HOME}/Library/Input Methods"
 INSTALL_APP="${INSTALL_DIR}/${BUNDLE_NAME}"
 INSTALL_STAGING_DIR="${INSTALL_DIR}/.${APP_NAME}.staging"
@@ -191,20 +195,43 @@ if [[ ! -f "${EXECUTABLE_SRC}" ]]; then
     exit 1
 fi
 
+SETTINGS_EXECUTABLE_SRC="${BIN_DIR}/${SETTINGS_APP_NAME}"
+if [[ ! -f "${SETTINGS_EXECUTABLE_SRC}" ]]; then
+    echo "エラー: 設定アプリ実行バイナリが見つかりません: ${SETTINGS_EXECUTABLE_SRC}" >&2
+    exit 1
+fi
+
 STAGING_APP="${APP_DIR}/.build/${BUNDLE_NAME}"
 CONTENTS_DIR="${STAGING_APP}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 FRAMEWORKS_DIR="${CONTENTS_DIR}/Frameworks"
+HELPERS_DIR="${CONTENTS_DIR}/Helpers"
+SETTINGS_STAGING_APP="${HELPERS_DIR}/${SETTINGS_BUNDLE_NAME}"
+SETTINGS_CONTENTS_DIR="${SETTINGS_STAGING_APP}/Contents"
+SETTINGS_MACOS_DIR="${SETTINGS_CONTENTS_DIR}/MacOS"
 
-echo "==> ${BUNDLE_NAME} バンドルを組み立て中..."
+echo "==> ${BUNDLE_NAME} および ${SETTINGS_BUNDLE_NAME} バンドルを組み立て中..."
 rm -rf "${STAGING_APP}"
-mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}" "${FRAMEWORKS_DIR}"
+mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}" "${FRAMEWORKS_DIR}" "${SETTINGS_MACOS_DIR}"
 
 # 実行バイナリと Info.plist を配置
 cp "${EXECUTABLE_SRC}" "${MACOS_DIR}/${APP_NAME}"
 chmod +x "${MACOS_DIR}/${APP_NAME}"
 cp "${INFO_PLIST_SRC}" "${CONTENTS_DIR}/Info.plist"
+
+# 別プロセス設定アプリ（Contents/Helpers/KotoTypeSettings.app）を配置
+cp "${SETTINGS_EXECUTABLE_SRC}" "${SETTINGS_MACOS_DIR}/${SETTINGS_APP_NAME}"
+chmod +x "${SETTINGS_MACOS_DIR}/${SETTINGS_APP_NAME}"
+cp "${SETTINGS_INFO_PLIST_SRC}" "${SETTINGS_CONTENTS_DIR}/Info.plist"
+
+# KotoTypeSettings が ZenzBackend.framework をリンクしていないことを otool -L で検証
+SETTINGS_LINKED_DEPS="$(otool -L "${SETTINGS_MACOS_DIR}/${SETTINGS_APP_NAME}")"
+if echo "${SETTINGS_LINKED_DEPS}" | grep -q "ZenzBackend"; then
+    echo "エラー: ${SETTINGS_APP_NAME} が ZenzBackend.framework をリンクしています。" >&2
+    echo "${SETTINGS_LINKED_DEPS}" >&2
+    exit 1
+fi
 
 # ローカライズ済み InfoPlist.strings (*.lproj) を配置
 for lproj in "${APP_DIR}/Resources/"*.lproj; do
@@ -301,7 +328,7 @@ if [[ -n "${SIGN_FALLBACK_NOTICE}" ]]; then
     echo "    案内: ${SIGN_FALLBACK_NOTICE}"
 fi
 
-# 内側（Contents/Frameworks 配下の dylib / framework）をアプリ用 entitlements なしで先に署名する
+# 1. 内側（Contents/Frameworks 配下の dylib / framework）をアプリ用 entitlements なしで先に署名する
 if [[ -d "${FRAMEWORKS_DIR}" ]]; then
     for dylib in "${FRAMEWORKS_DIR}/"*.dylib; do
         if [[ -f "${dylib}" ]]; then
@@ -315,7 +342,10 @@ if [[ -d "${FRAMEWORKS_DIR}" ]]; then
     done
 fi
 
-# 外側（KotoType.app 本体）を --deep なしで署名し、内側への entitlements 誤付与を防ぐ
+# 2. 同梱ヘルパー設定アプリ（Contents/Helpers/KotoTypeSettings.app）を無通信 entitlements 付きで署名する
+codesign --force --sign "${SIGN_IDENTITY}" --timestamp=none --entitlements "${SETTINGS_ENTITLEMENTS_SRC}" "${SETTINGS_STAGING_APP}"
+
+# 3. 外側（KotoType.app 本体）を --deep なしで署名し、内側への entitlements 誤付与を防ぐ
 codesign --force --sign "${SIGN_IDENTITY}" --timestamp=none --entitlements "${ENTITLEMENTS_SRC}" "${STAGING_APP}"
 
 if [[ -d "${FRAMEWORKS_DIR}" ]]; then
@@ -325,6 +355,7 @@ if [[ -d "${FRAMEWORKS_DIR}" ]]; then
         fi
     done
 fi
+codesign --verify --deep --strict "${SETTINGS_STAGING_APP}"
 codesign --verify --deep --strict "${STAGING_APP}"
 
 # Carbon / TextInputSources API を扱うインライン Swift ヘルパー
@@ -584,36 +615,37 @@ default:
 EOF
 }
 
-stop_kototype_process() {
-    if ! pgrep -x "${APP_NAME}" >/dev/null 2>&1; then
-        echo "    既存の ${APP_NAME} プロセスは起動していません。"
+stop_process() {
+    local proc_name="$1"
+    if ! pgrep -x "${proc_name}" >/dev/null 2>&1; then
+        echo "    既存の ${proc_name} プロセスは起動していません。"
         return 0
     fi
 
-    killall "${APP_NAME}" 2>/dev/null || true
+    killall "${proc_name}" 2>/dev/null || true
 
     local waited=0
     while [[ ${waited} -lt 30 ]]; do
-        if ! pgrep -x "${APP_NAME}" >/dev/null 2>&1; then
-            echo "    既存の ${APP_NAME} プロセスを停止しました。"
+        if ! pgrep -x "${proc_name}" >/dev/null 2>&1; then
+            echo "    既存の ${proc_name} プロセスを停止しました。"
             return 0
         fi
         sleep 0.1
         waited=$((waited + 1))
     done
 
-    killall -9 "${APP_NAME}" 2>/dev/null || true
+    killall -9 "${proc_name}" 2>/dev/null || true
     waited=0
     while [[ ${waited} -lt 10 ]]; do
-        if ! pgrep -x "${APP_NAME}" >/dev/null 2>&1; then
-            echo "    既存の ${APP_NAME} プロセスを強制停止しました。"
+        if ! pgrep -x "${proc_name}" >/dev/null 2>&1; then
+            echo "    既存の ${proc_name} プロセスを強制停止しました。"
             return 0
         fi
         sleep 0.1
         waited=$((waited + 1))
     done
 
-    echo "    警告: 既存の ${APP_NAME} プロセスの終了を確認できませんでした。" >&2
+    echo "    警告: 既存の ${proc_name} プロセスの終了を確認できませんでした。" >&2
 }
 
 BUNDLE_ID="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "${STAGING_APP}/Contents/Info.plist" 2>/dev/null || echo "io.github.koto-memo-labo.inputmethod.KotoType")"
@@ -644,8 +676,9 @@ if [[ ${NO_RELOAD} -eq 0 ]]; then
     fi
 fi
 
-echo "==> 配置前に既存の ${APP_NAME} プロセスを停止中..."
-stop_kototype_process
+echo "==> 配置前に既存の ${SETTINGS_APP_NAME} / ${APP_NAME} プロセスを停止中..."
+stop_process "${SETTINGS_APP_NAME}"
+stop_process "${APP_NAME}"
 
 echo "==> ${INSTALL_APP} へ配置中（インプレース同期）..."
 mkdir -p "${INSTALL_APP}"
@@ -655,6 +688,8 @@ rsync -a --delete "${STAGING_APP}/" "${INSTALL_APP}/"
 # 配置後の署名・動的リンク（@rpath）健全性を検証
 INSTALLED_EXECUTABLE="${INSTALL_APP}/Contents/MacOS/${APP_NAME}"
 INSTALLED_FRAMEWORKS_DIR="${INSTALL_APP}/Contents/Frameworks"
+INSTALLED_SETTINGS_APP="${INSTALL_APP}/Contents/Helpers/${SETTINGS_BUNDLE_NAME}"
+INSTALLED_SETTINGS_EXECUTABLE="${INSTALLED_SETTINGS_APP}/Contents/MacOS/${SETTINGS_APP_NAME}"
 
 if [[ -d "${INSTALLED_FRAMEWORKS_DIR}" ]]; then
     for fw in "${INSTALLED_FRAMEWORKS_DIR}/"*.framework; do
@@ -663,7 +698,15 @@ if [[ -d "${INSTALLED_FRAMEWORKS_DIR}" ]]; then
         fi
     done
 fi
+codesign --verify --deep --strict "${INSTALLED_SETTINGS_APP}"
 codesign --verify --deep --strict "${INSTALL_APP}"
+
+INSTALLED_SETTINGS_DEPS="$(otool -L "${INSTALLED_SETTINGS_EXECUTABLE}")"
+if echo "${INSTALLED_SETTINGS_DEPS}" | grep -q "ZenzBackend"; then
+    echo "エラー: 配置済み ${SETTINGS_APP_NAME} に ZenzBackend.framework がリンクされています。" >&2
+    exit 1
+fi
+SETTINGS_LINK_STATUS="OK (ZenzBackend.framework 非リンク確認済み)"
 
 if ! has_frameworks_rpath "${INSTALLED_EXECUTABLE}"; then
     echo "エラー: 配置済みバイナリの LC_RPATH に @executable_path/../Frameworks が含まれていません。" >&2
@@ -763,10 +806,12 @@ if [[ ${#COPIED_FRAMEWORKS[@]} -gt 0 ]]; then
         echo "    - ${fw}"
     done
 fi
-echo "  動的リンク検証: ${ZENZ_LINK_STATUS}"
+echo "  同梱ヘルパーアプリ: Contents/Helpers/${SETTINGS_BUNDLE_NAME}"
+echo "  動的リンク検証 (KotoType): ${ZENZ_LINK_STATUS}"
+echo "  動的リンク検証 (KotoTypeSettings): ${SETTINGS_LINK_STATUS}"
 echo "  LC_RPATH 検証: OK (@executable_path/../Frameworks)"
 echo "  署名方式: ${SIGN_LABEL}"
-echo "  署名検証: OK (codesign --verify --strict [Frameworks] + --deep --strict [.app])"
+echo "  署名検証: OK (codesign --verify --strict [Frameworks] + --deep --strict [KotoTypeSettings.app / KotoType.app])"
 echo "  Designated Requirement: ${DESIGNATED_REQ_LINE}"
 echo "  TCC 安定性: ${CDHASH_STATUS}"
 if [[ -n "${SIGN_FALLBACK_NOTICE}" ]]; then

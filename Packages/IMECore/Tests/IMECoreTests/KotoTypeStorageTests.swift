@@ -1,0 +1,297 @@
+import Foundation
+import KotoTypeStorage
+import Testing
+
+@Suite("KotoTypeStorage（パス・設定 JSON・ユーザー辞書 TSV・インデックス）のテスト")
+struct KotoTypeStorageTests {
+    private func makeTempDirectory(prefix: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    // MARK: - KotoTypePaths
+
+    @Test("KotoTypePaths が Application Support 配下の既定パスとテスト用差し替えパスを正しく解決する")
+    func resolvesDefaultAndCustomPaths() {
+        let fakeHome = URL(fileURLWithPath: "/tmp/kototype-home-test", isDirectory: true)
+        let defaultBase = KotoTypePaths.defaultBaseDirectoryURL(homeDirectoryURL: fakeHome)
+        let paths = KotoTypePaths(baseDirectoryURL: defaultBase)
+
+        #expect(paths.baseDirectoryURL.path == "/tmp/kototype-home-test/Library/Application Support/KotoType")
+        #expect(paths.userDictionaryFileURL.lastPathComponent == "user_dictionary.tsv")
+        #expect(paths.settingsFileURL.lastPathComponent == "settings.json")
+        #expect(paths.modelsDirectoryURL.lastPathComponent == "Models")
+    }
+
+    // MARK: - KotoTypeSettings / SettingsStore
+
+    @Test("KotoTypeSettings が欠損キーを安全に既定値へ補完デコードする")
+    func decodesSettingsWithMissingKeysSafely() throws {
+        let decoder = JSONDecoder()
+
+        let emptyJSON = try decoder.decode(KotoTypeSettings.self, from: Data("{}".utf8))
+        #expect(emptyJSON == .default)
+        #expect(emptyJSON.schemaVersion == 1)
+        #expect(emptyJSON.accessibilityContextEnabled == true)
+
+        let onlyToggle = try decoder.decode(
+            KotoTypeSettings.self,
+            from: Data(#"{"accessibilityContextEnabled": false}"#.utf8)
+        )
+        #expect(onlyToggle.schemaVersion == 1)
+        #expect(onlyToggle.accessibilityContextEnabled == false)
+
+        let invalidVersion = try decoder.decode(
+            KotoTypeSettings.self,
+            from: Data(#"{"schemaVersion": 0}"#.utf8)
+        )
+        #expect(invalidVersion.schemaVersion == 1)
+        #expect(invalidVersion.accessibilityContextEnabled == true)
+    }
+
+    @Test("SettingsStore が atomic 保存・破損 JSON フォールバック・メタデータ変更検知を正しく動作させる")
+    func handlesSettingsSaveCorruptFallbackAndReload() throws {
+        let tempDir = try makeTempDirectory(prefix: "kototype-settings-store")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = KotoTypePaths(baseDirectoryURL: tempDir)
+        let store = SettingsStore(paths: paths)
+
+        // 未作成時は既定値を返し、自動作成しない。
+        #expect(store.currentSettings() == .default)
+        #expect(!FileManager.default.fileExists(atPath: paths.settingsFileURL.path))
+        #expect(store.reloadIfChanged() == false)
+
+        // atomic 保存後は即座にキャッシュ反映される。
+        let disabled = KotoTypeSettings(schemaVersion: 1, accessibilityContextEnabled: false)
+        try store.save(disabled)
+        #expect(FileManager.default.fileExists(atPath: paths.settingsFileURL.path))
+        #expect(store.currentSettings() == disabled)
+        #expect(store.reloadIfChanged() == false)
+
+        // 別インスタンスからの読み込みおよび外部書き換えの変更検知。
+        let readerStore = SettingsStore(paths: paths)
+        #expect(readerStore.currentSettings() == disabled)
+
+        let reEnabled = KotoTypeSettings(schemaVersion: 1, accessibilityContextEnabled: true)
+        try store.save(reEnabled)
+        #expect(readerStore.reloadIfChanged() == true)
+        #expect(readerStore.currentSettings() == reEnabled)
+
+        // 破損 JSON はクラッシュせず既定値へフォールバックし、元ファイルを上書きしない。
+        let brokenContent = "{broken json content"
+        try KotoTypeAtomicFileWriter.write(Data(brokenContent.utf8), to: paths.settingsFileURL)
+        #expect(readerStore.reloadIfChanged() == true)
+        let corruptSnapshot = readerStore.currentSnapshot()
+        #expect(corruptSnapshot.settings == .default)
+        #expect(corruptSnapshot.didFallbackFromCorruptJSON == true)
+        #expect(try String(contentsOf: paths.settingsFileURL, encoding: .utf8) == brokenContent)
+
+        // ファイル削除時は既定値へ戻る。
+        try FileManager.default.removeItem(at: paths.settingsFileURL)
+        #expect(readerStore.reloadIfChanged() == true)
+        #expect(readerStore.currentSnapshot().fileExists == false)
+        #expect(readerStore.currentSettings() == .default)
+    }
+
+    // MARK: - 品詞マッピング
+
+    @Test("UserDictionaryPartOfSpeech の全 9 品詞が仕様どおりの CID/MID にマッピングされ未知値は固有名詞になる")
+    func mapsAllPartOfSpeechCIDAndMIDCorrectly() {
+        let expected: [(String, UserDictionaryPartOfSpeech, Int, Int)] = [
+            ("固有名詞", .properNoun, 1288, 501),
+            ("名詞", .noun, 1285, 501),
+            ("サ変名詞", .sahenNoun, 1283, 501),
+            ("人名", .personName, 1289, 501),
+            ("姓", .familyName, 1290, 344),
+            ("名", .givenName, 1291, 370),
+            ("組織", .organization, 1292, 378),
+            ("地名", .placeName, 1293, 501),
+            ("記号", .symbol, 5, 501),
+        ]
+
+        #expect(UserDictionaryPartOfSpeech.allCases.count == 9)
+        for (raw, pos, cid, mid) in expected {
+            #expect(UserDictionaryPartOfSpeech.parse(raw) == pos)
+            #expect(pos.cid == cid)
+            #expect(pos.mid == mid)
+        }
+
+        #expect(UserDictionaryPartOfSpeech.parse(nil) == .properNoun)
+        #expect(UserDictionaryPartOfSpeech.parse("") == .properNoun)
+        #expect(UserDictionaryPartOfSpeech.parse("   ") == .properNoun)
+        #expect(UserDictionaryPartOfSpeech.parse("未知の品詞") == .properNoun)
+    }
+
+    // MARK: - バリデーション・TSV コーデック
+
+    @Test("UserDictionaryEntry の読み・単語バリデーションと NFC 正規化が仕様どおりである")
+    func validatesReadingsAndWordsStrictly() {
+        // NFD（か + 結合濁点）は NFC の「が」に正規化されて受理される。
+        let nfdReading = "か\u{3099}くせい"
+        let nfdResult = UserDictionaryEntry.validated(reading: nfdReading, word: "学生テスト")
+        if case .success(let entry) = nfdResult {
+            #expect(entry.reading == "がくせい")
+            #expect(entry.katakanaReading == "ガクセイ")
+            #expect(entry.hiraganaReading == "がくせい")
+        } else {
+            Issue.record("NFD 読みは NFC 正規化されて受理されるべき")
+        }
+
+        // カタカナ・長音・中黒を含む 20 文字読みは受理される。
+        let twentyChars = String(repeating: "ア", count: 18) + "ー・"
+        if case .success(let entry) = UserDictionaryEntry.validated(reading: twentyChars, word: "長語") {
+            #expect(entry.katakanaReading == twentyChars)
+        } else {
+            Issue.record("20 文字カタカナ読みは受理されるべき")
+        }
+
+        // 21 文字読み・ASCII 混入・漢字混入・空読みは拒否される。
+        #expect(UserDictionaryEntry.validated(reading: "", word: "単語") == .failure(.emptyReading))
+        #expect(
+            UserDictionaryEntry.validated(reading: String(repeating: "あ", count: 21), word: "単語")
+                == .failure(.readingTooLong(maxLength: 20))
+        )
+        #expect(UserDictionaryEntry.validated(reading: "abc", word: "単語") == .failure(.invalidReadingCharacter))
+        #expect(UserDictionaryEntry.validated(reading: "漢字", word: "単語") == .failure(.invalidReadingCharacter))
+        #expect(UserDictionaryEntry.validated(reading: "あ い", word: "単語") == .failure(.invalidReadingCharacter))
+
+        // 単語の空文字・129 文字・制御文字・タブ・改行は拒否される。
+        #expect(UserDictionaryEntry.validated(reading: "てすと", word: "") == .failure(.emptyWord))
+        #expect(UserDictionaryEntry.validated(reading: "てすと", word: "   ") == .failure(.emptyWord))
+        #expect(
+            UserDictionaryEntry.validated(reading: "てすと", word: String(repeating: "漢", count: 129))
+                == .failure(.wordTooLong(maxLength: 128))
+        )
+        #expect(UserDictionaryEntry.validated(reading: "てすと", word: "A\tB") == .failure(.invalidWordControlCharacter))
+        #expect(UserDictionaryEntry.validated(reading: "てすと", word: "A\nB") == .failure(.invalidWordControlCharacter))
+        #expect(UserDictionaryEntry.validated(reading: "てすと", word: "A\u{0007}B") == .failure(.invalidWordControlCharacter))
+    }
+
+    @Test("TSV パースが BOM・CRLF・コメント・品詞省略・先勝ち重複排除・同一読み複数語を正しく処理する")
+    func parsesTSVWithBOMCRLFCommentsAndFirstWinsDedup() {
+        let tsv = "\u{FEFF}# コメント行\r\n"
+            + "\r\n"
+            + "ことたいぷ\tKotoType\t固有名詞\tアプリ名\r\n"
+            + "コトタイプ\tKotoType\t名詞\t重複は無視されるべき\r\n"
+            + "ことたいぷ\t琴タイプ\t名詞\r\n"
+            + "さんぷる\tサンプル語\r\n"
+            + "めいしょう\t未知品詞語\t謎の品詞\t備考\r\n"
+            + "invalid_ascii\t不正読み行\r\n"
+            + "読みだけの不正行\r\n"
+
+        let parsed = UserDictionaryTSVCodec.parse(text: tsv)
+
+        #expect(parsed.entries.count == 4)
+        #expect(parsed.duplicateCount == 1)
+        #expect(parsed.invalidLineCount == 2)
+        #expect(parsed.truncatedByLimit == false)
+
+        // 1 件目: 先勝ちで「固有名詞」と「アプリ名」が保持される。
+        #expect(parsed.entries[0].katakanaReading == "コトタイプ")
+        #expect(parsed.entries[0].word == "KotoType")
+        #expect(parsed.entries[0].partOfSpeech == .properNoun)
+        #expect(parsed.entries[0].comment == "アプリ名")
+
+        // 2 件目: 同一読み・別単語は許可される。
+        #expect(parsed.entries[1].katakanaReading == "コトタイプ")
+        #expect(parsed.entries[1].word == "琴タイプ")
+        #expect(parsed.entries[1].partOfSpeech == .noun)
+
+        // 3 件目: 品詞省略時は既定の固有名詞。
+        #expect(parsed.entries[2].word == "サンプル語")
+        #expect(parsed.entries[2].partOfSpeech == .properNoun)
+
+        // 4 件目: 未知品詞も既定の固有名詞。
+        #expect(parsed.entries[3].word == "未知品詞語")
+        #expect(parsed.entries[3].partOfSpeech == .properNoun)
+        #expect(parsed.entries[3].comment == "備考")
+    }
+
+    @Test("UserDictionaryStore の追加・削除が既存コメント行を保持して UTF-8 BOM なし LF で atomic 保存する")
+    func preservesCommentsOnAddAndRemoveWithoutAutoCreatingOnHotPath() throws {
+        let tempDir = try makeTempDirectory(prefix: "kototype-userdict-store")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = KotoTypePaths(baseDirectoryURL: tempDir)
+        let store = UserDictionaryStore(paths: paths)
+
+        // ホットパス（初期化・reloadIfChanged）ではファイルを自動作成しない。
+        #expect(store.currentIndex().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: paths.userDictionaryFileURL.path))
+        #expect(store.reloadIfChanged() == false)
+        #expect(!FileManager.default.fileExists(atPath: paths.userDictionaryFileURL.path))
+
+        // 設定アプリ初回起動経路でのみテンプレート生成される。
+        _ = try store.ensureTemplateFileExistsIfNeeded()
+        #expect(FileManager.default.fileExists(atPath: paths.userDictionaryFileURL.path))
+        let initialData = try Data(contentsOf: paths.userDictionaryFileURL)
+        #expect(!initialData.starts(with: [0xEF, 0xBB, 0xBF]))
+        let initialText = try #require(String(data: initialData, encoding: .utf8))
+        #expect(initialText.contains("# KotoType ユーザー辞書"))
+        #expect(!initialText.contains("\r"))
+
+        // カスタムコメント行付きで追加・削除してもコメントが保持される。
+        let customHeader = "# ユーザー独自コメント\n\n"
+        try KotoTypeAtomicFileWriter.write(Data(customHeader.utf8), to: paths.userDictionaryFileURL)
+        #expect(store.reloadIfChanged() == true)
+
+        let added1 = try store.addEntry(reading: "やまだ", word: "山田太郎", partOfSpeech: .personName, comment: "同僚")
+        _ = try store.addEntry(reading: "やまだ", word: "山田花子", partOfSpeech: .personName)
+
+        // 同一 (katakanaReading, word) は重複エラーになる。
+        #expect(throws: UserDictionaryValidationError.duplicateEntry) {
+            try store.addEntry(reading: "ヤマダ", word: "山田太郎", partOfSpeech: .properNoun)
+        }
+
+        #expect(store.currentIndex().count == 2)
+        let afterAddText = try String(contentsOf: paths.userDictionaryFileURL, encoding: .utf8)
+        #expect(afterAddText.hasPrefix("# ユーザー独自コメント\n\n"))
+        #expect(!afterAddText.contains("\r"))
+
+        // 1 件削除してもコメント行と残りのエントリは保持される。
+        let removed = try store.removeEntry(key: added1.identityKey)
+        #expect(removed == true)
+        #expect(store.currentIndex().count == 1)
+        #expect(store.currentIndex().entries.first?.word == "山田花子")
+        let afterRemoveText = try String(contentsOf: paths.userDictionaryFileURL, encoding: .utf8)
+        #expect(afterRemoveText.hasPrefix("# ユーザー独自コメント\n\n"))
+        #expect(!afterRemoveText.contains("山田太郎"))
+        #expect(afterRemoveText.contains("山田花子"))
+    }
+
+    // MARK: - UserDictionaryIndex
+
+    @Test("UserDictionaryIndex が部分一致スコープ絞込・完全一致優先・上限 32 件・同一読み順を正確に返す")
+    func matchesScopedSubstringsWithExactPriorityAndCap() throws {
+        var entries: [UserDictionaryEntry] = []
+        for idx in 1...40 {
+            let entry = try UserDictionaryEntry.validated(
+                reading: "てすと",
+                word: "候補\(idx)",
+                partOfSpeech: .noun
+            ).get()
+            entries.append(entry)
+        }
+        let partialEntry = try UserDictionaryEntry.validated(
+            reading: "てす",
+            word: "部分語",
+            partOfSpeech: .properNoun
+        ).get()
+        entries.append(partialEntry)
+
+        let index = UserDictionaryIndex(entries: entries)
+
+        // 不一致読みでは空配列。
+        #expect(index.matchingEntries(forKatakanaReading: "キョウ", maxCount: 32).isEmpty)
+
+        // 完全一致「テスト」が部分一致「テス」より優先され、最大 32 件に収まる。
+        let matches = index.matchingEntries(forKatakanaReading: "テスト", maxCount: 32)
+        #expect(matches.count == 32)
+        #expect(matches.allSatisfy { $0.isExactMatch && $0.entry.katakanaReading == "テスト" })
+        #expect(matches[0].sameReadingIndex == 0)
+        #expect(matches[31].sameReadingIndex == 31)
+    }
+}

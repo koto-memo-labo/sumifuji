@@ -2,6 +2,7 @@ import AppKit
 import Carbon
 import Foundation
 import IMECore
+import KotoTypeStorage
 
 /// 実機検証用の安全な文脈計測 CLI（`KotoType --probe-context` で起動）。
 /// - ウィンドウタイトルおよびテキスト本文は1文字も扱わず・出力しない（`ContextCollectionMetrics` のみ使用）。
@@ -62,6 +63,8 @@ enum ContextProbeCLI {
         let dummyHistory: String? = parsed.withDummyHistory
             ? String(repeating: "あ", count: 30)
             : nil
+        let settingsStore = SettingsStore(paths: .default)
+        let initialSettings = settingsStore.currentSettings()
 
         writeStdout(
             "KotoType Context Probe（本文非出力モード）開始: "
@@ -71,6 +74,7 @@ enum ContextProbeCLI {
                 + "count=\(totalSamples == 0 ? "unlimited" : "\(totalSamples)") "
                 + "timeoutMs=\(formatDecimal(parsed.timeoutMilliseconds)) "
                 + "maxPreceding=\(parsed.maxPrecedingLength) "
+                + "axSetting=\(initialSettings.accessibilityContextEnabled ? "on" : "off") "
                 + "dummyHistory=\(parsed.withDummyHistory ? "30chars" : "off")\n"
         )
 
@@ -86,11 +90,14 @@ enum ContextProbeCLI {
             // RunLoop を短く回して frontmostApplication を最新化する。
             RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
 
+            _ = settingsStore.reloadIfChanged()
+            let currentSettings = settingsStore.currentSettings()
             let appSnapshot = FrontmostAppSnapshot.current()
             let isSecureEventInput = IsSecureEventInputEnabled()
             let metrics = collectMetricsSync(
                 appSnapshot: appSnapshot,
                 isSecureEventInput: isSecureEventInput,
+                isAccessibilityContextEnabled: currentSettings.accessibilityContextEnabled,
                 dummyHistory: dummyHistory,
                 budgetSeconds: budgetSeconds,
                 maxPrecedingLength: parsed.maxPrecedingLength
@@ -111,6 +118,7 @@ enum ContextProbeCLI {
     private static func collectMetricsSync(
         appSnapshot: FrontmostAppSnapshot,
         isSecureEventInput: Bool,
+        isAccessibilityContextEnabled: Bool,
         dummyHistory: String?,
         budgetSeconds: TimeInterval,
         maxPrecedingLength: Int
@@ -121,6 +129,7 @@ enum ContextProbeCLI {
         ContextCollector.shared.collectAsync(
             appSnapshot: appSnapshot,
             isSecureEventInput: isSecureEventInput,
+            isAccessibilityContextEnabled: isAccessibilityContextEnabled,
             historyFallbackProvider: { dummyHistory },
             budgetSeconds: budgetSeconds,
             maxPrecedingLength: maxPrecedingLength

@@ -23,6 +23,8 @@ public enum ContextTextFetchStatus: String, Equatable, Hashable, Sendable {
     case permissionDenied
     /// タイムアウトまたは実行中スキップにより打ち切った。
     case timedOut
+    /// 設定（`settings.json`）で周囲文脈読み込みが OFF にされている。
+    case disabledBySetting
     /// 機密入力欄（`IsSecureEventInputEnabled()` または `AXSecureTextField`）のためスキップした。
     case secureSkipped
 }
@@ -44,6 +46,8 @@ public struct ContextObservation: Equatable, Sendable {
     public let appName: String?
     public let bundleIdentifier: String?
     public let isAccessibilityTrusted: Bool
+    /// 設定（`settings.json`）で周囲文脈読み込みが有効になっているか。
+    public let isAccessibilityContextEnabled: Bool
     public let isSecureEventInputEnabled: Bool
     /// フォーカス要素自身および直近親要素（最大2階層）のロール情報。
     public let inspectedElementRoles: [AXElementRoleInfo]
@@ -59,6 +63,7 @@ public struct ContextObservation: Equatable, Sendable {
         appName: String? = nil,
         bundleIdentifier: String? = nil,
         isAccessibilityTrusted: Bool = false,
+        isAccessibilityContextEnabled: Bool = true,
         isSecureEventInputEnabled: Bool = false,
         inspectedElementRoles: [AXElementRoleInfo] = [],
         rawWindowTitle: String? = nil,
@@ -71,6 +76,7 @@ public struct ContextObservation: Equatable, Sendable {
         self.appName = appName
         self.bundleIdentifier = bundleIdentifier
         self.isAccessibilityTrusted = isAccessibilityTrusted
+        self.isAccessibilityContextEnabled = isAccessibilityContextEnabled
         self.isSecureEventInputEnabled = isSecureEventInputEnabled
         self.inspectedElementRoles = inspectedElementRoles
         self.rawWindowTitle = rawWindowTitle
@@ -247,6 +253,38 @@ public enum ContextAssembler {
             historyFallbackText,
             maxLength: maxPrecedingLength
         )
+
+        // 優先順位 2: 設定で周囲文脈読み込みが OFF のときは AX 結果を使わず確定履歴フォールバックへ落とす。
+        if !observation.isAccessibilityContextEnabled {
+            let usedHistoryFallback = (normalizedHistory != nil)
+            let context = InputContext(
+                appName: observation.appName,
+                bundleIdentifier: observation.bundleIdentifier,
+                windowTitle: nil,
+                precedingText: normalizedHistory,
+                followingText: nil,
+                isSecureField: false,
+                isHistoryFallback: usedHistoryFallback
+            )
+            let metrics = ContextCollectionMetrics(
+                appName: observation.appName,
+                bundleIdentifier: observation.bundleIdentifier,
+                isAccessibilityTrusted: observation.isAccessibilityTrusted,
+                isSecureField: false,
+                textFetchStatus: .disabledBySetting,
+                isWindowTitleAvailable: false,
+                windowTitleLength: 0,
+                precedingTextLength: normalizedHistory?.count ?? 0,
+                followingTextLength: 0,
+                usedHistoryFallback: usedHistoryFallback,
+                usedPartialRangeFetch: false,
+                manualAccessibilityApplied: false,
+                focusedRole: nil,
+                focusedSubrole: nil,
+                elapsedMilliseconds: observation.elapsedMilliseconds
+            )
+            return ContextAssemblyResult(context: context, metrics: metrics)
+        }
 
         let windowTitle: String? = observation.isAccessibilityTrusted
             ? ContextTextExtractor.trimWindowTitle(

@@ -648,4 +648,68 @@ struct ContextCollectorLogicTests {
         let secureResult = ContextAssembler.assemble(observation: secureObs, historyFallbackText: "履歴")
         #expect(secureResult.context == .secure)
     }
+
+    // MARK: - 設定による周囲文脈読み込み OFF（disabledBySetting）と安全境界
+
+    @Test("周囲文脈読み込み設定 OFF 時は AX 権限ありでも disabledBySetting となり確定履歴へフォールバックする")
+    func fallsBackToHistoryWithDisabledBySettingWhenContextSettingIsOff() {
+        let observation = ContextObservation(
+            appName: "Google Chrome",
+            bundleIdentifier: "com.google.Chrome",
+            isAccessibilityTrusted: true,
+            isAccessibilityContextEnabled: false,
+            isSecureEventInputEnabled: false,
+            rawWindowTitle: "見えてはいけないタイトル",
+            textObservation: .text("見えてはいけない本文", selectedUTF16Range: UTF16Range(location: 5, length: 0)),
+            manualAccessibilityApplied: true,
+            usedPartialRangeFetch: true
+        )
+
+        let withHistory = ContextAssembler.assemble(
+            observation: observation,
+            historyFallbackText: "直前の確定履歴"
+        )
+        #expect(withHistory.context.windowTitle == nil)
+        #expect(withHistory.context.precedingText == "直前の確定履歴")
+        #expect(withHistory.context.followingText == nil)
+        #expect(withHistory.context.isSecureField == false)
+        #expect(withHistory.context.isHistoryFallback == true)
+        #expect(withHistory.metrics.textFetchStatus == .disabledBySetting)
+        #expect(withHistory.metrics.usedHistoryFallback == true)
+        #expect(withHistory.metrics.isWindowTitleAvailable == false)
+        #expect(withHistory.metrics.manualAccessibilityApplied == false)
+        #expect(withHistory.metrics.usedPartialRangeFetch == false)
+
+        let withoutHistory = ContextAssembler.assemble(
+            observation: observation,
+            historyFallbackText: nil
+        )
+        #expect(withoutHistory.context.precedingText == nil)
+        #expect(withoutHistory.context.isHistoryFallback == false)
+        #expect(withoutHistory.metrics.textFetchStatus == .disabledBySetting)
+        #expect(withoutHistory.metrics.usedHistoryFallback == false)
+    }
+
+    @Test("周囲文脈読み込み設定 OFF 時でも IsSecureEventInputEnabled が真なら常に secureSkipped で遮断する")
+    func preservesSecureEventInputProtectionWhenContextSettingIsOff() {
+        let observation = ContextObservation(
+            appName: "Google Chrome",
+            bundleIdentifier: "com.google.Chrome",
+            isAccessibilityTrusted: true,
+            isAccessibilityContextEnabled: false,
+            isSecureEventInputEnabled: true,
+            rawWindowTitle: "Sign in",
+            textObservation: .unavailable
+        )
+
+        let result = ContextAssembler.assemble(
+            observation: observation,
+            historyFallbackText: "履歴が混入してはいけない"
+        )
+        #expect(result.context == .secure)
+        #expect(result.metrics.isSecureField == true)
+        #expect(result.metrics.textFetchStatus == .secureSkipped)
+        #expect(result.metrics.usedHistoryFallback == false)
+        #expect(result.metrics.precedingTextLength == 0)
+    }
 }

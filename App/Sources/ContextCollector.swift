@@ -82,8 +82,23 @@ final class ContextCollector: @unchecked Sendable {
     private var isCollectionInFlight = false
     private var activateObserver: NSObjectProtocol?
     private var terminateObserver: NSObjectProtocol?
+    private var accessibilityContextEnabledProvider: @Sendable () -> Bool = { true }
 
     private init() {}
+
+    /// 周囲文脈読み込み設定の現在値プロバイダを登録する（メインスレッド非ブロック・メモリキャッシュ参照想定）。
+    func setAccessibilityContextEnabledProvider(_ provider: @escaping @Sendable () -> Bool) {
+        stateLock.lock()
+        accessibilityContextEnabledProvider = provider
+        stateLock.unlock()
+    }
+
+    private func isAccessibilityContextEnabledBySetting() -> Bool {
+        stateLock.lock()
+        let provider = accessibilityContextEnabledProvider
+        stateLock.unlock()
+        return provider()
+    }
 
     /// アクティブアプリの切替監視を開始し、Chromium 系アプリ（Chrome / Gemini PWA 等）へ
     /// バックグラウンドで1回だけ `AXManualAccessibility` を事前適用する。
@@ -111,7 +126,8 @@ final class ContextCollector: @unchecked Sendable {
                 return
             }
             self.workQueue.async {
-                guard AXIsProcessTrusted() else {
+                guard self.isAccessibilityContextEnabledBySetting(),
+                      AXIsProcessTrusted() else {
                     return
                 }
                 _ = self.ensureManualAccessibilityIfNeeded(pid: pid, bundleIdentifier: bundleID)
@@ -140,7 +156,9 @@ final class ContextCollector: @unchecked Sendable {
         if let pid = current.processIdentifier,
            ContextAssembler.isChromiumBundleIdentifier(current.bundleIdentifier) {
             workQueue.async { [weak self] in
-                guard let self, AXIsProcessTrusted() else {
+                guard let self,
+                      self.isAccessibilityContextEnabledBySetting(),
+                      AXIsProcessTrusted() else {
                     return
                 }
                 _ = self.ensureManualAccessibilityIfNeeded(pid: pid, bundleIdentifier: current.bundleIdentifier)
@@ -153,6 +171,7 @@ final class ContextCollector: @unchecked Sendable {
     func collectAsync(
         appSnapshot: FrontmostAppSnapshot,
         isSecureEventInput: Bool,
+        isAccessibilityContextEnabled: Bool? = nil,
         markedText: String? = nil,
         historyFallbackProvider: @escaping @Sendable () -> String?,
         budgetSeconds: TimeInterval = ContextCollector.defaultBudgetSeconds,
@@ -161,13 +180,15 @@ final class ContextCollector: @unchecked Sendable {
     ) {
         let startTime = CFAbsoluteTimeGetCurrent()
         let effectiveMaxPrecedingLength = max(0, maxPrecedingLength)
+        let settingEnabled = isAccessibilityContextEnabled ?? isAccessibilityContextEnabledBySetting()
 
-        // 最速パス 1: SecureEventInput 有効時は AX に一切触れず即座に除外する。
+        // 最速パス 1: SecureEventInput 有効時は設定 ON/OFF に関わらず AX に一切触れず即座に除外する。
         if isSecureEventInput {
             let observation = ContextObservation(
                 appName: appSnapshot.appName,
                 bundleIdentifier: appSnapshot.bundleIdentifier,
                 isAccessibilityTrusted: AXIsProcessTrusted(),
+                isAccessibilityContextEnabled: settingEnabled,
                 isSecureEventInputEnabled: true,
                 textObservation: .unavailable,
                 markedText: nil,
@@ -183,12 +204,35 @@ final class ContextCollector: @unchecked Sendable {
             return
         }
 
-        // 最速パス 2: Accessibility 権限 OFF 時はダイアログを出さず即座に履歴フォールバックする。
+        // 最速パス 2: 設定で周囲文脈読み込みが OFF のときは AXUIElement / AXManualAccessibility を完全スキップし、
+        // 確定履歴フォールバックへ落とす。
+        guard settingEnabled else {
+            let observation = ContextObservation(
+                appName: appSnapshot.appName,
+                bundleIdentifier: appSnapshot.bundleIdentifier,
+                isAccessibilityTrusted: AXIsProcessTrusted(),
+                isAccessibilityContextEnabled: false,
+                isSecureEventInputEnabled: false,
+                textObservation: .unavailable,
+                markedText: nil,
+                elapsedMilliseconds: elapsedMilliseconds(since: startTime)
+            )
+            let result = ContextAssembler.assemble(
+                observation: observation,
+                historyFallbackText: historyFallbackProvider(),
+                maxPrecedingLength: effectiveMaxPrecedingLength
+            )
+            completion(result)
+            return
+        }
+
+        // 最速パス 3: Accessibility 権限 OFF 時はダイアログを出さず即座に履歴フォールバックする。
         guard AXIsProcessTrusted() else {
             let observation = ContextObservation(
                 appName: appSnapshot.appName,
                 bundleIdentifier: appSnapshot.bundleIdentifier,
                 isAccessibilityTrusted: false,
+                isAccessibilityContextEnabled: true,
                 isSecureEventInputEnabled: false,
                 textObservation: .permissionDenied,
                 elapsedMilliseconds: elapsedMilliseconds(since: startTime)
@@ -270,13 +314,20 @@ final class ContextCollector: @unchecked Sendable {
     }
 
     /// 確定履歴への記録前に、現在のフォーカス要素が機密入力欄（`AXSecureTextField`）かを非同期で軽量判定する。
+    /// 設定で周囲文脈読み込みが OFF の場合でも、`IsSecureEventInputEnabled()` による遮断は必ず維持する。
     func checkSecureFieldForCommitAsync(
         appSnapshot: FrontmostAppSnapshot,
         isSecureEventInput: Bool,
+        isAccessibilityContextEnabled: Bool? = nil,
         completion: @escaping @Sendable (Bool) -> Void
     ) {
         if isSecureEventInput {
             completion(true)
+            return
+        }
+        let settingEnabled = isAccessibilityContextEnabled ?? isAccessibilityContextEnabledBySetting()
+        guard settingEnabled else {
+            completion(false)
             return
         }
         guard AXIsProcessTrusted(), let pid = appSnapshot.processIdentifier else {

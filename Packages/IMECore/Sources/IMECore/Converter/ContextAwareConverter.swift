@@ -190,4 +190,22 @@ internal protocol SegmentedCandidateProvidingConverter: ClauseAwareConverter {
         segments: [CompositionSegment],
         context: InputContext
     ) -> SegmentedConversionOutput
+
+    func completeSingleClauseUserDictionaryCandidates(
+        in candidates: [ConversionCandidate],
+        reading: String,
+        maxCount: Int,
+        context: InputContext
+    ) -> [ConversionCandidate]
+}
+
+internal extension SegmentedCandidateProvidingConverter {
+    func completeSingleClauseUserDictionaryCandidates(
+        in candidates: [ConversionCandidate],
+        reading: String,
+        maxCount: Int,
+        context: InputContext
+    ) -> [ConversionCandidate] {
+        candidates
+    }
 }

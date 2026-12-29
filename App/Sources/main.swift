@@ -11,8 +11,9 @@ private func runApplication() {
     autoreleasepool {
         let application = NSApplication.shared
 
-        // 初回変換時の遅延を抑えるため、バックグラウンドで変換エンジン・辞書初期化と
-        // Chromium 向けアクティブアプリ監視を開始する。
+        // 初回変換時の遅延を抑えるため、バックグラウンドで設定・辞書監視、変換エンジン・辞書初期化、
+        // および Chromium 向けアクティブアプリ監視を開始する。
+        RuntimeServices.shared.startConfigurationMonitoring()
         RuntimeServices.shared.preloadConverter()
         RuntimeServices.shared.startContextMonitoring()
 

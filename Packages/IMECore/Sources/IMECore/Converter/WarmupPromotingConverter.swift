@@ -1,4 +1,5 @@
 import Foundation
+import KotoTypeStorage
 
 /// 非同期プリウォーム・昇格変換器のライフサイクル状態。
 public enum ConverterWarmupState: Equatable, Sendable {
@@ -209,6 +210,7 @@ public final class WarmupPromotingConverter: ClauseAwareConverter, @unchecked Se
         rerankingConfiguration: ContextRerankingConfiguration = .default,
         clausePostProcessor: any ClausePostProcessor = AutoRerankingClausePostProcessor(),
         dynamicKatakanaConfiguration: DynamicKatakanaVocabularyConfiguration = .default,
+        userDictionaryProvider: (any UserDictionaryProviding)? = nil,
         modelURLResolver: @escaping @Sendable () -> URL? = { ZenzaiModelLocator.resolveModelURL() },
         zenzaiConfigurationBuilder: @escaping @Sendable (URL) -> ZenzaiConfiguration = { ZenzaiConfiguration(modelURL: $0) },
         warmupQueue: DispatchQueue = DispatchQueue(
@@ -218,7 +220,8 @@ public final class WarmupPromotingConverter: ClauseAwareConverter, @unchecked Se
     ) -> WarmupPromotingConverter {
         let fallbackBase = AzooKeyConverter(
             preloadDictionary: preloadDictionary,
-            dynamicKatakanaConfiguration: dynamicKatakanaConfiguration
+            dynamicKatakanaConfiguration: dynamicKatakanaConfiguration,
+            userDictionaryProvider: userDictionaryProvider
         )
         let fallbackConverter = ContextRerankingConverter(
             base: fallbackBase,
@@ -238,7 +241,8 @@ public final class WarmupPromotingConverter: ClauseAwareConverter, @unchecked Se
             let zenzaiBase = AzooKeyConverter(
                 preloadDictionary: preloadDictionary,
                 zenzaiConfiguration: zenzaiConfig,
-                dynamicKatakanaConfiguration: dynamicKatakanaConfiguration
+                dynamicKatakanaConfiguration: dynamicKatakanaConfiguration,
+                userDictionaryProvider: userDictionaryProvider
             )
             guard zenzaiBase.warmUpZenzai() else {
                 return nil
