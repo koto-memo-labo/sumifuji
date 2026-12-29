@@ -72,6 +72,7 @@ final class InputController: IMKInputController {
 
         let targetClient = resolveClient(from: sender)
         stateMachine.updateShortcuts(services.currentShortcutConfiguration())
+        stateMachine.updateInputConfiguration(services.currentInputConfiguration())
         let previousState = stateMachine.state
         let action = stateMachine.handle(keyEvent)
         switch action {

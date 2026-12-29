@@ -263,6 +263,38 @@ public struct KanaComposition: Equatable, Sendable {
         }
     }
 
+    /// かな入力の 1 打鍵単位を追加する。
+    /// 濁点（`゛`）・半濁点（`゜`）かつ直前未確定文字と結合可能な場合のみ NFC 合成文字へ置換し、
+    /// 結合不可の場合は記号をそのまま出力する。
+    mutating func appendKanaUnitWithMarkComposition(_ unit: RomajiOutputUnit) {
+        if !romajiBuffer.isEmpty {
+            flushRomajiBuffer()
+        }
+        guard !unit.kana.isEmpty else {
+            return
+        }
+
+        if unit.kana == "゛" || unit.kana == "゜",
+           let lastEntry = entries.last,
+           case .kana(let previousUnit) = lastEntry,
+           let baseChar = previousUnit.kana.last,
+           let combinedChar = JISKanaMapper.combine(base: baseChar, mark: unit.kana) {
+            var updatedKana = previousUnit.kana
+            updatedKana.removeLast()
+            updatedKana.append(combinedChar)
+            let updatedUnit = RomajiOutputUnit(
+                kana: updatedKana,
+                romaji: previousUnit.romaji + unit.romaji
+            )
+            entries[entries.count - 1] = .kana(updatedUnit)
+            segments = entries.segments
+            return
+        }
+
+        entries.appendKanaUnit(unit)
+        segments.appendKana(unit.kana)
+    }
+
     /// ローマ字バッファをフラッシュして区間および生ローマ字エントリへ統合する。
     mutating func flushRomajiBuffer() {
         guard let flushed = romajiBuffer.flushUnit() else {

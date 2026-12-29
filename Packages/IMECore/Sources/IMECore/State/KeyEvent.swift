@@ -51,10 +51,18 @@ public enum KeyCode: Equatable, Hashable, Sendable {
 public struct KeyEvent: Equatable, Hashable, Sendable {
     public let key: KeyCode
     public let modifiers: KeyModifier
+    /// macOS の物理仮想キーコード（`NSEvent.keyCode` / `HIToolbox` `kVK_*` 相当）。
+    /// かな入力時の JIS 物理配列解決に使用する。
+    public let physicalKeyCode: UInt16?
 
-    public init(key: KeyCode, modifiers: KeyModifier = []) {
+    public init(
+        key: KeyCode,
+        modifiers: KeyModifier = [],
+        physicalKeyCode: UInt16? = nil
+    ) {
         self.key = key
         self.modifiers = modifiers
+        self.physicalKeyCode = physicalKeyCode
     }
 
     /// `Shift + ASCII英字` であるかどうかを判定する。
@@ -137,5 +145,23 @@ public struct ShortcutConfiguration: Equatable, Hashable, Sendable {
 
     public init(settings: KotoTypeSettings) {
         self.openUserDictionary = KeyShortcut(setting: settings.userDictionaryShortcut)
+    }
+}
+
+/// `InputStateMachine` に注入する入力方式構成。
+/// 将来のローマ字カスタムテーブル等も同じ構成モデルで一貫して受け渡せるように分離している。
+public struct InputConfiguration: Equatable, Hashable, Sendable {
+    /// 現在の入力方式（ローマ字入力 / かな入力）。
+    public var inputMode: InputMode
+
+    /// 既定の入力構成（ローマ字入力）。
+    public static let `default` = InputConfiguration(inputMode: .romaji)
+
+    public init(inputMode: InputMode = .romaji) {
+        self.inputMode = inputMode
+    }
+
+    public init(settings: KotoTypeSettings) {
+        self.inputMode = settings.inputMode
     }
 }

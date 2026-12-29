@@ -38,13 +38,20 @@ public struct InputStateMachine: Equatable, Sendable {
     public private(set) var state: InputState
     /// 現在のショートカット設定（`settings.json` の変更に合わせて動的に更新可能）。
     public var shortcuts: ShortcutConfiguration
+    /// 現在のセッションで適用中の入力構成（ローマ字入力 / かな入力）。
+    public private(set) var inputConfiguration: InputConfiguration
+    /// 未確定・変換中に届いた最新の入力構成（`idle` 復帰時に安全適用する）。
+    private var pendingInputConfiguration: InputConfiguration?
 
     public init(
         state: InputState = .idle,
-        shortcuts: ShortcutConfiguration = .default
+        shortcuts: ShortcutConfiguration = .default,
+        inputConfiguration: InputConfiguration = .default
     ) {
         self.state = state
         self.shortcuts = shortcuts
+        self.inputConfiguration = inputConfiguration
+        self.pendingInputConfiguration = nil
     }
 
     /// ショートカット設定を更新する。
@@ -52,9 +59,25 @@ public struct InputStateMachine: Equatable, Sendable {
         self.shortcuts = shortcuts
     }
 
+    /// 入力構成を更新する。
+    /// `idle` 状態であれば即座に反映し、未確定・変換中であればセッション整合性を保つため
+    /// 保留して次の `idle` 遷移時に自動反映する。
+    public mutating func updateInputConfiguration(_ configuration: InputConfiguration) {
+        if state == .idle {
+            inputConfiguration = configuration
+            pendingInputConfiguration = nil
+        } else if configuration == inputConfiguration {
+            pendingInputConfiguration = nil
+        } else {
+            pendingInputConfiguration = configuration
+        }
+    }
+
     /// キーイベントを処理し、状態遷移と副作用を返す。
     @discardableResult
     public mutating func handle(_ event: KeyEvent) -> InputAction {
+        applyPendingInputConfigurationIfIdle()
+
         // idle 状態では、設定されたカスタムショートカット判定を shouldPassThroughModifierEvent より先に行う。
         // これにより Option を含むカスタムキー（Ctrl+Option+D / Option+D 等）にも反応でき、
         // 未確定・変換中は従来どおりアプリ側へ透過する。
@@ -68,16 +91,20 @@ public struct InputStateMachine: Equatable, Sendable {
             return .passThrough
         }
 
+        let action: InputAction
         switch state {
         case .idle:
-            return handleIdle(event)
+            action = handleIdle(event)
         case .composingKana(let composition):
-            return handleComposingKana(event, composition: composition)
+            action = handleComposingKana(event, composition: composition)
         case .composingAlphanumeric(let composition):
-            return handleComposingAlphanumeric(event, composition: composition)
+            action = handleComposingAlphanumeric(event, composition: composition)
         case .converting(let session):
-            return handleConverting(event, session: session)
+            action = handleConverting(event, session: session)
         }
+
+        applyPendingInputConfigurationIfIdle()
+        return action
     }
 
     /// 変換エンジンから取得した候補リストを現在の変換セッションへ反映する（旧互換 API）。
@@ -200,6 +227,56 @@ public struct InputStateMachine: Equatable, Sendable {
     /// 状態を強制的に `idle` へリセットする（フォーカス喪失時などの安全復帰用）。
     public mutating func reset() {
         state = .idle
+        applyPendingInputConfigurationIfIdle()
+    }
+
+    private mutating func applyPendingInputConfigurationIfIdle() {
+        guard state == .idle, let pending = pendingInputConfiguration else {
+            return
+        }
+        inputConfiguration = pending
+        pendingInputConfiguration = nil
+    }
+
+    /// かな入力モード時にキーイベントから 1 打鍵単位を解決する。
+    /// 特殊キー（Space / Enter / Esc / Backspace / 矢印 / ファンクションキー等）および
+    /// Shift 以外の修飾キー併用時は `nil` を返す。
+    private func resolveKanaModeUnit(for event: KeyEvent) -> RomajiOutputUnit? {
+        guard inputConfiguration.inputMode == .kana,
+              event.modifiers.subtracting(.shift).isEmpty else {
+            return nil
+        }
+
+        let isShiftPressed = event.modifiers.contains(.shift)
+        switch event.key {
+        case .character(let text) where !text.isEmpty:
+            if let keyCode = event.physicalKeyCode,
+               let mapped = JISKanaMapper.map(
+                   physicalKeyCode: keyCode,
+                   isShiftPressed: isShiftPressed,
+                   rawCharacters: text
+               ) {
+                return mapped
+            }
+            return RomajiOutputUnit(kana: text, romaji: text)
+
+        case .other:
+            // JIS 固有キー（¥ / _）等で event.characters が空になっても物理キーコードから確実に解決する。
+            guard let keyCode = event.physicalKeyCode,
+                  let mapped = JISKanaMapper.map(
+                      physicalKeyCode: keyCode,
+                      isShiftPressed: isShiftPressed,
+                      rawCharacters: nil
+                  ) else {
+                return nil
+            }
+            return mapped
+
+        case .character, .space, .enter, .escape, .backspace,
+             .upArrow, .downArrow, .leftArrow, .rightArrow,
+             .functionKey:
+            return nil
+        }
     }
 
     // MARK: - 修飾キーのパススルー・種別変換判定
@@ -259,6 +336,16 @@ public struct InputStateMachine: Equatable, Sendable {
     // MARK: - 各状態のイベント処理
 
     private mutating func handleIdle(_ event: KeyEvent) -> InputAction {
+        if inputConfiguration.inputMode == .kana {
+            guard let unit = resolveKanaModeUnit(for: event) else {
+                return .passThrough
+            }
+            var composition = KanaComposition()
+            composition.appendKanaUnitWithMarkComposition(unit)
+            state = .composingKana(composition)
+            return .handled([.updateMarkedText(composition.displayText)])
+        }
+
         switch event.key {
         case .character(let text) where !text.isEmpty:
             if event.isShiftAsciiLetter {
@@ -301,6 +388,13 @@ public struct InputStateMachine: Equatable, Sendable {
                 segments: composition.segments,
                 previousTransform: nil
             )
+        }
+
+        if inputConfiguration.inputMode == .kana,
+           let unit = resolveKanaModeUnit(for: event) {
+            composition.appendKanaUnitWithMarkComposition(unit)
+            state = .composingKana(composition)
+            return .handled([.updateMarkedText(composition.displayText)])
         }
 
         switch event.key {
@@ -509,6 +603,7 @@ public struct InputStateMachine: Equatable, Sendable {
             // 変換中に次の文字が入力された場合は、現在の選択候補を確定してから新規入力を開始する。
             let committed = session.currentText
             state = .idle
+            applyPendingInputConfigurationIfIdle()
             let nextAction = handle(event)
             switch nextAction {
             case .handled(let nextEffects):
@@ -517,7 +612,27 @@ public struct InputStateMachine: Equatable, Sendable {
                 return .handled([.commitText(committed)])
             }
 
-        case .character, .functionKey, .other:
+        case .other:
+            // かな入力中に JIS 固有キー（¥ / _）等で characters が空だった場合も確定後に新規入力を開始する。
+            let effectiveNextMode = pendingInputConfiguration?.inputMode ?? inputConfiguration.inputMode
+            if effectiveNextMode == .kana,
+               event.modifiers.subtracting(.shift).isEmpty,
+               let keyCode = event.physicalKeyCode,
+               JISKanaMapper.contains(physicalKeyCode: keyCode) {
+                let committed = session.currentText
+                state = .idle
+                applyPendingInputConfigurationIfIdle()
+                let nextAction = handle(event)
+                switch nextAction {
+                case .handled(let nextEffects):
+                    return .handled([.commitText(committed)] + nextEffects)
+                case .passThrough:
+                    return .handled([.commitText(committed)])
+                }
+            }
+            return .passThrough
+
+        case .character, .functionKey:
             return .passThrough
         }
     }

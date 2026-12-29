@@ -6,6 +6,7 @@ import KotoTypeStorage
 /// 設定アプリの左サイドバーカテゴリ定義。
 enum SettingsCategory: String, CaseIterable, Identifiable {
     case userDictionary
+    case inputAndKeyOperations
     case contextAndPrivacy
 
     var id: String { rawValue }
@@ -14,6 +15,8 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         switch self {
         case .userDictionary:
             return "ユーザー辞書"
+        case .inputAndKeyOperations:
+            return "入力・キー操作"
         case .contextAndPrivacy:
             return "文脈・プライバシー"
         }
@@ -23,6 +26,8 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         switch self {
         case .userDictionary:
             return "character.book.closed"
+        case .inputAndKeyOperations:
+            return "keyboard"
         case .contextAndPrivacy:
             return "hand.raised"
         }
@@ -58,6 +63,10 @@ final class SettingsViewModel: ObservableObject {
     @Published var formErrorMessage: String?
     @Published var statusNoticeMessage: String?
     @Published var readingFocusRequestID: UInt64 = 0
+
+    // 入力方式・キー操作設定
+    @Published var inputMode: InputMode = .romaji
+    @Published var inputModeErrorMessage: String?
 
     // ユーザー辞書ショートカット設定
     @Published var userDictionaryShortcut: UserDictionaryShortcutSetting = .defaultShortcut
@@ -232,6 +241,26 @@ final class SettingsViewModel: ObservableObject {
         }
     }
 
+    /// 入力方式（ローマ字入力 / かな入力）を自動保存し、IME へ即時反映を通知する。
+    func setInputMode(_ mode: InputMode) {
+        guard !isUpdatingToggleFromReload, mode != inputMode else {
+            return
+        }
+        inputModeErrorMessage = nil
+        inputMode = mode
+
+        var updated = settingsStore.currentSettings()
+        updated.inputMode = mode
+
+        do {
+            try settingsStore.save(updated)
+            didFallbackFromCorruptSettings = false
+            postSettingsDidChange()
+        } catch {
+            inputModeErrorMessage = "入力方式の保存に失敗しました: \(error.localizedDescription)"
+        }
+    }
+
     /// ユーザー辞書ショートカットの有効／無効を自動保存し、IME へ即時反映を通知する。
     func setUserDictionaryShortcutEnabled(_ enabled: Bool) {
         guard !isUpdatingToggleFromReload else {
@@ -384,6 +413,7 @@ final class SettingsViewModel: ObservableObject {
     private func applySettingsLoadResult(_ result: SettingsLoadResult) {
         isUpdatingToggleFromReload = true
         accessibilityContextEnabled = result.settings.accessibilityContextEnabled
+        inputMode = result.settings.inputMode
         userDictionaryShortcut = result.settings.userDictionaryShortcut
         didFallbackFromCorruptSettings = result.didFallbackFromCorruptJSON
         isUpdatingToggleFromReload = false

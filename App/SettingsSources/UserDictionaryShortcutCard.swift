@@ -131,8 +131,7 @@ final class ShortcutKeyRecorder: ObservableObject {
     }
 }
 
-/// 「辞書を開くショートカット」設定カード。
-/// 将来「ローマ字・キー操作」タブへ移設しやすいよう独立した SwiftUI View として分離している。
+/// 「辞書を開くショートカット」設定カード（「入力・キー操作」タブ内）。
 struct UserDictionaryShortcutCard: View {
     @ObservedObject var viewModel: SettingsViewModel
     @StateObject private var recorder = ShortcutKeyRecorder()

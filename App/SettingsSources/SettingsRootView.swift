@@ -91,6 +91,8 @@ struct SettingsRootView: View {
         switch viewModel.selectedCategory {
         case .userDictionary:
             UserDictionaryView(viewModel: viewModel)
+        case .inputAndKeyOperations:
+            InputKeyOperationsView(viewModel: viewModel)
         case .contextAndPrivacy:
             ContextPrivacyView(viewModel: viewModel)
         }

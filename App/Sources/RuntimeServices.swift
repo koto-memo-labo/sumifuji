@@ -51,6 +51,7 @@ final class RuntimeServices: @unchecked Sendable {
     private var notificationObservers: [NSObjectProtocol] = []
     private var directoryWatcherSource: (any DispatchSourceFileSystemObject)?
     private var pendingDirectoryReloadWorkItem: DispatchWorkItem?
+    private var lastAsyncThrottleDispatchTime: CFAbsoluteTime = 0
 
     private init() {
         self.settingsStore = SettingsStore(paths: paths)
@@ -231,6 +232,13 @@ final class RuntimeServices: @unchecked Sendable {
     /// 現在のメモリキャッシュからショートカット設定を取得する（ディスク I/O なし）。
     func currentShortcutConfiguration() -> ShortcutConfiguration {
         ShortcutConfiguration(settings: settingsStore.currentSettings())
+    }
+
+    /// 現在のメモリキャッシュから入力方式構成を取得する（ディスク I/O なし・メインスレッド非ブロック）。
+    /// 変換を伴わない入力中でも設定変更を拾えるよう、一定間隔ごとに非同期で軽量再検査をスケジュールする。
+    func currentInputConfiguration() -> InputConfiguration {
+        scheduleThrottledSettingsCheckIfNeeded()
+        return InputConfiguration(settings: settingsStore.currentSettings())
     }
 
     /// 現在のメモリキャッシュから周囲文脈読み込み設定値を取得する（ディスク I/O なし）。
@@ -493,6 +501,26 @@ final class RuntimeServices: @unchecked Sendable {
         let created: any ClauseAwareConverter = coordinator
         converter = created
         return created
+    }
+
+    /// 経路 (C) 補助: キー入力ホットパスを一切ブロックせず、スロットル間隔経過時のみバックグラウンドで設定再検査を行う。
+    private func scheduleThrottledSettingsCheckIfNeeded() {
+        let now = CFAbsoluteTimeGetCurrent()
+        watcherLock.lock()
+        let shouldDispatch = (now - lastAsyncThrottleDispatchTime) >= reloadThrottleSeconds
+        if shouldDispatch {
+            lastAsyncThrottleDispatchTime = now
+        }
+        watcherLock.unlock()
+
+        guard shouldDispatch else {
+            return
+        }
+        watcherQueue.async { [weak self] in
+            guard let self else { return }
+            _ = self.settingsStore.reloadIfNeeded(minInterval: self.reloadThrottleSeconds)
+            self.attachDirectoryWatcherIfNeeded()
+        }
     }
 
     /// 経路 (C): `converterQueue` 上でスロットル付き `(mtime, size, inode)` チェックを行う。

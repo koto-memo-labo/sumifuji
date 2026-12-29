@@ -50,6 +50,52 @@ struct KotoTypeStorageTests {
         )
         #expect(invalidVersion.schemaVersion == 1)
         #expect(invalidVersion.accessibilityContextEnabled == true)
+        #expect(invalidVersion.inputMode == .romaji)
+    }
+
+    @Test("KotoTypeSettings の inputMode が正常値・欠損キー・不正値で安全にデコードおよび保存される")
+    func decodesAndPersistsInputModeSafely() throws {
+        let decoder = JSONDecoder()
+
+        let kanaJSON = try decoder.decode(
+            KotoTypeSettings.self,
+            from: Data(#"{"inputMode": "kana", "accessibilityContextEnabled": false}"#.utf8)
+        )
+        #expect(kanaJSON.inputMode == .kana)
+        #expect(kanaJSON.accessibilityContextEnabled == false)
+
+        let romajiJSON = try decoder.decode(
+            KotoTypeSettings.self,
+            from: Data(#"{"inputMode": "romaji"}"#.utf8)
+        )
+        #expect(romajiJSON.inputMode == .romaji)
+
+        // 未知文字列は他フィールドを壊さず .romaji へフォールバックする。
+        let unknownMode = try decoder.decode(
+            KotoTypeSettings.self,
+            from: Data(#"{"inputMode": "dvorak", "accessibilityContextEnabled": false}"#.utf8)
+        )
+        #expect(unknownMode.inputMode == .romaji)
+        #expect(unknownMode.accessibilityContextEnabled == false)
+
+        // 型不正（数値）も .romaji へフォールバックする。
+        let wrongTypeMode = try decoder.decode(
+            KotoTypeSettings.self,
+            from: Data(#"{"inputMode": 123, "accessibilityContextEnabled": false}"#.utf8)
+        )
+        #expect(wrongTypeMode.inputMode == .romaji)
+        #expect(wrongTypeMode.accessibilityContextEnabled == false)
+
+        // SettingsStore での永続化ラウンドトリップ。
+        let tempDir = try makeTempDirectory(prefix: "kototype-settings-inputmode")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = KotoTypePaths(baseDirectoryURL: tempDir)
+        let store = SettingsStore(paths: paths)
+        try store.save(KotoTypeSettings(accessibilityContextEnabled: true, inputMode: .kana))
+
+        let reader = SettingsStore(paths: paths)
+        #expect(reader.currentSettings().inputMode == .kana)
     }
 
     @Test("SettingsStore が atomic 保存・破損 JSON フォールバック・メタデータ変更検知を正しく動作させる")

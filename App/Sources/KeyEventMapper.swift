@@ -13,6 +13,8 @@ enum KeyEventMapper {
         static let escape: UInt16 = 53
         static let keypadClear: UInt16 = 71
         static let keypadEnter: UInt16 = 76
+        static let jisYen: UInt16 = 93
+        static let jisUnderscore: UInt16 = 94
         static let f6: UInt16 = 97
         static let f7: UInt16 = 98
         static let f8: UInt16 = 100
@@ -33,6 +35,8 @@ enum KeyEventMapper {
     }
 
     /// キーダウンイベントを `KeyEvent` へ変換する。キーダウン以外は `nil` を返す。
+    /// JIS かな配列（`kVK_JIS_Yen = 93` / `kVK_JIS_Underscore = 94` 含む）で確実に物理キーを解決できるよう、
+    /// `event.characters` の有無にかかわらず `physicalKeyCode: event.keyCode` を常に保持する。
     static func map(_ event: NSEvent) -> KeyEvent? {
         guard event.type == .keyDown else {
             return nil
@@ -40,7 +44,11 @@ enum KeyEventMapper {
 
         let modifiers = mapModifiers(event.modifierFlags)
         let keyCode = mapKeyCode(event, modifiers: modifiers)
-        return KeyEvent(key: keyCode, modifiers: modifiers)
+        return KeyEvent(
+            key: keyCode,
+            modifiers: modifiers,
+            physicalKeyCode: event.keyCode
+        )
     }
 
     private static func mapModifiers(_ flags: NSEvent.ModifierFlags) -> KeyModifier {
@@ -98,6 +106,13 @@ enum KeyEventMapper {
              VirtualKeyCode.forwardDelete,
              VirtualKeyCode.end,
              VirtualKeyCode.pageDown:
+            return .other
+        case VirtualKeyCode.jisYen,
+             VirtualKeyCode.jisUnderscore:
+            // JIS 固有キーは characters が空または非印字になってもドロップせず .other + physicalKeyCode で渡す。
+            if let characters = event.characters, !characters.isEmpty, isPrintable(characters) {
+                return .character(characters)
+            }
             return .other
         default:
             break

@@ -1,5 +1,25 @@
 import Foundation
 
+/// テキスト入力方式（ローマ字入力 / かな入力）。
+public enum InputMode: String, CaseIterable, Equatable, Hashable, Codable, Sendable, Identifiable {
+    /// ローマ字入力（既定）。
+    case romaji
+    /// かな入力（JIS かな標準配列）。
+    case kana
+
+    public var id: String { rawValue }
+
+    /// UI 表示用名称。
+    public var displayName: String {
+        switch self {
+        case .romaji:
+            return "ローマ字入力"
+        case .kana:
+            return "かな入力（JIS 配列）"
+        }
+    }
+}
+
 /// `~/Library/Application Support/KotoType/settings.json` に永続化する設定モデル。
 /// 欠損キーがあっても安全に既定値へフォールバックしてデコードする。
 public struct KotoTypeSettings: Equatable, Hashable, Codable, Sendable {
@@ -9,25 +29,30 @@ public struct KotoTypeSettings: Equatable, Hashable, Codable, Sendable {
     public var schemaVersion: Int
     /// Accessibility API による周囲文脈読み込み（最大 2,000 文字）を有効にするか。
     public var accessibilityContextEnabled: Bool
+    /// 入力方式（ローマ字入力 / かな入力）。
+    public var inputMode: InputMode
     /// ユーザー辞書を直接開くショートカット設定。
     public var userDictionaryShortcut: UserDictionaryShortcutSetting
 
-    /// 既定設定（周囲文脈読み込み ON・ユーザー辞書ショートカット `Ctrl+Shift+D` 有効・スキーマバージョン 1）。
+    /// 既定設定（周囲文脈読み込み ON・ローマ字入力・ユーザー辞書ショートカット `Ctrl+Shift+D` 有効・スキーマバージョン 1）。
     public static let `default` = KotoTypeSettings()
 
     public init(
         schemaVersion: Int = KotoTypeSettings.currentSchemaVersion,
         accessibilityContextEnabled: Bool = true,
+        inputMode: InputMode = .romaji,
         userDictionaryShortcut: UserDictionaryShortcutSetting = .defaultShortcut
     ) {
         self.schemaVersion = schemaVersion > 0 ? schemaVersion : Self.currentSchemaVersion
         self.accessibilityContextEnabled = accessibilityContextEnabled
+        self.inputMode = inputMode
         self.userDictionaryShortcut = userDictionaryShortcut
     }
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion
         case accessibilityContextEnabled
+        case inputMode
         case userDictionaryShortcut
     }
 
@@ -37,12 +62,15 @@ public struct KotoTypeSettings: Equatable, Hashable, Codable, Sendable {
             ?? Self.currentSchemaVersion
         let decodedContextEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .accessibilityContextEnabled))
             ?? true
+        let decodedRawInputMode = try? container.decodeIfPresent(String.self, forKey: .inputMode)
+        let decodedInputMode = decodedRawInputMode.flatMap { InputMode(rawValue: $0) } ?? .romaji
         let decodedShortcut = (try? container.decodeIfPresent(
             UserDictionaryShortcutSetting.self,
             forKey: .userDictionaryShortcut
         )) ?? .defaultShortcut
         self.schemaVersion = decodedVersion > 0 ? decodedVersion : Self.currentSchemaVersion
         self.accessibilityContextEnabled = decodedContextEnabled
+        self.inputMode = decodedInputMode
         self.userDictionaryShortcut = decodedShortcut
     }
 
@@ -50,6 +78,7 @@ public struct KotoTypeSettings: Equatable, Hashable, Codable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(schemaVersion, forKey: .schemaVersion)
         try container.encode(accessibilityContextEnabled, forKey: .accessibilityContextEnabled)
+        try container.encode(inputMode, forKey: .inputMode)
         try container.encode(userDictionaryShortcut, forKey: .userDictionaryShortcut)
     }
 }

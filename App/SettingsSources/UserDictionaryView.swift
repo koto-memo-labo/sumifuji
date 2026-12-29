@@ -20,8 +20,6 @@ struct UserDictionaryView: View {
 
             addEntryCard
 
-            UserDictionaryShortcutCard(viewModel: viewModel)
-
             entryListCard
         }
         .padding(20)
