@@ -9,21 +9,26 @@ public struct KotoTypeSettings: Equatable, Hashable, Codable, Sendable {
     public var schemaVersion: Int
     /// Accessibility API による周囲文脈読み込み（最大 2,000 文字）を有効にするか。
     public var accessibilityContextEnabled: Bool
+    /// ユーザー辞書を直接開くショートカット設定。
+    public var userDictionaryShortcut: UserDictionaryShortcutSetting
 
-    /// 既定設定（周囲文脈読み込み ON・スキーマバージョン 1）。
+    /// 既定設定（周囲文脈読み込み ON・ユーザー辞書ショートカット `Ctrl+Shift+D` 有効・スキーマバージョン 1）。
     public static let `default` = KotoTypeSettings()
 
     public init(
         schemaVersion: Int = KotoTypeSettings.currentSchemaVersion,
-        accessibilityContextEnabled: Bool = true
+        accessibilityContextEnabled: Bool = true,
+        userDictionaryShortcut: UserDictionaryShortcutSetting = .defaultShortcut
     ) {
         self.schemaVersion = schemaVersion > 0 ? schemaVersion : Self.currentSchemaVersion
         self.accessibilityContextEnabled = accessibilityContextEnabled
+        self.userDictionaryShortcut = userDictionaryShortcut
     }
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion
         case accessibilityContextEnabled
+        case userDictionaryShortcut
     }
 
     public init(from decoder: Decoder) throws {
@@ -32,14 +37,20 @@ public struct KotoTypeSettings: Equatable, Hashable, Codable, Sendable {
             ?? Self.currentSchemaVersion
         let decodedContextEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .accessibilityContextEnabled))
             ?? true
+        let decodedShortcut = (try? container.decodeIfPresent(
+            UserDictionaryShortcutSetting.self,
+            forKey: .userDictionaryShortcut
+        )) ?? .defaultShortcut
         self.schemaVersion = decodedVersion > 0 ? decodedVersion : Self.currentSchemaVersion
         self.accessibilityContextEnabled = decodedContextEnabled
+        self.userDictionaryShortcut = decodedShortcut
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(schemaVersion, forKey: .schemaVersion)
         try container.encode(accessibilityContextEnabled, forKey: .accessibilityContextEnabled)
+        try container.encode(userDictionaryShortcut, forKey: .userDictionaryShortcut)
     }
 }
 

@@ -57,6 +57,12 @@ final class SettingsViewModel: ObservableObject {
     @Published var commentInput: String = ""
     @Published var formErrorMessage: String?
     @Published var statusNoticeMessage: String?
+    @Published var readingFocusRequestID: UInt64 = 0
+
+    // ユーザー辞書ショートカット設定
+    @Published var userDictionaryShortcut: UserDictionaryShortcutSetting = .defaultShortcut
+    @Published var shortcutValidationError: String?
+    @Published var shortcutCancelRecordingID: UInt64 = 0
 
     // 文脈・プライバシー設定状態
     @Published var accessibilityContextEnabled: Bool = true
@@ -194,6 +200,89 @@ final class SettingsViewModel: ObservableObject {
         statusNoticeMessage = nil
     }
 
+    /// ローカル IPC 経由で受け取った起動／再前面化インテントを適用する。
+    /// 通常起動（インテントなし）時は呼ばれないため、既存の入力内容やタブ選択は維持される。
+    func applyLaunchIntent(_ intent: SettingsLaunchIntent) {
+        guard !intent.isEmpty else {
+            return
+        }
+
+        shortcutCancelRecordingID &+= 1
+        shortcutValidationError = nil
+
+        if let targetCategory = intent.targetCategory {
+            switch targetCategory {
+            case .userDictionary:
+                selectedCategory = .userDictionary
+            case .contextAndPrivacy:
+                selectedCategory = .contextAndPrivacy
+            }
+        }
+
+        if intent.targetCategory == .userDictionary {
+            let sanitizedWord = UserDictionaryPrefillSanitizer.sanitize(intent.prefillWord)
+            wordInput = sanitizedWord ?? ""
+            readingInput = ""
+            formErrorMessage = nil
+            statusNoticeMessage = nil
+        }
+
+        if intent.focusReadingField {
+            readingFocusRequestID &+= 1
+        }
+    }
+
+    /// ユーザー辞書ショートカットの有効／無効を自動保存し、IME へ即時反映を通知する。
+    func setUserDictionaryShortcutEnabled(_ enabled: Bool) {
+        guard !isUpdatingToggleFromReload else {
+            return
+        }
+        shortcutValidationError = nil
+        var updatedShortcut = userDictionaryShortcut
+        updatedShortcut.enabled = enabled
+        saveUserDictionaryShortcut(updatedShortcut)
+    }
+
+    /// 新しいキーバインドを検証し、安全な場合のみ自動保存して IME へ即時反映を通知する。
+    func updateUserDictionaryShortcut(key: String, modifiers: [ShortcutModifierKey]) {
+        switch UserDictionaryShortcutSetting.validate(
+            key: key,
+            modifiers: modifiers,
+            enabled: userDictionaryShortcut.enabled
+        ) {
+        case .success(let validated):
+            shortcutValidationError = nil
+            saveUserDictionaryShortcut(validated)
+        case .failure(let error):
+            shortcutValidationError = error.errorDescription
+        }
+    }
+
+    /// 特殊キー等の非対応キー押下時にバリデーションエラーを表示する（現在の設定は変更しない）。
+    func reportInvalidShortcutKey() {
+        shortcutValidationError = ShortcutValidationError.invalidKey.errorDescription
+    }
+
+    /// ユーザー辞書ショートカットを既定値（有効・`Ctrl+Shift+D`）へ戻して保存する。
+    func resetUserDictionaryShortcutToDefault() {
+        shortcutValidationError = nil
+        saveUserDictionaryShortcut(.defaultShortcut)
+    }
+
+    private func saveUserDictionaryShortcut(_ shortcut: UserDictionaryShortcutSetting) {
+        userDictionaryShortcut = shortcut
+        var updated = settingsStore.currentSettings()
+        updated.userDictionaryShortcut = shortcut
+
+        do {
+            try settingsStore.save(updated)
+            didFallbackFromCorruptSettings = false
+            postSettingsDidChange()
+        } catch {
+            shortcutValidationError = "ショートカット設定の保存に失敗しました: \(error.localizedDescription)"
+        }
+    }
+
     /// 周囲文脈読み込み ON/OFF を即座に `settings.json` へ自動保存し、IME へ通知する。
     /// 権限未許可時は既存保存値を上書きせず操作を無視する。
     func setAccessibilityContextEnabled(_ enabled: Bool) {
@@ -295,6 +384,7 @@ final class SettingsViewModel: ObservableObject {
     private func applySettingsLoadResult(_ result: SettingsLoadResult) {
         isUpdatingToggleFromReload = true
         accessibilityContextEnabled = result.settings.accessibilityContextEnabled
+        userDictionaryShortcut = result.settings.userDictionaryShortcut
         didFallbackFromCorruptSettings = result.didFallbackFromCorruptJSON
         isUpdatingToggleFromReload = false
     }

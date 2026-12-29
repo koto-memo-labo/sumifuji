@@ -2,6 +2,7 @@ import AppKit
 import Carbon
 import IMECore
 import InputMethodKit
+import KotoTypeStorage
 
 /// `InputMethodKit` と `IMECore` を橋渡しする薄い入力コントローラ。
 /// 変換エンジン自体は直接扱わず、必ず `RuntimeServices`（`ClauseAwareConverter` プロトコル）経由で呼び出す。
@@ -70,6 +71,7 @@ final class InputController: IMKInputController {
         }
 
         let targetClient = resolveClient(from: sender)
+        stateMachine.updateShortcuts(services.currentShortcutConfiguration())
         let previousState = stateMachine.state
         let action = stateMachine.handle(keyEvent)
         switch action {
@@ -175,8 +177,51 @@ final class InputController: IMKInputController {
 
             case .hideCandidates:
                 candidateWindow.hide()
+
+            case .openUserDictionary:
+                handleOpenUserDictionaryShortcut(client: client)
             }
         }
+    }
+
+    private func handleOpenUserDictionaryShortcut(client: (any IMKTextInput)?) {
+        let isSecureEventInput = isSecureInputActive()
+        let appSnapshot = FrontmostAppSnapshot.current()
+
+        if isSecureEventInput {
+            services.openUserDictionaryFromShortcut(
+                clientSelection: .empty,
+                appSnapshot: appSnapshot,
+                isSecureEventInput: true
+            )
+            return
+        }
+
+        let probe = extractClientSelection(from: client)
+        services.openUserDictionaryFromShortcut(
+            clientSelection: probe,
+            appSnapshot: appSnapshot,
+            isSecureEventInput: false
+        )
+    }
+
+    /// 第 1 経路（`IMKTextInput` クライアント API・AX 権限不要）で選択中文字列を軽量取得する。
+    private func extractClientSelection(from client: (any IMKTextInput)?) -> ClientSelectionProbe {
+        guard let client else {
+            return .empty
+        }
+        let selectedRange = client.selectedRange()
+        guard selectedRange.location != NSNotFound, selectedRange.length > 0 else {
+            return .empty
+        }
+        if selectedRange.length > UserDictionaryPrefillSanitizer.maxRawUTF16SelectionLength {
+            return .rejectedTooLong
+        }
+        guard let attributed = client.attributedSubstring(from: selectedRange),
+              !attributed.string.isEmpty else {
+            return .empty
+        }
+        return .text(attributed.string)
     }
 
     private func applyMarkedText(_ text: String, client: (any IMKTextInput)?) {
@@ -455,7 +500,8 @@ final class InputController: IMKInputController {
                  .clearMarkedText,
                  .updateCandidates,
                  .updateClauseCandidates,
-                 .hideCandidates:
+                 .hideCandidates,
+                 .openUserDictionary:
                 break
             }
         }

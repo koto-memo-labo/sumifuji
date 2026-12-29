@@ -1,4 +1,5 @@
 import Foundation
+import KotoTypeStorage
 
 /// AppKit / NSEvent に依存しない修飾キーの表現。
 public struct KeyModifier: OptionSet, Equatable, Hashable, Sendable {
@@ -12,6 +13,20 @@ public struct KeyModifier: OptionSet, Equatable, Hashable, Sendable {
     public static let control = KeyModifier(rawValue: 1 << 1)
     public static let option = KeyModifier(rawValue: 1 << 2)
     public static let command = KeyModifier(rawValue: 1 << 3)
+
+    /// 永続設定の修飾キー配列から `KeyModifier` を生成する。
+    public init(settingModifiers: [ShortcutModifierKey]) {
+        var flags: KeyModifier = []
+        for modifier in settingModifiers {
+            switch modifier {
+            case .control: flags.insert(.control)
+            case .option: flags.insert(.option)
+            case .shift: flags.insert(.shift)
+            case .command: flags.insert(.command)
+            }
+        }
+        self = flags
+    }
 }
 
 /// IMECore で扱う論理キー種別。
@@ -59,5 +74,68 @@ public struct KeyEvent: Equatable, Hashable, Sendable {
         let isUpper = (value >= 0x41 && value <= 0x5A)
         let isLower = (value >= 0x61 && value <= 0x7A)
         return isUpper || isLower
+    }
+}
+
+/// ステートマシンで使用する論理ショートカット定義（文字の大小を区別せず判定）。
+public struct KeyShortcut: Equatable, Hashable, Sendable {
+    public let key: KeyCode
+    public let modifiers: KeyModifier
+
+    public init(key: KeyCode, modifiers: KeyModifier) {
+        if case .character(let text) = key {
+            self.key = .character(text.lowercased())
+        } else {
+            self.key = key
+        }
+        self.modifiers = modifiers
+    }
+
+    /// `UserDictionaryShortcutSetting` から有効な `KeyShortcut` を構築する。無効時または検証失敗時は `nil`。
+    public init?(setting: UserDictionaryShortcutSetting) {
+        guard setting.enabled else {
+            return nil
+        }
+        guard case .success(let validated) = UserDictionaryShortcutSetting.validate(
+            key: setting.key,
+            modifiers: setting.modifiers,
+            enabled: true
+        ) else {
+            return nil
+        }
+        self.key = .character(validated.key)
+        self.modifiers = KeyModifier(settingModifiers: validated.modifiers)
+    }
+
+    /// 受信した `KeyEvent` がこのショートカットに一致するか判定する。
+    public func matches(_ event: KeyEvent) -> Bool {
+        guard event.modifiers == modifiers else {
+            return false
+        }
+        switch (key, event.key) {
+        case (.character(let expected), .character(let actual)):
+            return expected == actual.lowercased()
+        default:
+            return key == event.key
+        }
+    }
+}
+
+/// `InputStateMachine` に注入するショートカット設定セット。
+public struct ShortcutConfiguration: Equatable, Hashable, Sendable {
+    /// `idle` 状態でユーザー辞書を開くショートカット（`nil` で無効化）。
+    public var openUserDictionary: KeyShortcut?
+
+    /// 既定ショートカット構成（`Ctrl + Shift + D`）。
+    public static let `default` = ShortcutConfiguration(
+        openUserDictionary: KeyShortcut(setting: .defaultShortcut)
+    )
+
+    public init(openUserDictionary: KeyShortcut? = KeyShortcut(setting: .defaultShortcut)) {
+        self.openUserDictionary = openUserDictionary
+    }
+
+    public init(settings: KotoTypeSettings) {
+        self.openUserDictionary = KeyShortcut(setting: settings.userDictionaryShortcut)
     }
 }

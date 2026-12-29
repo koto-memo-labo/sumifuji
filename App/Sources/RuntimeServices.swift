@@ -5,6 +5,16 @@ import Foundation
 import IMECore
 import KotoTypeStorage
 
+/// `IMKTextInput`（第 1 経路）から軽量取得した選択テキストの観測結果。
+enum ClientSelectionProbe: Equatable, Sendable {
+    /// 選択範囲なし、または `IMKTextInput` が空／未対応を返した（第 2 経路フォールバック対象）。
+    case empty
+    /// 選択範囲が事前安全上限（UTF-16 長 512）を超過していたため取得自体を打ち切った（第 2 経路スキップ）。
+    case rejectedTooLong
+    /// 第 1 経路で非空の生文字列を取得した。
+    case text(String)
+}
+
 /// IME アプリプロセス内で共有するランタイムサービス。
 /// 変換エンジンは必ず `ClauseAwareConverter`（`ContextAwareConverter`）プロトコル越しに扱い、
 /// 取得した文脈および確定履歴バッファは揮発性メモリ上のみで保持する（ディスク保存・ログ出力は行わない）。
@@ -31,6 +41,10 @@ final class RuntimeServices: @unchecked Sendable {
     private var historyBuffer = CommittedHistoryBuffer()
     private var converter: (any ClauseAwareConverter)?
     private let contextCollector = ContextCollector.shared
+    private let settingsIPCServer: SettingsLaunchIPCServer
+
+    private let settingsOpenLock = NSLock()
+    private var settingsOpenGeneration: UInt64 = 0
 
     private let watcherLock = NSLock()
     private var isMonitoringConfiguration = false
@@ -41,6 +55,18 @@ final class RuntimeServices: @unchecked Sendable {
     private init() {
         self.settingsStore = SettingsStore(paths: paths)
         self.userDictionaryStore = UserDictionaryStore(paths: paths)
+        let helperExecutableURL = Bundle.main.bundleURL
+            .appendingPathComponent("Contents", isDirectory: true)
+            .appendingPathComponent("Helpers", isDirectory: true)
+            .appendingPathComponent("KotoTypeSettings.app", isDirectory: true)
+            .appendingPathComponent("Contents", isDirectory: true)
+            .appendingPathComponent("MacOS", isDirectory: true)
+            .appendingPathComponent("KotoTypeSettings", isDirectory: false)
+        self.settingsIPCServer = SettingsLaunchIPCServer(
+            peerValidator: SettingsLaunchIPCServer.makeExecutablePathValidator(
+                expectedExecutableURL: helperExecutableURL
+            )
+        )
     }
 
     /// 起動直後に設定・ユーザー辞書の非同期監視を開始する（メインスレッド非ブロック）。
@@ -107,7 +133,13 @@ final class RuntimeServices: @unchecked Sendable {
 
         watcherQueue.async { [self] in
             self.attachDirectoryWatcherIfNeeded()
+            _ = self.settingsIPCServer.start()
         }
+    }
+
+    /// 終了時にローカル IPC ソケットとメモリ上の保留インテントをクリーンアップする。
+    func stopSettingsIPCServer() {
+        settingsIPCServer.stop()
     }
 
     /// 起動直後にバックグラウンドで変換エンジン・デフォルト辞書を事前初期化し、
@@ -123,44 +155,152 @@ final class RuntimeServices: @unchecked Sendable {
         contextCollector.startMonitoringWorkspace()
     }
 
-    /// 別プロセス設定アプリ（`Contents/Helpers/KotoTypeSettings.app`）を開く。
-    /// すでに起動中の場合は重複起動せず既存ウィンドウを最前面化する。
+    /// 別プロセス設定アプリ（`Contents/Helpers/KotoTypeSettings.app`）を通常起動／前面化する。
+    /// 保留中のショートカットインテントをクリアし、既存入力内容を消さずに開く。
     func openSettingsApp() {
-        let runningSettingsApps = NSRunningApplication.runningApplications(
-            withBundleIdentifier: KotoTypeIPCConstants.settingsAppBundleIdentifier
-        )
-        if let existingApp = runningSettingsApps.first(where: { !$0.isTerminated }) {
-            existingApp.activate(options: [])
-            DistributedNotificationCenter.default().postNotificationName(
-                KotoTypeIPCConstants.openSettingsWindowNotification,
-                object: nil,
-                userInfo: nil,
-                deliverImmediately: true
-            )
-            watcherQueue.async { [self] in
-                self.postAccessibilityStatusResponse()
+        advanceSettingsOpenGeneration()
+        settingsIPCServer.clearPendingIntent()
+        launchOrActivateSettingsAppOnMain()
+    }
+
+    /// ショートカットキー経由で「ユーザー辞書」タブを直接開く（2 段構えの選択テキスト取得・メインスレッド非ブロック）。
+    func openUserDictionaryFromShortcut(
+        clientSelection: ClientSelectionProbe,
+        appSnapshot: FrontmostAppSnapshot,
+        isSecureEventInput: Bool
+    ) {
+        let requestGeneration = advanceSettingsOpenGeneration()
+
+        // 機密入力欄（IsSecureEventInputEnabled）では第 1・第 2 経路とも完全バイパスする。
+        if isSecureEventInput {
+            deliverShortcutIntentAndOpen(prefillWord: nil, expectedGeneration: requestGeneration)
+            return
+        }
+
+        switch clientSelection {
+        case .rejectedTooLong:
+            // 既に上限超過が判明しているため AX フォールバックも呼ばず空欄で開く。
+            deliverShortcutIntentAndOpen(prefillWord: nil, expectedGeneration: requestGeneration)
+
+        case .text(let rawText):
+            guard let sanitized = UserDictionaryPrefillSanitizer.sanitize(rawText) else {
+                // 改行・タブ・制御文字・128 文字超・空白のみは不適格確定のため AX へフォールバックしない。
+                deliverShortcutIntentAndOpen(prefillWord: nil, expectedGeneration: requestGeneration)
+                return
             }
-            return
+
+            let axEnabled = isAccessibilityContextEnabled()
+            if axEnabled && AXIsProcessTrusted() {
+                // ブラウザの <input type="password"> 等で IsSecureEventInputEnabled が偽でも
+                // AXSecureTextField であるケースを非同期・短タイムアウトで二重遮断する。
+                contextCollector.checkSecureFieldWithBudgetAsync(
+                    appSnapshot: appSnapshot,
+                    isSecureEventInput: false,
+                    isAccessibilityContextEnabled: true
+                ) { [self] isSecureField in
+                    let finalWord = isSecureField ? nil : sanitized
+                    self.deliverShortcutIntentAndOpen(
+                        prefillWord: finalWord,
+                        expectedGeneration: requestGeneration
+                    )
+                }
+            } else {
+                deliverShortcutIntentAndOpen(prefillWord: sanitized, expectedGeneration: requestGeneration)
+            }
+
+        case .empty:
+            let axEnabled = isAccessibilityContextEnabled()
+            guard axEnabled && AXIsProcessTrusted() else {
+                deliverShortcutIntentAndOpen(prefillWord: nil, expectedGeneration: requestGeneration)
+                return
+            }
+
+            contextCollector.collectSelectedTextAsync(
+                appSnapshot: appSnapshot,
+                isSecureEventInput: false,
+                isAccessibilityContextEnabled: true
+            ) { [self] sanitizedWord in
+                self.deliverShortcutIntentAndOpen(
+                    prefillWord: sanitizedWord,
+                    expectedGeneration: requestGeneration
+                )
+            }
         }
+    }
 
-        let helperURL = Bundle.main.bundleURL
-            .appendingPathComponent("Contents", isDirectory: true)
-            .appendingPathComponent("Helpers", isDirectory: true)
-            .appendingPathComponent("KotoTypeSettings.app", isDirectory: true)
-
-        guard FileManager.default.fileExists(atPath: helperURL.path) else {
-            return
-        }
-
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
-        configuration.createsNewApplicationInstance = false
-        NSWorkspace.shared.openApplication(at: helperURL, configuration: configuration) { _, _ in }
+    /// 現在のメモリキャッシュからショートカット設定を取得する（ディスク I/O なし）。
+    func currentShortcutConfiguration() -> ShortcutConfiguration {
+        ShortcutConfiguration(settings: settingsStore.currentSettings())
     }
 
     /// 現在のメモリキャッシュから周囲文脈読み込み設定値を取得する（ディスク I/O なし）。
     func isAccessibilityContextEnabled() -> Bool {
         settingsStore.currentSettings().accessibilityContextEnabled
+    }
+
+    @discardableResult
+    private func advanceSettingsOpenGeneration() -> UInt64 {
+        settingsOpenLock.lock()
+        settingsOpenGeneration &+= 1
+        let next = settingsOpenGeneration
+        settingsOpenLock.unlock()
+        return next
+    }
+
+    private func currentSettingsOpenGeneration() -> UInt64 {
+        settingsOpenLock.lock()
+        defer { settingsOpenLock.unlock() }
+        return settingsOpenGeneration
+    }
+
+    private func deliverShortcutIntentAndOpen(prefillWord: String?, expectedGeneration: UInt64) {
+        guard currentSettingsOpenGeneration() == expectedGeneration else {
+            return
+        }
+        _ = settingsIPCServer.start()
+        settingsIPCServer.setPendingIntent(.openUserDictionary(prefillWord: prefillWord))
+        launchOrActivateSettingsAppOnMain()
+    }
+
+    private func launchOrActivateSettingsAppOnMain() {
+        let performLaunch = { [self] in
+            let runningSettingsApps = NSRunningApplication.runningApplications(
+                withBundleIdentifier: KotoTypeIPCConstants.settingsAppBundleIdentifier
+            )
+            if let existingApp = runningSettingsApps.first(where: { !$0.isTerminated }) {
+                existingApp.activate(options: [])
+                DistributedNotificationCenter.default().postNotificationName(
+                    KotoTypeIPCConstants.openSettingsWindowNotification,
+                    object: nil,
+                    userInfo: nil,
+                    deliverImmediately: true
+                )
+                self.watcherQueue.async { [self] in
+                    self.postAccessibilityStatusResponse()
+                }
+                return
+            }
+
+            let helperURL = Bundle.main.bundleURL
+                .appendingPathComponent("Contents", isDirectory: true)
+                .appendingPathComponent("Helpers", isDirectory: true)
+                .appendingPathComponent("KotoTypeSettings.app", isDirectory: true)
+
+            guard FileManager.default.fileExists(atPath: helperURL.path) else {
+                return
+            }
+
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = true
+            configuration.createsNewApplicationInstance = false
+            NSWorkspace.shared.openApplication(at: helperURL, configuration: configuration) { _, _ in }
+        }
+
+        if Thread.isMainThread {
+            performLaunch()
+        } else {
+            DispatchQueue.main.async(execute: performLaunch)
+        }
     }
 
     /// `ContextCollector` で非同期に `InputContext` を収集し、

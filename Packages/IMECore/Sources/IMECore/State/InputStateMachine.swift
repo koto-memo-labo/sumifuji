@@ -20,6 +20,8 @@ public enum InputEffect: Equatable, Sendable {
     case updateClauseCandidates([ConversionCandidate], selectedIndex: Int, anchorUTF16Offset: Int)
     /// 候補ウィンドウを非表示にする（複数文節の初回変換直後・種別変換切替時など）。
     case hideCandidates
+    /// 設定アプリの「ユーザー辞書」タブを直接開く（選択中語句のプリフィル導線）。
+    case openUserDictionary
 }
 
 /// キーイベント処理の結果。
@@ -34,14 +36,34 @@ public enum InputAction: Equatable, Sendable {
 public struct InputStateMachine: Equatable, Sendable {
     /// 現在の入力状態。
     public private(set) var state: InputState
+    /// 現在のショートカット設定（`settings.json` の変更に合わせて動的に更新可能）。
+    public var shortcuts: ShortcutConfiguration
 
-    public init(state: InputState = .idle) {
+    public init(
+        state: InputState = .idle,
+        shortcuts: ShortcutConfiguration = .default
+    ) {
         self.state = state
+        self.shortcuts = shortcuts
+    }
+
+    /// ショートカット設定を更新する。
+    public mutating func updateShortcuts(_ shortcuts: ShortcutConfiguration) {
+        self.shortcuts = shortcuts
     }
 
     /// キーイベントを処理し、状態遷移と副作用を返す。
     @discardableResult
     public mutating func handle(_ event: KeyEvent) -> InputAction {
+        // idle 状態では、設定されたカスタムショートカット判定を shouldPassThroughModifierEvent より先に行う。
+        // これにより Option を含むカスタムキー（Ctrl+Option+D / Option+D 等）にも反応でき、
+        // 未確定・変換中は従来どおりアプリ側へ透過する。
+        if state == .idle,
+           let shortcut = shortcuts.openUserDictionary,
+           shortcut.matches(event) {
+            return .handled([.openUserDictionary])
+        }
+
         if shouldPassThroughModifierEvent(event) {
             return .passThrough
         }

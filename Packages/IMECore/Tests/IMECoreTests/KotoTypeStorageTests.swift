@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import KotoTypeStorage
 import Testing
@@ -293,5 +294,272 @@ struct KotoTypeStorageTests {
         #expect(matches.allSatisfy { $0.isExactMatch && $0.entry.katakanaReading == "テスト" })
         #expect(matches[0].sameReadingIndex == 0)
         #expect(matches[31].sameReadingIndex == 31)
+    }
+
+    // MARK: - UserDictionaryPrefillSanitizer（Step 4C-2）
+
+    @Test("UserDictionaryPrefillSanitizer が空白トリム・NFC 正規化・制御文字・長文上限を厳格に判定する")
+    func sanitizesPrefillSelectionTextStrictly() {
+        // 通常語句と前後半角・全角スペースのトリム
+        #expect(UserDictionaryPrefillSanitizer.sanitize("  テスト語句　 ") == "テスト語句")
+        #expect(UserDictionaryPrefillSanitizer.sanitize("Word With Space") == "Word With Space")
+
+        // NFD → NFC 正規化（が = か + U+3099）
+        let nfd = "か\u{3099}っこう"
+        #expect(UserDictionaryPrefillSanitizer.sanitize(nfd) == "がっこう")
+
+        // 128 文字境界（128 は許可、129 は拒否）
+        let exactly128 = String(repeating: "あ", count: 128)
+        let over129 = String(repeating: "あ", count: 129)
+        #expect(UserDictionaryPrefillSanitizer.sanitize(exactly128) == exactly128)
+        #expect(UserDictionaryPrefillSanitizer.sanitize(over129) == nil)
+
+        // 空文字・空白のみは拒否
+        #expect(UserDictionaryPrefillSanitizer.sanitize(nil) == nil)
+        #expect(UserDictionaryPrefillSanitizer.sanitize("") == nil)
+        #expect(UserDictionaryPrefillSanitizer.sanitize("   　  ") == nil)
+
+        // 改行・タブ・制御文字・Unicode 行区切りは前後でも中間でも拒否
+        #expect(UserDictionaryPrefillSanitizer.sanitize("単語\n") == nil)
+        #expect(UserDictionaryPrefillSanitizer.sanitize("\n単語") == nil)
+        #expect(UserDictionaryPrefillSanitizer.sanitize("一行目\n二行目") == nil)
+        #expect(UserDictionaryPrefillSanitizer.sanitize("単語\r") == nil)
+        #expect(UserDictionaryPrefillSanitizer.sanitize("\t単語") == nil)
+        #expect(UserDictionaryPrefillSanitizer.sanitize("単\t語") == nil)
+        #expect(UserDictionaryPrefillSanitizer.sanitize("単\u{0000}語") == nil)
+        #expect(UserDictionaryPrefillSanitizer.sanitize("単\u{007F}語") == nil)
+        #expect(UserDictionaryPrefillSanitizer.sanitize("単\u{2028}語") == nil)
+        #expect(UserDictionaryPrefillSanitizer.sanitize("単\u{2029}語") == nil)
+    }
+
+    // MARK: - UserDictionaryShortcutSetting（Step 4C-2）
+
+    @Test("UserDictionaryShortcutSetting のバリデーション・正規化・単一修飾警告が仕様通り動作する")
+    func validatesUserDictionaryShortcutSettings() throws {
+        // 既定値
+        let def = UserDictionaryShortcutSetting.defaultShortcut
+        #expect(def.enabled == true)
+        #expect(def.key == "d")
+        #expect(def.modifiers == [.control, .shift])
+        #expect(def.displaySymbols == "⌃⇧D")
+        #expect(def.hasSingleModifierConflictWarning == false)
+
+        // 大文字正規化・修飾キー重複排除と標準順（⌃⌥⇧⌘）
+        let normalized = try UserDictionaryShortcutSetting.validate(
+            key: "U",
+            modifiers: [.command, .option, .shift, .option, .control],
+            enabled: true
+        ).get()
+        #expect(normalized.key == "u")
+        #expect(normalized.modifiers == [.control, .option, .shift, .command])
+        #expect(normalized.displaySymbols == "⌃⌥⇧⌘U")
+        #expect(normalized.hasSingleModifierConflictWarning == false)
+
+        // 単一修飾（Option+D / Ctrl+1）は許可しつつ衝突注意フラグが立つ
+        let optD = try UserDictionaryShortcutSetting.validate(key: "d", modifiers: [.option]).get()
+        #expect(optD.displaySymbols == "⌥D")
+        #expect(optD.hasSingleModifierConflictWarning == true)
+
+        let ctrl1 = try UserDictionaryShortcutSetting.validate(key: "1", modifiers: [.control]).get()
+        #expect(ctrl1.displaySymbols == "⌃1")
+        #expect(ctrl1.hasSingleModifierConflictWarning == true)
+
+        // Ctrl+Shift+J は種別変換（Ctrl+J 単体）と競合しないため許可
+        let ctrlShiftJ = try UserDictionaryShortcutSetting.validate(
+            key: "j",
+            modifiers: [.control, .shift]
+        ).get()
+        #expect(ctrlShiftJ.displaySymbols == "⌃⇧J")
+
+        // 拒否: 修飾なし / Shift のみ / Cmd のみ / Shift+Cmd のみ
+        #expect(
+            UserDictionaryShortcutSetting.validate(key: "d", modifiers: [])
+                == .failure(.missingRequiredModifier)
+        )
+        #expect(
+            UserDictionaryShortcutSetting.validate(key: "d", modifiers: [.shift])
+                == .failure(.missingRequiredModifier)
+        )
+        #expect(
+            UserDictionaryShortcutSetting.validate(key: "d", modifiers: [.command])
+                == .failure(.missingRequiredModifier)
+        )
+        #expect(
+            UserDictionaryShortcutSetting.validate(key: "d", modifiers: [.shift, .command])
+                == .failure(.missingRequiredModifier)
+        )
+
+        // 拒否: KotoType 既定 Ctrl+J/K/L との競合
+        for reserved in ["j", "k", "l", "J", "K", "L"] {
+            #expect(
+                UserDictionaryShortcutSetting.validate(key: reserved, modifiers: [.control])
+                    == .failure(.conflictsWithKotoTypeBuiltin)
+            )
+        }
+
+        // 拒否: 英数字以外のキー
+        for invalidKey in ["", " ", "space", "enter", "f6", "!", "あ", "ab"] {
+            #expect(
+                UserDictionaryShortcutSetting.validate(key: invalidKey, modifiers: [.control, .shift])
+                    == .failure(.invalidKey)
+            )
+        }
+    }
+
+    @Test("KotoTypeSettings の JSON デコードでショートカット欠損・明示無効化・不正値フォールバックを区別する")
+    func decodesShortcutSettingsSafely() throws {
+        let decoder = JSONDecoder()
+
+        // 欠損キー → 既定値（enabled: true, Ctrl+Shift+D）
+        let legacyJSON = try decoder.decode(
+            KotoTypeSettings.self,
+            from: Data(#"{"schemaVersion": 1, "accessibilityContextEnabled": false}"#.utf8)
+        )
+        #expect(legacyJSON.accessibilityContextEnabled == false)
+        #expect(legacyJSON.userDictionaryShortcut == .defaultShortcut)
+
+        // 明示的な無効化（enabled: false）は既定値に上書きされず保持される
+        let disabledJSON = try decoder.decode(
+            KotoTypeSettings.self,
+            from: Data(#"{"userDictionaryShortcut": {"enabled": false, "key": "u", "modifiers": ["option"]}}"#.utf8)
+        )
+        #expect(disabledJSON.userDictionaryShortcut.enabled == false)
+        #expect(disabledJSON.userDictionaryShortcut.key == "u")
+        #expect(disabledJSON.userDictionaryShortcut.modifiers == [.option])
+
+        // 手編集による危険な設定（Ctrl+J / 修飾なし）は enabled を維持しつつキーを安全な既定値へ戻す
+        let unsafeJSON = try decoder.decode(
+            KotoTypeSettings.self,
+            from: Data(#"{"userDictionaryShortcut": {"enabled": true, "key": "j", "modifiers": ["control"]}}"#.utf8)
+        )
+        #expect(unsafeJSON.userDictionaryShortcut == .defaultShortcut)
+
+        let unsafeDisabledJSON = try decoder.decode(
+            KotoTypeSettings.self,
+            from: Data(#"{"userDictionaryShortcut": {"enabled": false, "key": "space", "modifiers": []}}"#.utf8)
+        )
+        #expect(unsafeDisabledJSON.userDictionaryShortcut.enabled == false)
+        #expect(unsafeDisabledJSON.userDictionaryShortcut.key == "d")
+        #expect(unsafeDisabledJSON.userDictionaryShortcut.modifiers == [.control, .shift])
+
+        // エンコード→デコードの往復
+        let custom = try UserDictionaryShortcutSetting.validate(
+            key: "k",
+            modifiers: [.control, .option],
+            enabled: true
+        ).get()
+        let settings = KotoTypeSettings(accessibilityContextEnabled: true, userDictionaryShortcut: custom)
+        let encoded = try JSONEncoder().encode(settings)
+        let roundTripped = try decoder.decode(KotoTypeSettings.self, from: encoded)
+        #expect(roundTripped == settings)
+    }
+
+    // MARK: - SettingsLaunchIPC（Step 4C-2）
+
+    @Test("SettingsLaunchIPC が 0600 権限・往復・ワンショット消費・クリア・TTL・ピア拒否・残骸復旧を正しく処理する")
+    func verifiesLocalUnixDomainSocketIPC() throws {
+        // sun_path (104 バイト上限) に確実に収まる短い一時ディレクトリを使用する。
+        let shortID = String(UUID().uuidString.prefix(8))
+        let ipcDir = URL(fileURLWithPath: "/tmp/kt-ipc-\(shortID)", isDirectory: true)
+        let socketURL = ipcDir.appendingPathComponent("s.sock", isDirectory: false)
+        defer { try? FileManager.default.removeItem(at: ipcDir) }
+
+        let server = SettingsLaunchIPCServer(
+            socketURL: socketURL,
+            ttlSeconds: 1.0,
+            peerValidator: SettingsLaunchIPCServer.defaultUIDValidator
+        )
+        defer { server.stop() }
+
+        #expect(server.start() == true)
+
+        // ディレクトリ 0700・ソケットファイル 0600 を検証
+        var dirStat = stat()
+        #expect(ipcDir.path.withCString { lstat($0, &dirStat) } == 0)
+        #expect((dirStat.st_mode & 0o777) == 0o700)
+
+        var sockStat = stat()
+        #expect(socketURL.path.withCString { lstat($0, &sockStat) } == 0)
+        #expect((sockStat.st_mode & S_IFMT) == S_IFSOCK)
+        #expect((sockStat.st_mode & 0o777) == 0o600)
+
+        // 1. 正常往復＋ワンショット消費（2 回目は nil）
+        server.setPendingIntent(.openUserDictionary(prefillWord: "  サンプル単語　"))
+        let fetched = SettingsLaunchIPCClient.fetchLaunchIntent(socketURL: socketURL)
+        #expect(fetched?.targetCategory == .userDictionary)
+        #expect(fetched?.prefillWord == "サンプル単語")
+        #expect(fetched?.focusReadingField == true)
+
+        let secondFetch = SettingsLaunchIPCClient.fetchLaunchIntent(socketURL: socketURL)
+        #expect(secondFetch == nil)
+
+        // 2. 不適格文字列（改行含む）はサニタイズで nil になりつつタブ・フォーカス指示は維持される
+        server.setPendingIntent(.openUserDictionary(prefillWord: "一行目\n二行目"))
+        let sanitizedFetch = SettingsLaunchIPCClient.fetchLaunchIntent(socketURL: socketURL)
+        #expect(sanitizedFetch?.targetCategory == .userDictionary)
+        #expect(sanitizedFetch?.prefillWord == nil)
+        #expect(sanitizedFetch?.focusReadingField == true)
+
+        // 3. 通常起動用 clearPendingIntent 後は nil
+        server.setPendingIntent(.openUserDictionary(prefillWord: "残骸"))
+        server.clearPendingIntent()
+        #expect(SettingsLaunchIPCClient.fetchLaunchIntent(socketURL: socketURL) == nil)
+
+        // 4. TTL 失効後は nil
+        let shortTTLServer = SettingsLaunchIPCServer(
+            socketURL: ipcDir.appendingPathComponent("ttl.sock", isDirectory: false),
+            ttlSeconds: 0.12,
+            peerValidator: SettingsLaunchIPCServer.defaultUIDValidator
+        )
+        defer { shortTTLServer.stop() }
+        #expect(shortTTLServer.start() == true)
+        shortTTLServer.setPendingIntent(.openUserDictionary(prefillWord: "期限付き"))
+        usleep(220_000)
+        #expect(SettingsLaunchIPCClient.fetchLaunchIntent(socketURL: shortTTLServer.socketURL) == nil)
+
+        // 5. ピア検証で拒否された場合はデータ未返却
+        let rejectServer = SettingsLaunchIPCServer(
+            socketURL: ipcDir.appendingPathComponent("rej.sock", isDirectory: false),
+            ttlSeconds: 5.0,
+            peerValidator: { _ in false }
+        )
+        defer { rejectServer.stop() }
+        #expect(rejectServer.start() == true)
+        rejectServer.setPendingIntent(.openUserDictionary(prefillWord: "秘密語句"))
+        #expect(SettingsLaunchIPCClient.fetchLaunchIntent(socketURL: rejectServer.socketURL) == nil)
+
+        // 6. ソケット残骸（stop せずに残った S_IFSOCK）からの安全な復旧
+        let staleURL = ipcDir.appendingPathComponent("stale.sock", isDirectory: false)
+        let rawFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        #expect(rawFD >= 0)
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(staleURL.path.utf8)
+        let maxPathLen = MemoryLayout.size(ofValue: addr.sun_path)
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: maxPathLen) { cPtr in
+                for i in 0..<bytes.count {
+                    cPtr[i] = CChar(bitPattern: bytes[i])
+                }
+                cPtr[bytes.count] = 0
+            }
+        }
+        let bound = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                bind(rawFD, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        close(rawFD)
+        #expect(bound == 0)
+
+        let recoveredServer = SettingsLaunchIPCServer(
+            socketURL: staleURL,
+            ttlSeconds: 5.0,
+            peerValidator: SettingsLaunchIPCServer.defaultUIDValidator
+        )
+        defer { recoveredServer.stop() }
+        #expect(recoveredServer.start() == true)
+        recoveredServer.setPendingIntent(.openUserDictionary(prefillWord: "復旧語句"))
+        #expect(SettingsLaunchIPCClient.fetchLaunchIntent(socketURL: staleURL)?.prefillWord == "復旧語句")
     }
 }

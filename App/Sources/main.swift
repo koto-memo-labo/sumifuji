@@ -17,6 +17,14 @@ private func runApplication() {
         RuntimeServices.shared.preloadConverter()
         RuntimeServices.shared.startContextMonitoring()
 
+        let terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: application,
+            queue: .main
+        ) { _ in
+            RuntimeServices.shared.stopSettingsIPCServer()
+        }
+
         let infoDictionary = Bundle.main.infoDictionary
         let connectionName = (infoDictionary?["InputMethodConnectionName"] as? String)
             ?? "KotoType_Connection"
@@ -24,12 +32,16 @@ private func runApplication() {
             ?? "io.github.koto-memo-labo.inputmethod.KotoType"
 
         guard let server = IMKServer(name: connectionName, bundleIdentifier: bundleIdentifier) else {
+            NotificationCenter.default.removeObserver(terminateObserver)
+            RuntimeServices.shared.stopSettingsIPCServer()
             return
         }
 
-        withExtendedLifetime(server) {
+        withExtendedLifetime((server, terminateObserver)) {
             application.run()
         }
+        NotificationCenter.default.removeObserver(terminateObserver)
+        RuntimeServices.shared.stopSettingsIPCServer()
     }
 }
 

@@ -14,9 +14,10 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   - **Step 4A-1**: 周囲テキストおよびウィンドウタイトル由来カタカナ語のステートレス・入力読みスコープ動的辞書注入（`ContextKatakanaExtractor` / `DynamicKatakanaVocabularyConfiguration`、既定 ON：`minimumLength = 3`・`maximumLength = 20`・`baseEntryValue = -10.0`・`shortEntryValuePenalty = -1.0`・`includeWindowTitle = true`・`enableVuBaFallback = true`・`enableNakaguroConcatenatedReading = false`、`AzooKeyConverter` の `NSLock` 内一時注入＋`defer` 空クリア、`InputContext.secure` 完全バイパス）。
   - **Step 4A-2**: カーソル前文脈の取得幅・確定履歴フォールバック上限を 300 文字 → **2,000 文字**へ拡張（`followingText` / `windowTitle` は 200 文字据え置き）しつつ、消費層ごとの独立トリミング（Zenzai 左文脈 40 文字＋文境界、リランカー 300 文字独立維持、動的カタカナ辞書 2,000 文字・近傍優先収集による 48 枠枯渇防止）および AX 部分取得最適化（`defaultPartialFetchThreshold = 3_000`・UTF-16 倍率 2・$O(\text{limit})$ 局所スライス・10 万文字超 `AXValue` フォールバック安全弁）を実装・実機計測完了（194 テスト全通過）。
 - **Phase 4B / 4B.1（完了）**: 自動文節リランカー（`AutoRerankingClausePostProcessor`）の安全ガード強化（ガード ① 混ぜ書き禁止・分断サブトークン除外、ガード ② 末尾連続ひらがな列整合・形態素 CID による非サ変名詞サ変結合抑制・語尾途中切り全文一致防止・1 文字漢字単独昇格抑制・2 文字部分一致下限 `2.2`）および 3 層高速化（軽量辞書専用 `ConvertRequestOptions`・独立セッションによる `zenz?.endSession()` 回避・2-gram 事前インデックス `PreparedContextSource`・事前スキップ・同一文内重複読みキャッシュ）を実装し、`WarmupPromotingConverter.makeDefaultHybrid` で本番既定 ON 化（走査幅 2,000 文字・`proximityFloorRatio = 0.50`・`minimumTwoCharPartialPromotionBoost = 2.2`、全文リランカー本体 `ContextRerankingConfiguration.default` は 300 文字維持）。さらに **Phase 4B.1** で多ジャンル長文検証に基づくピンポイント補強（① 全ひらがな→内容語の語尾ドロップ例外厳格化、② 2 文字漢字の複合語内部分文字列 `[漢][AB]` / `[AB][漢][漢]` 除外＋遠方単発全文一致への `2.2` 閾値整合、③ ASCII 英数字含有読みの事前スキップ＋ASCII 大小文字差のみ候補の昇格禁止）を実施。全 5 データセット（計 866 文）で **Exact Loss = 0・Win 7 / Loss 0・BW 改善 12 vs 悪化 1・構造不変条件 100%** を達成、全 204 テスト通過・実機配置完了。
-- **Phase 4C（Step 4C-1 完了）**:
+- **Phase 4C（Step 4C-1 / Step 4C-2 完了）**:
   - **Step 4C-1**: `Foundation` のみ依存の軽量共有モジュール `KotoTypeStorage` を分離新設し、ローカル完結のユーザー辞書（`~/Library/Application Support/KotoType/user_dictionary.tsv`：UTF-8 BOM なし LF・コメント保持・9 品詞 CID/MID マッピング・10,000 件 / 2 MB 上限・入力読みスコープ最大 32 件一時注入＋完全一致 2 位以降補完・日常語 1 位非干渉・`InputContext.secure` 完全バイパス）、周囲文脈読み込み ON/OFF 設定（`settings.json`：`disabledBySetting` フォールバック・OFF 時 AXUIElement / AXManualAccessibility 完全スキップ＋`IsSecureEventInputEnabled()` 遮断維持）、および別プロセス設定アプリ `KotoType.app/Contents/Helpers/KotoTypeSettings.app`（`ZenzBackend.framework` 非リンク・ウィンドウ閉鎖即終了・3 重経路による IME 再起動なし自動反映）を実装。
-  - **Step 4C-2 以降（検討）**: ショートカットキーによる辞書／設定起動導線、他 IME 辞書インポート、ローマ字打鍵カスタム等。
+  - **Step 4C-2**: ユーザー辞書を直接開くショートカット導線（既定 `Ctrl+Shift+D`、`idle` 時のみ反応・非 `idle` 時は透過、`settings.json` からのキーバインド変更・有効/無効・初期値リセット＋IME 再起動なし即時反映）、クリップボード不使用の 2 段構え選択テキスト取得（第 1 経路 `IMKTextInput`・第 2 経路 AX `kAXSelectedTextAttribute` 非同期 80ms フォールバック・`IsSecureEventInputEnabled()` / `AXSecureTextField` 完全遮断・`UserDictionaryPrefillSanitizer` サニタイズ）、`0600` ローカル `AF_UNIX` ソケットによる揮発性ワンショット IPC（`getpeereid` / `LOCAL_PEERPID` / `proc_pidpath` 検証・TTL 10 秒・未起動／既起動単一経路）、および `KotoTypeSettings` のタブ切替・単語欄プリフィル・「読み」欄初期フォーカス＋Enter 登録 UX を実装。
+  - **Step 4C-3 以降（検討）**: 他 IME 辞書インポート、ローマ字打鍵カスタム等。
 
 ---
 
@@ -158,6 +159,24 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   - 通常アプリ（Dock 表示、`Cmd+W` / `Cmd+Q` 対応）かつ `applicationShouldTerminateAfterLastWindowClosed(_:)` で `true` を返しウィンドウ閉鎖時に即終了（常駐メモリ 0）。重複起動時は既存ウィンドウを最前面化。
   - `RuntimeServices` は（A）ローカル `DistributedNotificationCenter`（通知名と最小限の Bool 権限フラグのみ、本文・登録語・パスは一切乗せない）、（B）設定ディレクトリ `DispatchSource` 監視、（C）`converterQueue` でのスロットル付き `(mtime, size, inode)` チェックの 3 重経路でメインスレッド非接触のまま IME 再起動なしに自動反映する。
 
+### 2.8 ショートカットによるユーザー辞書直接起動・選択語句プリフィル・キーバインド変更（Step 4C-2）
+- **ショートカット仕様とカスタマイズ（`UserDictionaryShortcutSetting` / `ShortcutConfiguration`）**:
+  - 既定キーは **`Ctrl + Shift + D`**（`idle` 状態でのみ反応して `InputEffect.openUserDictionary` を発火し、`composingKana` / `composingAlphanumeric` / `converting` 中は既存規約どおり `.passThrough`）。
+  - `InputStateMachine` は `idle` 状態でのみカスタムショートカット判定を `shouldPassThroughModifierEvent(_:)` より先に行うため、`Option` を含むカスタムキー（`Ctrl+Option+D`、`Option+Shift+D`、`Option+D` 等）にも対応する。
+  - `KeyEventMapper` は `Ctrl` / `Option` 併用時に `charactersIgnoringModifiers` が制御文字やシフト後記号になる環境向けに英数字 `A`〜`Z`・`0`〜`9` 全仮想キーコードのフォールバックを備える。
+  - `settings.json` の `userDictionaryShortcut`（`enabled`, `key`, `modifiers`）へ自動保存し、既存 3 重経路により IME 再起動なしで即時反映する。欠損キーは既定値（有効・`Ctrl+Shift+D`）へ安全フォールバックし、明示的な無効化（`enabled: false`）と区別する。
+  - 安全バリデーション：許可対象は英数字（`A`〜`Z`, `0`〜`9`）＋ `Control` または `Option` を 1 つ以上含む組み合わせ（`Shift`・`Command` 併用可）。修飾なし・`Shift` のみ・`Command` のみ、`Ctrl+J/K/L`、特殊キー（Space / Enter / Tab / Esc / Delete / 矢印 / ファンクションキー等）は拒否し、単一修飾キー（例：`Option+D` / `Ctrl+D`）は許可しつつ衝突注意文を表示する。
+  - 設定画面 UI：「ユーザー辞書」タブ内に将来移設可能な独立コンポーネント `UserDictionaryShortcutCard` を配置（有効/無効トグル、記号表記、`NSEvent` ローカルモニターによるキー記録＋`Esc` キャンセル、初期値リセット）。記録開始時に First Responder を解除し、記録終了・タブ遷移・非アクティブ化・ウィンドウ閉鎖時にモニターを確実に解除する。
+- **2 段構えの選択テキスト取得とサニタイズ（クリップボード完全不使用）**:
+  - **第 1 経路（`IMKTextInput`・AX 権限不要）**: `client.selectedRange()`（UTF-16 長 512 超は `attributedSubstring` 未呼出で即破棄）→ `client.attributedSubstring(from:)` で取得。非空の有効語句が取れた場合でも、AX 権限 ON かつ設定トグル ON 時は軽量 `AXSecureTextField` 確認（40ms タイムアウト）を挟んで機密欄を二重遮断する。
+  - **第 2 経路（Accessibility API フォールバック）**: 第 1 経路が空を返したアプリ（Chrome / VSCode 等）向けに、**AX 権限 ON かつ `settings.json` の周囲文脈読み込みトグル ON のときに限り**、`ContextCollector.collectSelectedTextAsync`（全体 80ms / 単発 IPC 40ms タイムアウト・非ブロッキング）で `kAXSelectedTextAttribute`（空時は安全範囲内の `kAXStringForRangeParameterizedAttribute` のみ、`kAXValueAttribute` 全文読取は禁止）を取得する。
+  - **機密入力欄遮断・サニタイズ（`UserDictionaryPrefillSanitizer`）**: `IsSecureEventInputEnabled()` または `AXSecureTextField` では選択テキスト取得を完全遮断して空欄で開く。NFC 正規化後、改行・タブ・制御文字・`U+2028`/`U+2029` を 1 文字でも含む場合、および非制御空白トリム後に空文字または 128 文字超となる場合は単語欄へセットせず空欄で開く（送信側・受信側の双方で二重適用）。
+- **別プロセス間の揮発性ローカル IPC（`SettingsLaunchIPC`）**:
+  - 選択語句はディスク・コマンドライン引数・`DistributedNotificationCenter.userInfo`・クリップボードへ一切書き出さない。
+  - `KotoType` 本体側が `confstr(_CS_DARWIN_USER_TEMP_DIR)` 配下の `0700` 専用ディレクトリ内に `0600` の `AF_UNIX` ソケット（`DispatchSource.makeReadSource` 非ブロッキング）を待ち受け、保留中の `SettingsLaunchIntent` をメモリ上に最大 1 件（TTL 10 秒）保持する。
+  - `accept()` 後に `getpeereid`（同一実効 UID）および `LOCAL_PEERPID`＋`proc_pidpath`（バンドル同梱の `Contents/Helpers/KotoTypeSettings.app/Contents/MacOS/KotoTypeSettings` と完全一致）を検証し、正規クライアントへ送信した瞬間にメモリから即破棄する（ワンショット消費）。
+  - `KotoTypeSettings` は新規起動時（二重起動チェック通過後）および既起動時の再前面化通知受信時の単一経路でソケットからインテントを非同期 pull し、タブ切替・単語欄プリフィル・「読み」欄への初期フォーカス（`@FocusState`＋サイドバー奪取補完）を行う。通常起動（「KotoType 設定…」メニュー等）時は `KotoType` 側が保留インテントをクリアするため、既存入力内容を消さずに開く。
+
 ---
 
 ## 3. セキュリティ・プライバシー要件およびローカルモデル配置
@@ -198,7 +217,7 @@ koto-type/
 │   └── IMECore/                              # InputMethodKit / AppKit 非依存の純粋 Swift Package
 │       ├── Package.swift                     # KotoTypeStorage（Foundation のみ）＋ IMECore（opt-in Trait: Zenzai / ZenzaiCPU）
 │       ├── Sources/
-│       │   ├── KotoTypeStorage/              # 永続パス・設定 JSON・ユーザー辞書 TSV コーデック／インデックス／ストア・IPC 定数
+│       │   ├── KotoTypeStorage/              # 永続パス・設定 JSON・ユーザー辞書 TSV・ショートカット設定・プリフィルサニタイザ・0600 ローカル IPC
 │       │   └── IMECore/
 │       │   ├── IMECore.swift
 │       │   ├── Context/
@@ -398,6 +417,7 @@ koto-type/
    - **Phase 4B.1** にて多ジャンル長文検証で顕在化した 3 つの抜け穴を補強（① 全ひらがな→2 文字内容語の語尾ドロップ例外を近傍 300 文字以内／タイトル・複数回出現へ限定、② 2 文字漢字の複合語内部分文字列 `[漢][AB]` / `[AB][漢][漢]` 除外＋遠方単発全文一致への `2.2` 閾値整合、③ ASCII 英数字含有読みの事前スキップ＋ASCII 大小文字差のみ候補の昇格禁止）。
    - 全 5 データセット（計 866 文）で **Exact Loss = 0・Win 7 / Loss 0・BW 改善 12 vs 悪化 1・構造不変条件 100%** を達成、全 204 テスト通過および実機ビルド配置完了。
    - **実機 UX 改善（カタカナ過細分化防止・再変換候補補完）**：`ClauseSegmenter` Stage 2 に連続純カタカナ短断片結合ガード（小書きカタカナ／長音始まり、または 2 文字以下の純カタカナ断片を同一文節へ結合し、3 文字以上同士の自然な 2 語分割は維持）を追加し、`AzooKeyConverter` / `ContextRerankingConverter` の Zenzai ON 単文節再変換（`reconvertClause`）および単文節初回変換へ軽量辞書候補マージ補完（1 位順位・複文節初回変換レイテンシ・`InputContext.secure` 非干渉）を実装。全 210 テスト（19 スイート）通過および実機確認完了。
-10. **Phase 4C（Step 4C-1 完了）**:
-    - `KotoTypeStorage` モジュール分離、ユーザー辞書（`user_dictionary.tsv`：TSV コーデック・バリデーション・9 品詞 CID/MID・入力読みスコープ注入＋完全一致 2 位以降補完・日常語非干渉・`InputContext.secure` 完全バイパス）、周囲文脈読み込み ON/OFF トグル（`settings.json`・`disabledBySetting`・OFF 時 AX 完全スキップ＋`IsSecureEventInputEnabled()` 遮断維持）、別プロセス設定アプリ `KotoTypeSettings.app`（`ZenzBackend.framework` 非リンク・ウィンドウ閉鎖即終了・3 重自動反映）を実装。単体テスト 228 tests / 21 suites（Trait なし・`-c release --traits Zenzai` 双方）および実機ビルド配置・署名・依存検証を全通過。
-    - Step 4C-2 以降でショートカット導線や他 IME 辞書インポート、ローマ字打鍵カスタムを検討。
+10. **Phase 4C（Step 4C-1 / Step 4C-2 完了）**:
+    - **Step 4C-1**：`KotoTypeStorage` モジュール分離、ユーザー辞書（`user_dictionary.tsv`：TSV コーデック・バリデーション・9 品詞 CID/MID・入力読みスコープ注入＋完全一致 2 位以降補完・日常語非干渉・`InputContext.secure` 完全バイパス）、周囲文脈読み込み ON/OFF トグル（`settings.json`・`disabledBySetting`・OFF 時 AX 完全スキップ＋`IsSecureEventInputEnabled()` 遮断維持）、別プロセス設定アプリ `KotoTypeSettings.app`（`ZenzBackend.framework` 非リンク・ウィンドウ閉鎖即終了・3 重自動反映）を実装。
+    - **Step 4C-2**：ユーザー辞書直接起動ショートカット（既定 `Ctrl+Shift+D`、`idle` のみ反応・非 `idle` 透過、設定画面からのキーバインド変更・有効/無効・初期値リセット＋安全バリデーション＋IME 再起動なし即時反映）、クリップボード不使用の 2 段構え選択テキスト取得（`IMKTextInput`＋AX `kAXSelectedTextAttribute` 80ms フォールバック・`IsSecureEventInputEnabled()`/`AXSecureTextField` 完全遮断・`UserDictionaryPrefillSanitizer`）、`0600` ローカル `AF_UNIX` ソケットによるワンショット揮発性 IPC（`getpeereid`/`LOCAL_PEERPID`/`proc_pidpath` 検証・TTL 10 秒）、および「読み」欄初期フォーカス＋Enter 登録 UX を実装。単体テスト 234 tests / 21 suites（Trait なし・`-c release --traits Zenzai` 双方）・静的規約チェック 0 件違反・実機ビルド配置／固定証明書署名／依存検証を全通過。
+    - Step 4C-3 以降で他 IME 辞書インポート、ローマ字打鍵カスタム等を検討。

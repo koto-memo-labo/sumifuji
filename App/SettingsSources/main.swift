@@ -12,6 +12,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
     private var mainWindow: NSWindow?
     private var openWindowObserver: NSObjectProtocol?
     private var activeObserver: NSObjectProtocol?
+    private var launchIntentFetchGeneration: UInt64 = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 二重起動防止: すでに別の KotoTypeSettings プロセスが起動している場合は既存側を前面化して即終了する。
@@ -38,6 +39,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
         viewModel.initializeOnLaunch()
         createAndShowMainWindow()
         registerLifecycleObservers()
+        fetchAndApplyLaunchIntent()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -98,6 +100,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
                 self.viewModel.reloadAllFromDisk()
                 self.viewModel.refreshMainAppAccessibilityStatus()
                 self.bringWindowToFront()
+                self.fetchAndApplyLaunchIntent()
             }
         }
 
@@ -110,6 +113,25 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 self.viewModel.reloadAllFromDisk()
                 self.viewModel.refreshMainAppAccessibilityStatus()
+            }
+        }
+    }
+
+    private func fetchAndApplyLaunchIntent() {
+        launchIntentFetchGeneration &+= 1
+        let expectedGeneration = launchIntentFetchGeneration
+
+        Task.detached(priority: .userInitiated) {
+            let intent = SettingsLaunchIPCClient.fetchLaunchIntent()
+            await MainActor.run { [weak self] in
+                guard let self, self.launchIntentFetchGeneration == expectedGeneration else {
+                    return
+                }
+                guard let intent else {
+                    return
+                }
+                self.bringWindowToFront()
+                self.viewModel.applyLaunchIntent(intent)
             }
         }
     }

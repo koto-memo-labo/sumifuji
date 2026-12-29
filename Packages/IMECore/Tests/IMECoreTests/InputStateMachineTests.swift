@@ -1,3 +1,4 @@
+import KotoTypeStorage
 import Testing
 @testable import IMECore
 
@@ -500,5 +501,100 @@ struct InputStateMachineTests {
         #expect(sm.handle(KeyEvent(key: .functionKey(8))) == .handled([.updateMarkedText("ｷｮｳﾊ"), .hideCandidates]))
         #expect(sm.handle(KeyEvent(key: .backspace)) == .handled([.updateMarkedText("きょう")]))
         #expect(sm.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("kyou"), .hideCandidates]))
+    }
+
+    // MARK: - ユーザー辞書ショートカット（Step 4C-2）
+
+    @Test("既定ショートカット Ctrl+Shift+D が idle 時のみ反応し、未確定・変換中は透過する")
+    func defaultUserDictionaryShortcutIdleOnlyAndPassThroughWhileComposing() {
+        var sm = InputStateMachine()
+
+        // idle 時は大文字・小文字いずれの d でも openUserDictionary を発火し idle のまま維持
+        #expect(
+            sm.handle(KeyEvent(key: .character("d"), modifiers: [.control, .shift]))
+                == .handled([.openUserDictionary])
+        )
+        #expect(sm.state == .idle)
+        #expect(
+            sm.handle(KeyEvent(key: .character("D"), modifiers: [.control, .shift]))
+                == .handled([.openUserDictionary])
+        )
+        #expect(sm.state == .idle)
+
+        // 他アプリ定番ショートカットは idle 時も確実に透過する
+        #expect(sm.handle(KeyEvent(key: .character("d"), modifiers: .command)) == .passThrough)
+        #expect(sm.handle(KeyEvent(key: .character("d"), modifiers: [.command, .shift])) == .passThrough)
+        #expect(sm.handle(KeyEvent(key: .character("d"), modifiers: .control)) == .passThrough)
+        #expect(sm.handle(KeyEvent(key: .character("d"), modifiers: .option)) == .passThrough)
+        #expect(sm.handle(KeyEvent(key: .character("j"), modifiers: .control)) == .passThrough)
+
+        // composingKana 中は透過し、未確定文字列を壊さない
+        sm.typeCharacters("ka")
+        #expect(sm.state.displayText == "か")
+        #expect(
+            sm.handle(KeyEvent(key: .character("d"), modifiers: [.control, .shift]))
+                == .passThrough
+        )
+        #expect(sm.state.displayText == "か")
+
+        // composingAlphanumeric 中も透過する
+        _ = sm.handle(KeyEvent(key: .character("A"), modifiers: .shift))
+        #expect(sm.state.displayText == "かA")
+        #expect(
+            sm.handle(KeyEvent(key: .character("d"), modifiers: [.control, .shift]))
+                == .passThrough
+        )
+        #expect(sm.state.displayText == "かA")
+
+        // converting 中も透過する
+        _ = sm.handle(KeyEvent(key: .space))
+        #expect(
+            sm.handle(KeyEvent(key: .character("d"), modifiers: [.control, .shift]))
+                == .passThrough
+        )
+    }
+
+    @Test("Option を含むカスタムショートカットおよび無効化設定が動的に反映される")
+    func customOptionShortcutsAndDisabledSetting() throws {
+        // Ctrl+Option+D
+        let ctrlOptD = try UserDictionaryShortcutSetting.validate(
+            key: "d",
+            modifiers: [.control, .option],
+            enabled: true
+        ).get()
+        var sm = InputStateMachine(
+            shortcuts: ShortcutConfiguration(settings: KotoTypeSettings(userDictionaryShortcut: ctrlOptD))
+        )
+        #expect(
+            sm.handle(KeyEvent(key: .character("d"), modifiers: [.control, .option]))
+                == .handled([.openUserDictionary])
+        )
+        // 旧既定キー Ctrl+Shift+D は透過する
+        #expect(
+            sm.handle(KeyEvent(key: .character("d"), modifiers: [.control, .shift]))
+                == .passThrough
+        )
+
+        // Option 単体 + 数字（Option+1）へ動的変更
+        let opt1 = try UserDictionaryShortcutSetting.validate(
+            key: "1",
+            modifiers: [.option],
+            enabled: true
+        ).get()
+        sm.updateShortcuts(ShortcutConfiguration(settings: KotoTypeSettings(userDictionaryShortcut: opt1)))
+        #expect(
+            sm.handle(KeyEvent(key: .character("1"), modifiers: .option))
+                == .handled([.openUserDictionary])
+        )
+        // 未確定中は Option+1 でも透過する
+        sm.typeCharacters("a")
+        #expect(sm.handle(KeyEvent(key: .character("1"), modifiers: .option)) == .passThrough)
+        _ = sm.handle(KeyEvent(key: .escape))
+        #expect(sm.state == .idle)
+
+        // 明示無効化（enabled: false）時は idle でも透過する
+        let disabled = UserDictionaryShortcutSetting(enabled: false, key: "1", modifiers: [.option])
+        sm.updateShortcuts(ShortcutConfiguration(settings: KotoTypeSettings(userDictionaryShortcut: disabled)))
+        #expect(sm.handle(KeyEvent(key: .character("1"), modifiers: .option)) == .passThrough)
     }
 }

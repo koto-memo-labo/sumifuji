@@ -3,18 +3,61 @@ import SwiftUI
 
 /// 「ユーザー辞書」カテゴリの右ペインビュー。
 struct UserDictionaryView: View {
+    private enum FocusField: Hashable {
+        case reading
+        case word
+        case comment
+        case search
+    }
+
     @ObservedObject var viewModel: SettingsViewModel
+    @FocusState private var focusedField: FocusField?
+    @State private var lastHandledFocusRequestID: UInt64 = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 14) {
             headerBar
 
             addEntryCard
 
+            UserDictionaryShortcutCard(viewModel: viewModel)
+
             entryListCard
         }
-        .padding(22)
+        .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear {
+            applyPendingReadingFocusIfNeeded()
+        }
+        .onChange(of: viewModel.readingFocusRequestID) { _, _ in
+            applyPendingReadingFocusIfNeeded()
+        }
+    }
+
+    private func applyPendingReadingFocusIfNeeded() {
+        let targetID = viewModel.readingFocusRequestID
+        guard targetID > 0, targetID != lastHandledFocusRequestID else {
+            return
+        }
+        lastHandledFocusRequestID = targetID
+
+        Task { @MainActor in
+            // 既に「読み」欄にフォーカスがある状態からの再前面化でも確実に適用するため一度解除を挟む。
+            if focusedField == .reading {
+                focusedField = nil
+            }
+            await Task.yield()
+            focusedField = .reading
+
+            // 初回表示直後やタブ切替直後にサイドバー List が First Responder を奪う挙動への 1 回限りの補完。
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            guard viewModel.selectedCategory == .userDictionary,
+                  viewModel.readingFocusRequestID == targetID,
+                  focusedField == nil else {
+                return
+            }
+            focusedField = .reading
+        }
     }
 
     private var headerBar: some View {
@@ -61,6 +104,7 @@ struct UserDictionaryView: View {
                         TextField("例: やまだ", text: $viewModel.readingInput)
                             .font(.system(size: 14))
                             .textFieldStyle(.roundedBorder)
+                            .focused($focusedField, equals: .reading)
                             .onSubmit { viewModel.addEntry() }
                     }
                     .frame(minWidth: 140, maxWidth: 185)
@@ -72,6 +116,7 @@ struct UserDictionaryView: View {
                         TextField("例: 山田太郎", text: $viewModel.wordInput)
                             .font(.system(size: 14))
                             .textFieldStyle(.roundedBorder)
+                            .focused($focusedField, equals: .word)
                             .onSubmit { viewModel.addEntry() }
                     }
                     .frame(minWidth: 160)
@@ -101,6 +146,7 @@ struct UserDictionaryView: View {
                         TextField("メモや用途など", text: $viewModel.commentInput)
                             .font(.system(size: 14))
                             .textFieldStyle(.roundedBorder)
+                            .focused($focusedField, equals: .comment)
                             .onSubmit { viewModel.addEntry() }
                     }
 
@@ -149,6 +195,7 @@ struct UserDictionaryView: View {
                     TextField("読み・単語・品詞・コメントで検索", text: $viewModel.searchQuery)
                         .font(.system(size: 14))
                         .textFieldStyle(.roundedBorder)
+                        .focused($focusedField, equals: .search)
                     if !viewModel.searchQuery.isEmpty {
                         Button("クリア") {
                             viewModel.searchQuery = ""
@@ -231,7 +278,7 @@ struct UserDictionaryView: View {
                         }
                     }
                     .listStyle(.inset)
-                    .frame(minHeight: 170, maxHeight: .infinity)
+                    .frame(minHeight: 130, maxHeight: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
             }

@@ -3,6 +3,7 @@ import ApplicationServices
 import Carbon
 import Foundation
 import IMECore
+import KotoTypeStorage
 
 /// メインスレッドで軽量取得したアクティブアプリのメタデータ。
 struct FrontmostAppSnapshot: Equatable, Sendable {
@@ -31,6 +32,10 @@ final class ContextCollector: @unchecked Sendable {
 
     /// 文脈取得全体のデフォルト時間バジェット（秒）。
     static let defaultBudgetSeconds: TimeInterval = 0.050
+    /// ショートカット起動時の選択テキスト取得に使うデフォルト時間バジェット（秒）。
+    static let defaultSelectedTextBudgetSeconds: TimeInterval = 0.080
+    /// 第 1 経路成功後の軽量 `AXSecureTextField` 確認に使うデフォルト時間バジェット（秒）。
+    static let defaultSecureCheckBudgetSeconds: TimeInterval = 0.040
 
     private enum Config {
         /// 単発の AX IPC に設定するタイムアウト（秒）。応答停止アプリでのハングを防ぐ。
@@ -357,6 +362,166 @@ final class ContextCollector: @unchecked Sendable {
             )
             completion(isSecure)
         }
+    }
+
+    /// タイムアウト付きで現在のフォーカス要素が `AXSecureTextField` かを非同期確認する。
+    /// `IsSecureEventInputEnabled()` が真のときは即座に `true`、AX トグル OFF または権限 OFF のときは AX に触れず `false` を返す。
+    func checkSecureFieldWithBudgetAsync(
+        appSnapshot: FrontmostAppSnapshot,
+        isSecureEventInput: Bool,
+        isAccessibilityContextEnabled: Bool? = nil,
+        budgetSeconds: TimeInterval = ContextCollector.defaultSecureCheckBudgetSeconds,
+        completion: @escaping @Sendable (Bool) -> Void
+    ) {
+        if isSecureEventInput {
+            completion(true)
+            return
+        }
+        let settingEnabled = isAccessibilityContextEnabled ?? isAccessibilityContextEnabledBySetting()
+        guard settingEnabled, AXIsProcessTrusted(), let pid = appSnapshot.processIdentifier else {
+            completion(false)
+            return
+        }
+
+        let effectiveBudget = max(0.015, budgetSeconds)
+        let gate = OneShotGate()
+
+        timeoutQueue.asyncAfter(deadline: .now() + effectiveBudget) {
+            guard gate.claim() else {
+                return
+            }
+            completion(false)
+        }
+
+        workQueue.async { [self] in
+            let appElement = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(appElement, Config.secureCheckTimeoutSeconds)
+
+            guard let focusedElement = self.resolveFocusedElement(
+                from: appElement,
+                timeoutSeconds: Config.secureCheckTimeoutSeconds
+            ) else {
+                if gate.claim() {
+                    completion(false)
+                }
+                return
+            }
+
+            let chain = self.inspectElementChain(
+                startingAt: focusedElement,
+                timeoutSeconds: Config.secureCheckTimeoutSeconds
+            )
+            let isSecure = ContextAssembler.isSecureField(
+                isSecureEventInputEnabled: false,
+                inspectedElementRoles: chain.roles
+            )
+            if gate.claim() {
+                completion(isSecure)
+            }
+        }
+    }
+
+    /// ショートカット起動時の第 2 経路として、非同期・短タイムアウトで現在選択中のテキストを取得する。
+    /// - `IsSecureEventInputEnabled()` / `AXSecureTextField` では完全遮断して `nil` を返す。
+    /// - `settings.json` の周囲文脈読み込みトグル OFF または AX 権限 OFF 時は AX に一切触れず即 `nil` を返す。
+    /// - 全文読み取り（`kAXValueAttribute`）は行わず、`kAXSelectedTextAttribute` と安全範囲内の
+    ///   `kAXStringForRangeParameterizedAttribute` のみを使用する。
+    func collectSelectedTextAsync(
+        appSnapshot: FrontmostAppSnapshot,
+        isSecureEventInput: Bool,
+        isAccessibilityContextEnabled: Bool? = nil,
+        budgetSeconds: TimeInterval = ContextCollector.defaultSelectedTextBudgetSeconds,
+        completion: @escaping @Sendable (String?) -> Void
+    ) {
+        if isSecureEventInput {
+            completion(nil)
+            return
+        }
+
+        let settingEnabled = isAccessibilityContextEnabled ?? isAccessibilityContextEnabledBySetting()
+        guard settingEnabled, AXIsProcessTrusted(), let pid = appSnapshot.processIdentifier else {
+            completion(nil)
+            return
+        }
+
+        let effectiveBudget = max(0.020, budgetSeconds)
+        let deadline = CFAbsoluteTimeGetCurrent() + effectiveBudget
+        let gate = OneShotGate()
+
+        timeoutQueue.asyncAfter(deadline: .now() + effectiveBudget) {
+            guard gate.claim() else {
+                return
+            }
+            completion(nil)
+        }
+
+        workQueue.async { [self] in
+            let rawSelected = self.performAXSelectedTextCollection(
+                pid: pid,
+                bundleIdentifier: appSnapshot.bundleIdentifier,
+                deadline: deadline
+            )
+            guard gate.claim() else {
+                return
+            }
+            completion(UserDictionaryPrefillSanitizer.sanitize(rawSelected))
+        }
+    }
+
+    private func performAXSelectedTextCollection(
+        pid: pid_t,
+        bundleIdentifier: String?,
+        deadline: CFAbsoluteTime
+    ) -> String? {
+        let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, Config.axMessagingTimeoutSeconds)
+
+        _ = ensureManualAccessibilityIfNeeded(pid: pid, bundleIdentifier: bundleIdentifier)
+        if CFAbsoluteTimeGetCurrent() >= deadline {
+            return nil
+        }
+
+        guard let focusedElement = resolveFocusedElement(
+            from: appElement,
+            timeoutSeconds: Config.axMessagingTimeoutSeconds
+        ) else {
+            return nil
+        }
+
+        let chain = inspectElementChain(
+            startingAt: focusedElement,
+            timeoutSeconds: Config.axMessagingTimeoutSeconds
+        )
+
+        // 機密入力欄（AXSecureTextField）はテキスト属性に触れる前に完全遮断する。
+        if ContextAssembler.isSecureField(
+            isSecureEventInputEnabled: false,
+            inspectedElementRoles: chain.roles
+        ) {
+            return nil
+        }
+
+        for element in chain.elements {
+            if CFAbsoluteTimeGetCurrent() >= deadline {
+                return nil
+            }
+            if let selected = Self.copyStringAttribute(kAXSelectedTextAttribute, from: element),
+               !selected.isEmpty {
+                return selected
+            }
+            if let selectedRange = Self.copySelectedUTF16Range(from: element),
+               selectedRange.length > 0 {
+                if selectedRange.length > UserDictionaryPrefillSanitizer.maxRawUTF16SelectionLength {
+                    return nil
+                }
+                if let rangedText = Self.copyStringForRange(selectedRange, from: element),
+                   !rangedText.isEmpty {
+                    return rangedText
+                }
+            }
+        }
+
+        return nil
     }
 
     // MARK: - AX 収集本体（workQueue 上でのみ実行）

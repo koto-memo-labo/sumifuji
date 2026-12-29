@@ -156,4 +156,35 @@ public enum KotoTypeIPCConstants {
     )
     /// 応答通知の `userInfo` に格納する最小限の Bool フラグキー。
     public static let accessibilityTrustedUserInfoKey = "trusted"
+
+    /// ローカル IPC ソケットファイル名。
+    public static let settingsIPCSocketFileName = "settings.sock"
+
+    /// ユーザー専用一時ディレクトリ（`confstr(_CS_DARWIN_USER_TEMP_DIR)`）配下に配置する
+    /// `0600` ローカル Unix ドメインソケットの既定 URL を返す。
+    public static func defaultSettingsIPCSocketURL() -> URL {
+        let baseTempURL = darwinUserTempDirectoryURL() ?? FileManager.default.temporaryDirectory
+        let uid = geteuid()
+        return baseTempURL
+            .appendingPathComponent("kototype-ipc-\(uid)", isDirectory: true)
+            .appendingPathComponent(settingsIPCSocketFileName, isDirectory: false)
+            .standardizedFileURL
+    }
+
+    private static func darwinUserTempDirectoryURL() -> URL? {
+        let requiredLength = confstr(_CS_DARWIN_USER_TEMP_DIR, nil, 0)
+        guard requiredLength > 1 else {
+            return nil
+        }
+        var buffer = [CChar](repeating: 0, count: requiredLength)
+        let written = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, requiredLength)
+        guard written > 1 else {
+            return nil
+        }
+        let path = String(cString: buffer)
+        guard !path.isEmpty else {
+            return nil
+        }
+        return URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+    }
 }
