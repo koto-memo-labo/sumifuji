@@ -47,7 +47,9 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   - `Enter`: 確定（未確定または全選択文節の連結テキストを確定）
   - `Esc`: 変換中ならひらがな未確定へ戻す／未確定中なら全消去
   - `Backspace`: 1 文字削除（変換中なら変換をキャンセルして末尾削除）
-  - `F6`〜`F10`（または `Ctrl + J / K / L`）: `CharacterTransformer` によるひらがな・全角カタカナ・半角カタカナ・全角英数・半角英数への全体種別変換
+  - `F6`〜`F10`（または `Ctrl + J / K / L`）: `CharacterTransformer` によるひらがな・全角カタカナ・半角カタカナ・全角英数・半角英数への種別変換
+    - 未確定入力中（`composingKana` / `composingAlphanumeric`）は未確定文字列全体へ適用し、文節変換中（`converting` の `.clause` モード）は**注目文節のみ**へ適用して他文節の選択表記・`converting` 状態を維持する（注目文節で `Space` / `Shift + Space` / `↑` / `↓` を押すと、選択インデックスを進めずに種別変換を解除して通常候補ウィンドウへ復帰する）。
+    - `F9`（全角英数）・`F10` / `Ctrl + L`（半角英数）は Google 日本語入力準拠で「1 回目：元の大小文字維持（`.original`）→ すべて小文字 → すべて大文字 → 先頭大文字（空白区切り複数語は各単語先頭大文字）→ 元の大小文字…」を同一出力の重複を除去して循環する。
 - `Cmd` / `Ctrl` / `Option` を含む OS・ブラウザ側のショートカット（`Cmd + ←/→` 等を含む）は、未確定文字列がない状態（または IME が処理しないキー）では確実にアプリ側へパススルーする。
 
 ### 2.3 状態遷移（ステートマシン）
@@ -55,7 +57,7 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 1. `idle`: 未入力
 2. `composingKana(KanaComposition)`: かな未確定（ローマ字バッファと生ローマ字対応エントリを保持）
 3. `composingAlphanumeric(AlphanumericComposition)`: Shift 一時英数（未確定文字列を維持したまま英字を追記）
-4. `converting(ConversionSession)`: 変換中（文節列 `[ConversionClause]`、注目文節インデックス、各文節の候補取得状態 `ClauseCandidatesState`（`.initialOnly` / `.loading` / `.loaded`）、世代番号 `clauseRevision`、候補ウィンドウ表示状態、元セグメント、種別変換状態を保持）
+4. `converting(ConversionSession)`: 変換中（文節列 `[ConversionClause]`、注目文節インデックス、各文節の候補取得状態 `ClauseCandidatesState`（`.initialOnly` / `.loading` / `.loaded`）および文節単位種別変換 `AppliedClauseTransform?`、世代番号 `clauseRevision`、候補ウィンドウ表示状態、元セグメント、全体種別変換状態を保持）
 
 ### 2.4 変換アーキテクチャ（Phase 2〜3 Hybrid・文節変換構成）
 - **変換エンジンの境界維持**:
@@ -67,7 +69,7 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   - **文節分割（`ClauseSegmenter`・Phase 3.5 改善）**: 純粋 Swift・$O(M)$ の 2 段階パイプラインを採用する。Stage 1 で辞書内の境界またぎ連語（`mid == 17`）を S1（助詞先頭・スタック助詞・前置接頭辞保持・`て/で`＋許可補助動詞 ≥ 3 文字、必要に応じ S1→S4 1 段連鎖）・S2（連体「な」）・S3（形式名詞＋助詞）・S4（1 要素融合の `動詞＋て/で＋許可補助動詞`）で展開し、展開前後の表記・カタカナ正規化読みの 100% 連結一致を検証したうえで採用する。Stage 2 で B0（`DicdataStore.isClause` 相当）・B1（Stage 1 明示境界）・B2（読点「、」直後、文頭単独読点保護付き）・B3（要素間 `て/で`＋非自立動詞、補助動詞句読み長 ≥ 3）により分割し、複合名詞（`mid != 17`）・動詞活用・複合機能語・スタック助詞誤吸収を防ぐ過細分化防止ガードを適用する。加えて Stage 2 の B0 判定前には**連続純カタカナ短断片結合ガード**を設け、未登録カタカナ語や 1 文字タイプミス由来の連続純全角カタカナ（長音 `ー` 含む・`word == ruby`・`forceCutBefore`／句読点終端なし）で、後続が小書きカタカナ（`ァィゥェォャュョッヮヵヶ`）／長音 `ー` 始まり、または前後いずれかが 2 文字以下の断片境界を同一文節へ結合する（3 文字以上同士の自然な 2 語分割は維持）。読み長ズレや異常系では単一文節へ安全フォールバックする（Wikipedia 300 問診断で読み・表記連結不変条件 300/300、`len >= 12` 135→22 件、`len >= 15` 52→5 件、文中読点 6→0 回を確認済み）。
   - **Zenzai ON 時の単文節再変換・単文節初回変換での軽量辞書候補補完（`AzooKeyConverter` / `ContextRerankingConverter`）**: Zenzai ON（`requestRichCandidates = false`）時は候補数が 2〜3 件へ枯渇しやすいため、単文節再変換（`reconvertClause`）および単文節初回変換（`clauses.count == 1` で `candidatesState == .loaded` になる経路）で実際に Zenzai が使用された場合に限り、Zenzai 結果の後ろへ `lookupDictionaryCandidates`（軽量辞書専用セッション）の候補を重複排除して追加する。1 位順位・複文節初回変換のレイテンシ（追加ルックアップなし）・`InputContext.secure` バイパスへは干渉しない。
   - **前後文節の文脈合成（`ClauseContextComposer`）**: 注目文節の再変換・文節伸縮時は、AX を再取得せずセッション開始時に保持した基準 `InputContext` へ先行文節の最新 `surface` を左文脈へ、後続文節の `surface` を右文脈へ合成する。履歴フォールバック時（`isHistoryFallback == true`）でも外部右文脈を混ぜず、セッション内後続文節のみを `hasSessionFollowingContext = true` 付きで安全に活用する。
-  - **表示チラつき・遅延応答ガード**: プリフェッチ完了時は `preservingCurrentSurface: true` で表示中 `surface` を先頭維持しつつ `originalSurface` も重複排除して保持する。古い `clauseRevision`・読み不一致・種別変換中（`F6`〜`F10` 適用後）の遅延応答は安全に破棄する。
+  - **表示チラつき・遅延応答ガード**: プリフェッチ完了時は `preservingCurrentSurface: true` で通常候補表記を先頭維持しつつ `originalSurface` も重複排除して保持する。古い `clauseRevision`・読み不一致・全体種別変換中（`session.activeTransform != nil`）の遅延応答は安全に破棄し、文節単位種別変換中（`ConversionClause.appliedTransform != nil`）に届いたプリフェッチ／伸縮結果は種別変換表記を上書きせず裏側の候補キャッシュのみ更新する。
 - **軽量ルールベース文脈リランカー（`ContextRerankingConverter` / `ContextLexicalScorer`）**:
   - 任意の `ContextAwareConverter` をラップする純粋 Swift デコレータ（1 回あたりの平均計算時間は 1ms 未満）。スコアリング本体は `ContextLexicalScorer` として共通化している。
   - `ContextRerankingConfiguration` のデフォルト優先重み：

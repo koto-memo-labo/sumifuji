@@ -19,8 +19,22 @@ public enum ClauseCandidatesState: Equatable, Hashable, Sendable {
     case loaded
 }
 
+/// 文節単位で適用中の種別変換（F6〜F10 / Ctrl+J,K,L）と表示表記。
+public struct AppliedClauseTransform: Equatable, Hashable, Sendable {
+    /// 適用中の種別変換および英数ケースモード。
+    public let transform: ActiveTransform
+    /// 種別変換後の表示・確定表記。
+    public let surface: String
+
+    public init(transform: ActiveTransform, surface: String) {
+        self.transform = transform
+        self.surface = surface
+    }
+}
+
 /// 1 文節を表す値型モデル。
-/// `surface` は `candidates` と `selectedIndex` から算出されるため、選択候補と表示表記の不整合が発生しない。
+/// `surface` は `appliedTransform`（適用時）または `candidates` と `selectedIndex` から算出されるため、
+/// 選択候補と表示表記の不整合が発生しない。
 public struct ConversionClause: Equatable, Hashable, Sendable {
     /// この文節に対応する元の読み文字列（例: "きょうは" / 固定英字なら "GitHub"）。
     public let reading: String
@@ -37,6 +51,8 @@ public struct ConversionClause: Equatable, Hashable, Sendable {
     public var candidatesState: ClauseCandidatesState
     /// 将来の自動リランク差し替え（Step 3-3）で 1 位が変更されたか。
     public var wasAutoReranked: Bool
+    /// この文節へ直接適用中の種別変換（通常候補表示中は `nil`）。
+    public private(set) var appliedTransform: AppliedClauseTransform?
 
     public init(
         reading: String,
@@ -45,7 +61,8 @@ public struct ConversionClause: Equatable, Hashable, Sendable {
         candidates: [ConversionCandidate] = [],
         selectedIndex: Int = 0,
         candidatesState: ClauseCandidatesState = .initialOnly,
-        wasAutoReranked: Bool = false
+        wasAutoReranked: Bool = false,
+        appliedTransform: AppliedClauseTransform? = nil
     ) {
         self.reading = reading
         let fallbackSurface = originalSurface.isEmpty ? reading : originalSurface
@@ -53,6 +70,7 @@ public struct ConversionClause: Equatable, Hashable, Sendable {
         self.kind = kind
         self.candidatesState = kind == .alphanumeric ? .loaded : candidatesState
         self.wasAutoReranked = wasAutoReranked
+        self.appliedTransform = appliedTransform
 
         let normalized = Self.normalizeCandidates(
             candidates,
@@ -80,17 +98,40 @@ public struct ConversionClause: Equatable, Hashable, Sendable {
         )
     }
 
-    /// 現在選択中の候補。
-    public var currentCandidate: ConversionCandidate {
+    /// 通常候補リスト上で現在選択中の候補（種別変換の上書きを含まない）。
+    private var selectedCandidate: ConversionCandidate {
         if candidates.indices.contains(selectedIndex) {
             return candidates[selectedIndex]
         }
         return ConversionCandidate(text: originalSurface, reading: reading)
     }
 
+    /// 現在選択中の候補（文節種別変換の適用中はその変換後表記を反映）。
+    public var currentCandidate: ConversionCandidate {
+        if let appliedTransform {
+            return ConversionCandidate(text: appliedTransform.surface, reading: reading)
+        }
+        return selectedCandidate
+    }
+
     /// 現在表示・確定対象となっている表記。
     public var surface: String {
         currentCandidate.text
+    }
+
+    /// この文節へ種別変換（F6〜F10 / Ctrl+J,K,L）を適用する。通常候補リストキャッシュは破壊しない。
+    public mutating func applyTransform(_ transform: ActiveTransform, surface: String) {
+        appliedTransform = AppliedClauseTransform(transform: transform, surface: surface)
+    }
+
+    /// この文節の種別変換を解除し、通常候補の選択表記へ戻す。
+    public mutating func clearTransform() {
+        appliedTransform = nil
+    }
+
+    /// 既存の文節種別変換状態を引き継ぐ（伸縮結果の非同期反映時など）。
+    internal mutating func restoreAppliedTransform(_ applied: AppliedClauseTransform) {
+        appliedTransform = applied
     }
 
     /// 次の候補へ選択を移動する（末尾なら先頭へ循環）。
@@ -109,13 +150,13 @@ public struct ConversionClause: Equatable, Hashable, Sendable {
     /// - Parameters:
     ///   - newCandidates: 再変換で得られた候補リスト。
     ///   - preservingCurrentSurface: `true`（単純フォーカス移動・候補展開時）の場合、
-    ///     現在表示中の `surface` を先頭（インデックス 0）に維持して表示のチラつきを防ぎ、
-    ///     `originalSurface` も重複排除しつつ必ずリスト内（`surface != originalSurface` 時は第 2 候補）へ保持する。
+    ///     現在選択中の通常候補表記を先頭（インデックス 0）に維持して表示のチラつきを防ぎ、
+    ///     `originalSurface` も重複排除しつつ必ずリスト内（`selectedCandidate.text != originalSurface` 時は第 2 候補）へ保持する。
     public mutating func applyCandidates(
         _ newCandidates: [ConversionCandidate],
         preservingCurrentSurface: Bool
     ) {
-        let currentSurface = self.surface
+        let currentSurface = self.selectedCandidate.text
         var merged: [ConversionCandidate] = []
         var seen = Set<String>()
 

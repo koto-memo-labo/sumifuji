@@ -418,10 +418,61 @@ struct InputStateMachineTests {
         #expect(sm.handle(KeyEvent(key: .functionKey(7))) == .handled([.updateMarkedText("キョウハGitHub"), .hideCandidates]))
         #expect(sm.handle(KeyEvent(key: .functionKey(8))) == .handled([.updateMarkedText("ｷｮｳﾊGitHub"), .hideCandidates]))
         #expect(sm.handle(KeyEvent(key: .functionKey(6))) == .handled([.updateMarkedText("きょうはGitHub"), .hideCandidates]))
+        // F10: 元の大小文字 → 小文字 → 大文字 → 先頭大文字 → 元の大小文字
+        #expect(sm.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("kyouhaGitHub"), .hideCandidates]))
         #expect(sm.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("kyouhagithub"), .hideCandidates]))
         #expect(sm.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("KYOUHAGITHUB"), .hideCandidates]))
         #expect(sm.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("Kyouhagithub"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("kyouhaGitHub"), .hideCandidates]))
+        // F9 へ切り替えると全角の元の大小文字から開始し、同じく 4 状態で循環する
+        #expect(sm.handle(KeyEvent(key: .functionKey(9))) == .handled([.updateMarkedText("ｋｙｏｕｈａＧｉｔＨｕｂ"), .hideCandidates]))
         #expect(sm.handle(KeyEvent(key: .functionKey(9))) == .handled([.updateMarkedText("ｋｙｏｕｈａｇｉｔｈｕｂ"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(9))) == .handled([.updateMarkedText("ＫＹＯＵＨＡＧＩＴＨＵＢ"), .hideCandidates]))
+        #expect(sm.handle(KeyEvent(key: .functionKey(9))) == .handled([.updateMarkedText("Ｋｙｏｕｈａｇｉｔｈｕｂ"), .hideCandidates]))
+    }
+
+    @Test("要件 1: Shift 一時英数（Apple / APPLE / iPhone）での F10 / Ctrl+L / F9 元の大小文字優先・重複除去ローテーション")
+    func shiftAlphanumericCaseRotationDeduplicationAndSwitch() {
+        // 1. Apple（Shift+A + pple）: Apple → apple → APPLE → Apple（重複なし 3 状態）
+        var appleSM = InputStateMachine()
+        _ = appleSM.handle(KeyEvent(key: .character("A"), modifiers: .shift))
+        appleSM.typeCharacters("pple")
+        #expect(appleSM.state.displayText == "Apple")
+
+        #expect(appleSM.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("Apple"), .hideCandidates]))
+        #expect(appleSM.handle(KeyEvent(key: .character("l"), modifiers: .control)) == .handled([.updateMarkedText("apple"), .hideCandidates]))
+        #expect(appleSM.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("APPLE"), .hideCandidates]))
+        #expect(appleSM.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("Apple"), .hideCandidates]))
+
+        // F9 へ切替: Ａｐｐｌｅ → ａｐｐｌｅ → ＡＰＰＬＥ → Ａｐｐｌｅ
+        #expect(appleSM.handle(KeyEvent(key: .functionKey(9))) == .handled([.updateMarkedText("Ａｐｐｌｅ"), .hideCandidates]))
+        #expect(appleSM.handle(KeyEvent(key: .functionKey(9))) == .handled([.updateMarkedText("ａｐｐｌｅ"), .hideCandidates]))
+        #expect(appleSM.handle(KeyEvent(key: .functionKey(9))) == .handled([.updateMarkedText("ＡＰＰＬＥ"), .hideCandidates]))
+        #expect(appleSM.handle(KeyEvent(key: .functionKey(9))) == .handled([.updateMarkedText("Ａｐｐｌｅ"), .hideCandidates]))
+
+        // F9 の途中（ａｐｐｌｅ）から F10 へ切り替えると 1 回目は元の Apple に戻る
+        _ = appleSM.handle(KeyEvent(key: .functionKey(9))) // ａｐｐｌｅ
+        #expect(appleSM.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("Apple"), .hideCandidates]))
+
+        // 2. APPLE（すべて大文字）: APPLE → apple → Apple → APPLE
+        var upperSM = InputStateMachine()
+        for letter in ["A", "P", "P", "L", "E"] {
+            _ = upperSM.handle(KeyEvent(key: .character(letter), modifiers: .shift))
+        }
+        #expect(upperSM.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("APPLE"), .hideCandidates]))
+        #expect(upperSM.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("apple"), .hideCandidates]))
+        #expect(upperSM.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("Apple"), .hideCandidates]))
+        #expect(upperSM.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("APPLE"), .hideCandidates]))
+
+        // 3. iPhone（先頭小文字＋途中大文字）: iPhone → iphone → IPHONE → Iphone → iPhone（4 状態）
+        var iphoneSM = InputStateMachine(
+            state: .composingAlphanumeric(AlphanumericComposition(alphanumericText: "iPhone"))
+        )
+        #expect(iphoneSM.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("iPhone"), .hideCandidates]))
+        #expect(iphoneSM.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("iphone"), .hideCandidates]))
+        #expect(iphoneSM.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("IPHONE"), .hideCandidates]))
+        #expect(iphoneSM.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("Iphone"), .hideCandidates]))
+        #expect(iphoneSM.handle(KeyEvent(key: .functionKey(10))) == .handled([.updateMarkedText("iPhone"), .hideCandidates]))
     }
 
     @Test("Backspace 後の生ローマ字整合性（通常かな・拗音1文字削除・一時英数削除後）")

@@ -517,6 +517,9 @@ public struct InputStateMachine: Equatable, Sendable {
         var session = initialSession
 
         if let transformKind = resolveTransformKind(for: event) {
+            if session.presentationMode == .clause && session.activeTransform == nil {
+                return applyClauseTextTransform(transformKind, session: &session)
+            }
             return applyTextTransform(
                 transformKind,
                 fromEntries: session.originalEntries,
@@ -679,8 +682,11 @@ public struct InputStateMachine: Equatable, Sendable {
             ])
         }
 
-        // 複数文節の初回一括表示直後など、候補ウィンドウが閉じている場合はまず注目文節の候補ウィンドウを開く。
-        if !session.isCandidateListVisible {
+        let clearedClauseTransform = session.clearFocusedClauseTransform()
+
+        // 複数文節の初回一括表示直後や文節種別変換の解除直後など、候補ウィンドウが閉じている場合は
+        // 選択インデックスを進めずに注目文節の候補ウィンドウを開く。
+        if clearedClauseTransform || !session.isCandidateListVisible {
             session.showCandidateList()
             var effects: [InputEffect] = []
             let focused = session.focusedClause
@@ -696,6 +702,9 @@ public struct InputStateMachine: Equatable, Sendable {
                         )
                     )
                 )
+            }
+            if clearedClauseTransform {
+                effects.append(.updateMarkedClauses(session.markedTextPresentation))
             }
             let updatedFocused = session.focusedClause
             effects.append(
@@ -844,6 +853,20 @@ public struct InputStateMachine: Equatable, Sendable {
         ])
     }
 
+    private mutating func applyClauseTextTransform(
+        _ kind: TextTransformKind,
+        session: inout ConversionSession
+    ) -> InputAction {
+        guard session.applyFocusedClauseTransform(kind: kind) != nil else {
+            return .handled([])
+        }
+        state = .converting(session)
+        return .handled([
+            .updateMarkedClauses(session.markedTextPresentation),
+            .hideCandidates,
+        ])
+    }
+
     private mutating func applyTextTransform(
         _ kind: TextTransformKind,
         fromEntries entries: [CompositionEntry],
@@ -856,13 +879,11 @@ public struct InputStateMachine: Equatable, Sendable {
             return .handled([.clearMarkedText])
         }
 
-        let isAlphanumericToggle = (kind == .fullWidthAlphanumeric || kind == .halfWidthAlphanumeric)
-        let nextCaseMode: AlphanumericCaseMode
-        if let previousTransform, previousTransform.kind == kind, isAlphanumericToggle {
-            nextCaseMode = previousTransform.caseMode.next()
-        } else {
-            nextCaseMode = .lowercase
-        }
+        let nextCaseMode = CharacterTransformer.nextAlphanumericCaseMode(
+            for: entries.rawText,
+            kind: kind,
+            after: previousTransform
+        )
 
         let transformed = CharacterTransformer.transform(
             entries: entries,

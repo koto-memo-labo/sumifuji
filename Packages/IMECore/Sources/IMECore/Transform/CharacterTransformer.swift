@@ -16,19 +16,34 @@ public enum TextTransformKind: Equatable, Hashable, Sendable {
 
 /// 英数変換（F9 / F10 / Ctrl+L）の連続押下によるケース切替状態。
 public enum AlphanumericCaseMode: Equatable, Hashable, Sendable {
+    /// 入力された元の大小文字をそのまま維持する。
+    case original
+    /// すべて小文字へ変換する。
     case lowercase
+    /// すべて大文字へ変換する。
     case uppercase
+    /// 先頭文字（空白区切り複数語の場合は各単語先頭）を大文字化する。
     case capitalized
 
-    /// 連続押下時の次のケースモードを返す（小文字 → 大文字 → 先頭大文字 → 小文字）。
+    /// ローテーションの基準順序（元の大小文字 → すべて小文字 → すべて大文字 → 先頭大文字）。
+    public static let rotationOrder: [AlphanumericCaseMode] = [
+        .original,
+        .lowercase,
+        .uppercase,
+        .capitalized,
+    ]
+
+    /// 基準順序における次のケースモードを返す（重複除去が必要な場合は `CharacterTransformer.nextAlphanumericCaseMode` を使用する）。
     public func next() -> AlphanumericCaseMode {
         switch self {
+        case .original:
+            return .lowercase
         case .lowercase:
             return .uppercase
         case .uppercase:
             return .capitalized
         case .capitalized:
-            return .lowercase
+            return .original
         }
     }
 }
@@ -38,7 +53,7 @@ public struct ActiveTransform: Equatable, Hashable, Sendable {
     public let kind: TextTransformKind
     public let caseMode: AlphanumericCaseMode
 
-    public init(kind: TextTransformKind, caseMode: AlphanumericCaseMode = .lowercase) {
+    public init(kind: TextTransformKind, caseMode: AlphanumericCaseMode = .original) {
         self.kind = kind
         self.caseMode = caseMode
     }
@@ -50,7 +65,7 @@ public enum CharacterTransformer: Sendable {
     public static func transform(
         entries: [CompositionEntry],
         kind: TextTransformKind,
-        caseMode: AlphanumericCaseMode = .lowercase
+        caseMode: AlphanumericCaseMode = .original
     ) -> String {
         switch kind {
         case .hiragana:
@@ -137,10 +152,76 @@ public enum CharacterTransformer: Sendable {
         return result
     }
 
+    /// 指定された生文字列と英数変換種別（`F9` / `F10` / `Ctrl+L`）に対し、
+    /// 同一出力となるケースを重複除去したローテーション列を返す。
+    public static func alphanumericCaseCycle(
+        for rawText: String,
+        kind: TextTransformKind
+    ) -> [AlphanumericCaseMode] {
+        guard kind == .fullWidthAlphanumeric || kind == .halfWidthAlphanumeric else {
+            return [.original]
+        }
+
+        var cycle: [AlphanumericCaseMode] = []
+        var seenOutputs = Set<String>()
+        for mode in AlphanumericCaseMode.rotationOrder {
+            let output: String
+            switch kind {
+            case .fullWidthAlphanumeric:
+                output = toFullWidthAlphanumeric(rawText, caseMode: mode)
+            case .halfWidthAlphanumeric:
+                output = toHalfWidthAlphanumeric(rawText, caseMode: mode)
+            case .hiragana, .fullWidthKatakana, .halfWidthKatakana:
+                output = rawText
+            }
+            if seenOutputs.insert(output).inserted {
+                cycle.append(mode)
+            }
+        }
+        return cycle.isEmpty ? [.original] : cycle
+    }
+
+    /// 連続押下時の次の英数ケースモードを重複除去ローテーションで算出する。
+    /// 初回押下または別種別からの切替時は常に `.original`（元の大小文字）を返す。
+    public static func nextAlphanumericCaseMode(
+        for rawText: String,
+        kind: TextTransformKind,
+        after previous: ActiveTransform?
+    ) -> AlphanumericCaseMode {
+        guard kind == .fullWidthAlphanumeric || kind == .halfWidthAlphanumeric else {
+            return .original
+        }
+
+        let cycle = alphanumericCaseCycle(for: rawText, kind: kind)
+        guard let firstMode = cycle.first else {
+            return .original
+        }
+        guard let previous, previous.kind == kind else {
+            return firstMode
+        }
+
+        if let currentIndex = cycle.firstIndex(of: previous.caseMode) {
+            return cycle[(currentIndex + 1) % cycle.count]
+        }
+
+        let previousOutput: String = (kind == .fullWidthAlphanumeric)
+            ? toFullWidthAlphanumeric(rawText, caseMode: previous.caseMode)
+            : toHalfWidthAlphanumeric(rawText, caseMode: previous.caseMode)
+        if let matchingIndex = cycle.firstIndex(where: { mode in
+            let output: String = (kind == .fullWidthAlphanumeric)
+                ? toFullWidthAlphanumeric(rawText, caseMode: mode)
+                : toHalfWidthAlphanumeric(rawText, caseMode: mode)
+            return output == previousOutput
+        }) {
+            return cycle[(matchingIndex + 1) % cycle.count]
+        }
+        return firstMode
+    }
+
     /// 生文字列をケース変換したうえで全角英数・記号へ変換する。
     public static func toFullWidthAlphanumeric(
         _ text: String,
-        caseMode: AlphanumericCaseMode = .lowercase
+        caseMode: AlphanumericCaseMode = .original
     ) -> String {
         let normalizedHalf = toHalfWidthAscii(text)
         let cased = applyCase(normalizedHalf, mode: caseMode)
@@ -163,7 +244,7 @@ public enum CharacterTransformer: Sendable {
     /// 生文字列を半角 ASCII へ正規化したうえでケース変換する。
     public static func toHalfWidthAlphanumeric(
         _ text: String,
-        caseMode: AlphanumericCaseMode = .lowercase
+        caseMode: AlphanumericCaseMode = .original
     ) -> String {
         let normalizedHalf = toHalfWidthAscii(text)
         return applyCase(normalizedHalf, mode: caseMode)
@@ -197,16 +278,29 @@ public enum CharacterTransformer: Sendable {
 
     private static func applyCase(_ text: String, mode: AlphanumericCaseMode) -> String {
         switch mode {
+        case .original:
+            return text
         case .lowercase:
             return text.lowercased()
         case .uppercase:
             return text.uppercased()
         case .capitalized:
             let lowered = text.lowercased()
-            guard let first = lowered.first else {
-                return lowered
+            var result = String()
+            result.reserveCapacity(lowered.count)
+            var shouldCapitalizeNext = true
+            for character in lowered {
+                if character == " " || character == "\t" {
+                    result.append(character)
+                    shouldCapitalizeNext = true
+                } else if shouldCapitalizeNext {
+                    result.append(String(character).uppercased())
+                    shouldCapitalizeNext = false
+                } else {
+                    result.append(character)
+                }
             }
-            return String(first).uppercased() + lowered.dropFirst()
+            return result
         }
     }
 

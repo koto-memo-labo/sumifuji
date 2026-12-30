@@ -208,6 +208,65 @@ extension Array where Element == CompositionEntry {
         }
         return result
     }
+
+    /// 表示文字（`Character`）範囲に対応する構成エントリ部分列を切り出す。
+    /// 拗音などの複数文字かな単位が途中で分断された場合は、重なり部分の各文字を標準ローマ字へ安全にフォールバックする。
+    func slice(characterRange targetRange: Range<Int>) -> [CompositionEntry] {
+        guard targetRange.lowerBound >= 0, targetRange.lowerBound < targetRange.upperBound else {
+            return []
+        }
+
+        var result: [CompositionEntry] = []
+        var cursor = 0
+
+        for entry in self where !entry.isEmpty {
+            let entryLength = entry.text.count
+            let entryStart = cursor
+            let entryEnd = cursor + entryLength
+            cursor = entryEnd
+
+            if entryEnd <= targetRange.lowerBound {
+                continue
+            }
+            if entryStart >= targetRange.upperBound {
+                break
+            }
+
+            let overlapStart = Swift.max(entryStart, targetRange.lowerBound)
+            let overlapEnd = Swift.min(entryEnd, targetRange.upperBound)
+
+            if overlapStart == entryStart && overlapEnd == entryEnd {
+                switch entry {
+                case .kana(let unit):
+                    result.appendKanaUnit(unit)
+                case .alphanumeric(let text):
+                    result.appendAlphanumeric(text)
+                }
+                continue
+            }
+
+            let localStart = overlapStart - entryStart
+            let localEnd = overlapEnd - entryStart
+            switch entry {
+            case .alphanumeric(let text):
+                let startIdx = text.index(text.startIndex, offsetBy: localStart)
+                let endIdx = text.index(text.startIndex, offsetBy: localEnd)
+                result.appendAlphanumeric(String(text[startIdx..<endIdx]))
+
+            case .kana(let unit):
+                let kana = unit.kana
+                let startIdx = kana.index(kana.startIndex, offsetBy: localStart)
+                let endIdx = kana.index(kana.startIndex, offsetBy: localEnd)
+                for character in kana[startIdx..<endIdx] {
+                    let single = String(character)
+                    let fallback = CharacterTransformer.fallbackRomaji(forSingleKana: single)
+                    result.appendKanaUnit(RomajiOutputUnit(kana: single, romaji: fallback))
+                }
+            }
+        }
+
+        return result
+    }
 }
 
 /// 変換候補の最小表現。
@@ -624,6 +683,78 @@ public struct ConversionSession: Equatable, Sendable {
         isCandidateListVisible = true
     }
 
+    /// 候補ウィンドウの表示状態を非表示にする。
+    mutating func hideCandidateList() {
+        isCandidateListVisible = false
+    }
+
+    /// 指定文節の読みに対応する元の構成エントリ列（生打鍵付き）を返す。
+    /// 境界不整合など異常系では読み文字列から安全なフォールバックエントリを構築する。
+    public func entries(forClauseAt clauseIndex: Int) -> [CompositionEntry] {
+        guard clauses.indices.contains(clauseIndex) else {
+            return []
+        }
+        let targetClause = clauses[clauseIndex]
+        guard !targetClause.reading.isEmpty else {
+            return []
+        }
+
+        let startOffset = clauses[..<clauseIndex].reduce(0) { $0 + $1.reading.count }
+        let endOffset = startOffset + targetClause.reading.count
+        let sliced = originalEntries.slice(characterRange: startOffset..<endOffset)
+        if sliced.joinedText == targetClause.reading {
+            return sliced
+        }
+
+        switch targetClause.kind {
+        case .alphanumeric:
+            return [.alphanumeric(targetClause.reading)]
+        case .kana:
+            return [CompositionEntry].fromSegments([.kana(targetClause.reading)])
+        }
+    }
+
+    /// 注目文節のみへ種別変換（F6〜F10 / Ctrl+J,K,L）を適用し、変換後の表記を返す。
+    @discardableResult
+    mutating func applyFocusedClauseTransform(kind: TextTransformKind) -> String? {
+        guard clauses.indices.contains(focusedClauseIndex) else {
+            return nil
+        }
+        let clauseEntries = entries(forClauseAt: focusedClauseIndex)
+        guard !clauseEntries.isEmpty else {
+            return nil
+        }
+
+        let previousTransform = clauses[focusedClauseIndex].appliedTransform?.transform
+        let nextCaseMode = CharacterTransformer.nextAlphanumericCaseMode(
+            for: clauseEntries.rawText,
+            kind: kind,
+            after: previousTransform
+        )
+        let transformed = CharacterTransformer.transform(
+            entries: clauseEntries,
+            kind: kind,
+            caseMode: nextCaseMode
+        )
+        clauses[focusedClauseIndex].applyTransform(
+            ActiveTransform(kind: kind, caseMode: nextCaseMode),
+            surface: transformed
+        )
+        isCandidateListVisible = false
+        return transformed
+    }
+
+    /// 注目文節の種別変換を解除する。実際に解除された場合は `true`。
+    @discardableResult
+    mutating func clearFocusedClauseTransform() -> Bool {
+        guard clauses.indices.contains(focusedClauseIndex),
+              clauses[focusedClauseIndex].appliedTransform != nil else {
+            return false
+        }
+        clauses[focusedClauseIndex].clearTransform()
+        return true
+    }
+
     /// 注目文節の非同期再変換（プリフェッチ・候補展開）の結果を反映する。
     /// 表示中の `surface` は固定し、`originalSurface` を保持しつつ候補リストのみ更新する。
     @discardableResult
@@ -774,7 +905,8 @@ public struct ConversionSession: Equatable, Sendable {
             ? [ConversionCandidate(text: focusedReading, reading: focusedReading)]
             : focusedCandidates
         let newPrimarySurface = effectiveFocused[0].text
-        clauses[clauseIndex] = ConversionClause(
+        let existingTransform = clauses[clauseIndex].appliedTransform
+        var updatedFocused = ConversionClause(
             reading: focusedReading,
             originalSurface: newPrimarySurface,
             kind: .kana,
@@ -782,6 +914,10 @@ public struct ConversionSession: Equatable, Sendable {
             selectedIndex: 0,
             candidatesState: .loaded
         )
+        if let existingTransform {
+            updatedFocused.restoreAppliedTransform(existingTransform)
+        }
+        clauses[clauseIndex] = updatedFocused
 
         if let trailingKanaReading, !trailingKanaReading.isEmpty {
             let pendingIndex = clauseIndex + 1

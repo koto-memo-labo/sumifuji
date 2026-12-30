@@ -408,8 +408,25 @@ struct ClauseConversionStateMachineTests {
         )
         #expect(mismatchedReading == .handled([]))
 
-        // 判断 3（案 B）: F7 は全体へ適用
-        #expect(sm5.handle(KeyEvent(key: .functionKey(7))) == .handled([.updateMarkedText("キョウハイイテンキ"), .hideCandidates]))
+        // 文節変換中（.clause モード）の F7 は注目文節（第 1 文節）のみへ適用し、他文節は維持する
+        let f7Action = sm5.handle(KeyEvent(key: .functionKey(7)))
+        #expect(
+            f7Action == .handled([
+                .updateMarkedClauses(
+                    MarkedTextPresentation(
+                        spans: [
+                            MarkedTextSpan(text: "キョウハ", isFocused: true, clauseIndex: 0),
+                            MarkedTextSpan(text: "いい", isFocused: false, clauseIndex: 1),
+                            MarkedTextSpan(text: "天気", isFocused: false, clauseIndex: 2),
+                        ],
+                        selectionUTF16Offset: "キョウハ".utf16.count,
+                        anchorUTF16Offset: 0
+                    )
+                ),
+                .hideCandidates,
+            ])
+        )
+        // 種別変換適用後に届いたプリフェッチは表示を上書きせず裏側の候補キャッシュのみ静かに更新する
         let lateDuringTransform = sm5.applyClauseCandidates(
             [ConversionCandidate(text: "京は", reading: "きょうは")],
             forClauseIndex: 0,
@@ -417,7 +434,7 @@ struct ClauseConversionStateMachineTests {
             revision: rev5
         )
         #expect(lateDuringTransform == .handled([]))
-        #expect(sm5.state.displayText == "キョウハイイテンキ")
+        #expect(sm5.state.displayText == "キョウハいい天気")
 
         // 6. Cmd / Option / Ctrl と ← / → の併用は透過する
         var (sm6, _) = makeThreeClauseSessionMachine()
@@ -600,5 +617,409 @@ struct ClauseConversionStateMachineTests {
         } else {
             Issue.record("単一文節の applyInitialConversion が handled を返すべき")
         }
+    }
+
+    // MARK: - 要件 2：複数文節変換中の注目文節単位種別変換
+
+    @Test("複数文節変換中に注目文節のみへ F6〜F10 / Ctrl+J,K,L を適用し、他文節維持・別文節移動・確定ができる")
+    func clauseLevelTextTransformsPreserveOtherClausesAndCommit() {
+        var (sm, _) = makeThreeClauseSessionMachine()
+        #expect(sm.state.displayText == "今日はいい天気")
+
+        // 第 2 文節（「いい」）へ移動し F7（全角カタカナ）→ 「今日はイイ天気」
+        _ = sm.handle(KeyEvent(key: .rightArrow))
+        let f7Second = sm.handle(KeyEvent(key: .functionKey(7)))
+        #expect(
+            f7Second == .handled([
+                .updateMarkedClauses(
+                    MarkedTextPresentation(
+                        spans: [
+                            MarkedTextSpan(text: "今日は", isFocused: false, clauseIndex: 0),
+                            MarkedTextSpan(text: "イイ", isFocused: true, clauseIndex: 1),
+                            MarkedTextSpan(text: "天気", isFocused: false, clauseIndex: 2),
+                        ],
+                        selectionUTF16Offset: "今日はイイ".utf16.count,
+                        anchorUTF16Offset: "今日は".utf16.count
+                    )
+                ),
+                .hideCandidates,
+            ])
+        )
+
+        // 第 3 文節（「天気」）へ移動し F8（半角カタカナ）→ 「今日はイイﾃﾝｷ」
+        _ = sm.handle(KeyEvent(key: .rightArrow))
+        _ = sm.handle(KeyEvent(key: .functionKey(8)))
+        #expect(sm.state.displayText == "今日はイイﾃﾝｷ")
+
+        // 第 1 文節（「今日は」）へ戻り Ctrl+J（ひらがな）→ 「きょうはイイﾃﾝｷ」
+        _ = sm.handle(KeyEvent(key: .leftArrow))
+        _ = sm.handle(KeyEvent(key: .leftArrow))
+        _ = sm.handle(KeyEvent(key: .character("j"), modifiers: .control))
+        #expect(sm.state.displayText == "きょうはイイﾃﾝｷ")
+
+        // Enter で全表記を連結確定して idle へ
+        #expect(sm.handle(KeyEvent(key: .enter)) == .handled([.commitText("きょうはイイﾃﾝｷ")]))
+        #expect(sm.state == .idle)
+    }
+
+    @Test("文節単位で F10 / Ctrl+L / F9 を連続押下すると該当文節のみ大小文字ローテーションし、アンカー位置も再計算される")
+    func clauseLevelAlphanumericRotationAndAnchorRecalculation() {
+        var (sm, _) = makeThreeClauseSessionMachine()
+
+        // 第 1 文節（「きょうは」）で F10 / Ctrl+L 連続押下
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "kyouhaいい天気")
+        _ = sm.handle(KeyEvent(key: .character("l"), modifiers: .control))
+        #expect(sm.state.displayText == "KYOUHAいい天気")
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "Kyouhaいい天気")
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "kyouhaいい天気")
+
+        // 第 1 文節の文字数変化（"今日は"(3) → "kyouha"(6)）後、第 2 文節へ移動すると anchorUTF16Offset が 6 になる
+        let moveRight = sm.handle(KeyEvent(key: .rightArrow))
+        if case .handled(let effects) = moveRight,
+           let markedEffect = effects.first(where: {
+               if case .updateMarkedClauses = $0 { return true }
+               return false
+           }),
+           case .updateMarkedClauses(let presentation) = markedEffect {
+            #expect(presentation.anchorUTF16Offset == "kyouha".utf16.count)
+            #expect(presentation.anchorUTF16Offset == 6)
+        } else {
+            Issue.record("updateMarkedClauses が返るべき")
+        }
+
+        // 第 3 文節（「てんき」）へ移動し F9 連続押下
+        _ = sm.handle(KeyEvent(key: .rightArrow))
+        _ = sm.handle(KeyEvent(key: .functionKey(9)))
+        #expect(sm.state.displayText == "kyouhaいいｔｅｎｋｉ")
+        _ = sm.handle(KeyEvent(key: .functionKey(9)))
+        #expect(sm.state.displayText == "kyouhaいいＴＥＮＫＩ")
+        _ = sm.handle(KeyEvent(key: .functionKey(9)))
+        #expect(sm.state.displayText == "kyouhaいいＴｅｎｋｉ")
+        _ = sm.handle(KeyEvent(key: .functionKey(9)))
+        #expect(sm.state.displayText == "kyouhaいいｔｅｎｋｉ")
+
+        // 別文節へ移動してから第 3 文節へ戻って F9 を押すと続き（ＴＥＮＫＩ）へ進む
+        _ = sm.handle(KeyEvent(key: .leftArrow))
+        _ = sm.handle(KeyEvent(key: .rightArrow))
+        _ = sm.handle(KeyEvent(key: .functionKey(9)))
+        #expect(sm.state.displayText == "kyouhaいいＴＥＮＫＩ")
+    }
+
+    @Test("文節種別変換後に Space / ↓ で通常候補へ復帰する際、選択インデックスが次候補へ飛ばず他文節の種別変換も維持される")
+    func clauseTransformReturnToCandidatesPreservesSelectedIndexAndOtherTransforms() {
+        var (sm, revision) = makeThreeClauseSessionMachine()
+
+        // 第 1 文節に F7 を適用しておく（「キョウハいい天気」）
+        _ = sm.handle(KeyEvent(key: .functionKey(7)))
+        #expect(sm.state.displayText == "キョウハいい天気")
+
+        // 第 3 文節（「天気」）へ移動して候補をロード済みにしておく
+        _ = sm.handle(KeyEvent(key: .rightArrow))
+        _ = sm.handle(KeyEvent(key: .rightArrow))
+        _ = sm.applyClauseCandidates(
+            [
+                ConversionCandidate(text: "天気", reading: "てんき"),
+                ConversionCandidate(text: "転機", reading: "てんき"),
+                ConversionCandidate(text: "てんき", reading: "てんき"),
+            ],
+            forClauseIndex: 2,
+            reading: "てんき",
+            revision: revision
+        )
+
+        // ケース A: selectedIndex == 0 の状態で F7（「テンキ」）→ Space で通常候補復帰
+        _ = sm.handle(KeyEvent(key: .functionKey(7)))
+        #expect(sm.state.displayText == "キョウハいいテンキ")
+
+        let returnViaSpace = sm.handle(KeyEvent(key: .space))
+        #expect(
+            returnViaSpace == .handled([
+                .updateMarkedClauses(
+                    MarkedTextPresentation(
+                        spans: [
+                            MarkedTextSpan(text: "キョウハ", isFocused: false, clauseIndex: 0),
+                            MarkedTextSpan(text: "いい", isFocused: false, clauseIndex: 1),
+                            MarkedTextSpan(text: "天気", isFocused: true, clauseIndex: 2),
+                        ],
+                        selectionUTF16Offset: "キョウハいい天気".utf16.count,
+                        anchorUTF16Offset: "キョウハいい".utf16.count
+                    )
+                ),
+                .updateClauseCandidates(
+                    [
+                        ConversionCandidate(text: "天気", reading: "てんき"),
+                        ConversionCandidate(text: "転機", reading: "てんき"),
+                        ConversionCandidate(text: "てんき", reading: "てんき"),
+                    ],
+                    selectedIndex: 0,
+                    anchorUTF16Offset: "キョウハいい".utf16.count
+                ),
+            ])
+        )
+        // 第 1 文節の「キョウハ」は維持され、第 3 文節は index 0（「天気」）のままで次候補へ飛ばないこと
+        #expect(sm.state.displayText == "キョウハいい天気")
+
+        // 次の Space で初めて index 1（「転機」）へ進む
+        _ = sm.handle(KeyEvent(key: .space))
+        #expect(sm.state.displayText == "キョウハいい転機")
+
+        // ケース B: selectedIndex == 1（「転機」）の状態で F10（「tenki」）→ ↓ で復帰しても index 1 のまま
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "キョウハいいtenki")
+
+        let returnViaDown = sm.handle(KeyEvent(key: .downArrow))
+        if case .handled(let effects) = returnViaDown {
+            #expect(effects.contains {
+                if case .updateMarkedClauses(let p) = $0 {
+                    return p.fullText == "キョウハいい転機"
+                }
+                return false
+            })
+            #expect(effects.contains {
+                if case .updateClauseCandidates(_, let idx, _) = $0 {
+                    return idx == 1
+                }
+                return false
+            })
+        } else {
+            Issue.record("↓ による復帰は handled であるべき")
+        }
+        #expect(sm.state.displayText == "キョウハいい転機")
+
+        // ケース C: 未取得（.initialOnly）文節で種別変換 → Space 復帰時に reconvertFocusedClause が発行される
+        var (smUnloaded, _) = makeThreeClauseSessionMachine()
+        _ = smUnloaded.handle(KeyEvent(key: .functionKey(7))) // 第 1 文節（.initialOnly）→ キョウハ
+        let spaceFromUnloaded = smUnloaded.handle(KeyEvent(key: .space))
+        guard case .handled(let unloadedEffects) = spaceFromUnloaded else {
+            Issue.record("Space は handled であるべき")
+            return
+        }
+        #expect(unloadedEffects.contains {
+            if case .requestClauseConversion(.reconvertFocusedClause(let idx, let reading, _, _)) = $0 {
+                return idx == 0 && reading == "きょうは"
+            }
+            return false
+        })
+        #expect(unloadedEffects.contains {
+            if case .updateMarkedClauses(let p) = $0 {
+                return p.fullText == "今日はいい天気"
+            }
+            return false
+        })
+        #expect(unloadedEffects.contains {
+            if case .updateClauseCandidates(_, let idx, _) = $0 {
+                return idx == 0
+            }
+            return false
+        })
+    }
+
+    @Test("文節伸縮で拗音（sha → しゃ）の途中で分断されても安全に標準ローマ字へフォールバックし、非同期伸縮反映でも種別変換を維持する")
+    func clauseTransformAfterResizeAcrossYoonBoundaryAndInFlightResize() {
+        var sm = InputStateMachine()
+        for ch in "shakai" {
+            _ = sm.handle(KeyEvent(key: .character(String(ch))))
+        }
+        _ = sm.handle(KeyEvent(key: .space))
+
+        let initial = InitialConversionResult(
+            clauses: [
+                ConversionClause(
+                    reading: "しゃかい",
+                    originalSurface: "社会",
+                    candidates: [ConversionCandidate(text: "社会", reading: "しゃかい")],
+                    candidatesState: .loaded
+                ),
+            ],
+            fullCandidates: [ConversionCandidate(text: "社会", reading: "しゃかい")]
+        )
+        _ = sm.applyInitialConversion(initial)
+
+        // Shift+← を 3 回押して "しゃかい" → "し" | "ゃかい"（拗音「しゃ」の途中で分割）
+        _ = sm.handle(KeyEvent(key: .leftArrow, modifiers: .shift)) // しゃか | い
+        _ = sm.handle(KeyEvent(key: .leftArrow, modifiers: .shift)) // しゃ | かい
+        let thirdShrink = sm.handle(KeyEvent(key: .leftArrow, modifiers: .shift)) // し | ゃかい
+        guard case .handled(let shrinkEffects) = thirdShrink,
+              case .requestClauseConversion(.resizeClause(_, _, _, _, let revision)) = shrinkEffects.first else {
+            Issue.record("3 回目の Shift+← で resizeClause が発行されるべき")
+            return
+        }
+
+        // 伸縮結果の到着前に第 1 文節（「し」）へ F10 → "shi"（標準ローマ字フォールバック）
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "shiゃかい")
+
+        // 遅れて到着した applyResizedClauses は第 1 文節の F10（"shi"）を保持したまま後続文節を反映する
+        _ = sm.applyResizedClauses(
+            focusedCandidates: [ConversionCandidate(text: "市", reading: "し")],
+            trailingClauses: [ConversionClause(reading: "ゃかい", originalSurface: "ゃかい")],
+            forClauseIndex: 0,
+            focusedReading: "し",
+            trailingKanaReading: "ゃかい",
+            revision: revision
+        )
+        #expect(sm.state.displayText == "shiゃかい")
+
+        // 第 2 文節（「ゃかい」）へ移動して F10 → 「ゃ」が "xya" へフォールバックし "xyakai" になる
+        _ = sm.handle(KeyEvent(key: .rightArrow))
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "shixyakai")
+
+        // F7 でも「ャカイ」へ正常変換される
+        _ = sm.handle(KeyEvent(key: .functionKey(7)))
+        #expect(sm.state.displayText == "shiャカイ")
+    }
+
+    @Test("かな＋Shift 一時英数混在の複数文節変換で各文節が独立して F6〜F10 および大小文字ローテーションできる")
+    func clauseTransformOnMixedKanaAndAlphanumericClauses() {
+        var sm = InputStateMachine()
+        for ch in "kyouha" {
+            _ = sm.handle(KeyEvent(key: .character(String(ch))))
+        }
+        _ = sm.handle(KeyEvent(key: .character("G"), modifiers: .shift))
+        for ch in "it" {
+            _ = sm.handle(KeyEvent(key: .character(String(ch))))
+        }
+        _ = sm.handle(KeyEvent(key: .character("H"), modifiers: .shift))
+        for ch in "ub" {
+            _ = sm.handle(KeyEvent(key: .character(String(ch))))
+        }
+        _ = sm.handle(KeyEvent(key: .space))
+
+        let initial = InitialConversionResult(
+            clauses: [
+                ConversionClause(reading: "きょうは", originalSurface: "今日は", kind: .kana),
+                ConversionClause.fixedAlphanumeric("GitHub"),
+            ],
+            fullCandidates: [ConversionCandidate(text: "今日はGitHub", reading: "きょうはGitHub")]
+        )
+        _ = sm.applyInitialConversion(initial)
+
+        // 第 1 文節（「今日は」）へ F10 → 「kyouhaGitHub」→「KYOUHAGitHub」（第 2 文節は不変）
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "kyouhaGitHub")
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "KYOUHAGitHub")
+
+        // 第 2 文節（固定英字「GitHub」）へ移動し F10 連続押下（4 状態循環）
+        _ = sm.handle(KeyEvent(key: .rightArrow))
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "KYOUHAGitHub")
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "KYOUHAgithub")
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "KYOUHAGITHUB")
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "KYOUHAGithub")
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "KYOUHAGitHub")
+
+        // 第 2 文節で F9（全角英数）→ 元の大小文字の全角から循環
+        _ = sm.handle(KeyEvent(key: .functionKey(9)))
+        #expect(sm.state.displayText == "KYOUHAＧｉｔＨｕｂ")
+        _ = sm.handle(KeyEvent(key: .functionKey(9)))
+        #expect(sm.state.displayText == "KYOUHAｇｉｔｈｕｂ")
+
+        // 第 2 文節で F7（カタカナ）は英字のまま維持
+        _ = sm.handle(KeyEvent(key: .functionKey(7)))
+        #expect(sm.state.displayText == "KYOUHAGitHub")
+    }
+
+    @Test("JIS かな入力モードの複数文節変換でも注目文節の生打鍵（濁点合成含む）が正確に種別変換される")
+    func clauseTransformInJISKanaMode() {
+        var sm = InputStateMachine(inputConfiguration: InputConfiguration(inputMode: .kana))
+        // a(ち) + t(か) + @(゛) → 「ちが」、f(は) + [(゜) → 「ぱ」
+        _ = sm.handle(KeyEvent(key: .character("a"), physicalKeyCode: JISKanaKeyCode.ansiA))
+        _ = sm.handle(KeyEvent(key: .character("t"), physicalKeyCode: JISKanaKeyCode.ansiT))
+        _ = sm.handle(KeyEvent(key: .character("@"), physicalKeyCode: JISKanaKeyCode.ansiLeftBracket))
+        _ = sm.handle(KeyEvent(key: .character("f"), physicalKeyCode: JISKanaKeyCode.ansiF))
+        _ = sm.handle(KeyEvent(key: .character("["), physicalKeyCode: JISKanaKeyCode.ansiRightBracket))
+        #expect(sm.state.displayText == "ちがぱ")
+
+        _ = sm.handle(KeyEvent(key: .space))
+        let initial = InitialConversionResult(
+            clauses: [
+                ConversionClause(reading: "ちが", originalSurface: "血が"),
+                ConversionClause(reading: "ぱ", originalSurface: "パ"),
+            ],
+            fullCandidates: [ConversionCandidate(text: "血がパ", reading: "ちがぱ")]
+        )
+        _ = sm.applyInitialConversion(initial)
+
+        // 第 1 文節（「ちが」生打鍵 "at@"）のみ F10 / F9
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "at@パ")
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "AT@パ")
+
+        // 第 2 文節（「ぱ」生打鍵 "f["）のみ F8 / F10
+        _ = sm.handle(KeyEvent(key: .rightArrow))
+        _ = sm.handle(KeyEvent(key: .functionKey(8)))
+        #expect(sm.state.displayText == "AT@ﾊﾟ")
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "AT@f[")
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "AT@F[")
+    }
+
+    @Test("単一文節（.clause モード）の種別変換から Space 復帰しても選択インデックスが飛ばず Enter 確定できる")
+    func singleClauseModeTransformAndReturnWithoutSkippingIndex() {
+        var sm = InputStateMachine()
+        for ch in "nihon" {
+            _ = sm.handle(KeyEvent(key: .character(String(ch))))
+        }
+        _ = sm.handle(KeyEvent(key: .space))
+
+        let candidates = [
+            ConversionCandidate(text: "日本", reading: "にほん"),
+            ConversionCandidate(text: "二本", reading: "にほん"),
+        ]
+        _ = sm.applyInitialConversion(
+            InitialConversionResult(
+                clauses: [
+                    ConversionClause(
+                        reading: "にほん",
+                        originalSurface: "日本",
+                        candidates: candidates,
+                        candidatesState: .loaded
+                    ),
+                ],
+                fullCandidates: candidates
+            )
+        )
+
+        // F7 → ニホン、候補ウィンドウ非表示
+        _ = sm.handle(KeyEvent(key: .functionKey(7)))
+        #expect(sm.state.displayText == "ニホン")
+
+        // F10 連続押下
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "nihon")
+        _ = sm.handle(KeyEvent(key: .functionKey(10)))
+        #expect(sm.state.displayText == "NIHON")
+
+        // Space で通常候補へ復帰（index 0「日本」のまま・index 1「二本」へ飛ばない）
+        let backToKanji = sm.handle(KeyEvent(key: .space))
+        #expect(
+            backToKanji == .handled([
+                .updateMarkedClauses(
+                    MarkedTextPresentation(
+                        spans: [MarkedTextSpan(text: "日本", isFocused: true, clauseIndex: 0)],
+                        selectionUTF16Offset: 2,
+                        anchorUTF16Offset: 0
+                    )
+                ),
+                .updateClauseCandidates(candidates, selectedIndex: 0, anchorUTF16Offset: 0),
+            ])
+        )
+        #expect(sm.state.displayText == "日本")
+
+        // もう 1 回 Space で「二本」へ進み Enter 確定
+        _ = sm.handle(KeyEvent(key: .space))
+        #expect(sm.state.displayText == "二本")
+        #expect(sm.handle(KeyEvent(key: .enter)) == .handled([.commitText("二本")]))
     }
 }
