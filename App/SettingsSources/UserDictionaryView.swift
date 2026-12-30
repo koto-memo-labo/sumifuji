@@ -30,6 +30,9 @@ struct UserDictionaryView: View {
         .onChange(of: viewModel.readingFocusRequestID) { _, _ in
             applyPendingReadingFocusIfNeeded()
         }
+        .sheet(item: $viewModel.activeImportPreview) { preview in
+            UserDictionaryImportSheet(viewModel: viewModel, preview: preview)
+        }
     }
 
     private func applyPendingReadingFocusIfNeeded() {
@@ -69,6 +72,12 @@ struct UserDictionaryView: View {
             }
             Spacer()
             HStack(spacing: 8) {
+                Button(viewModel.isAnalyzingImportFile ? "解析中…" : "インポート…") {
+                    viewModel.presentImportFilePicker()
+                }
+                .font(.system(size: 14))
+                .disabled(viewModel.isAnalyzingImportFile || viewModel.isExecutingImport)
+
                 Button("再読み込み") {
                     viewModel.reloadAllFromDisk()
                     viewModel.statusNoticeMessage = "ユーザー辞書を再読み込みしました。"
@@ -222,7 +231,7 @@ struct UserDictionaryView: View {
                             .font(.system(size: 14))
                             .foregroundStyle(.secondary)
                         if viewModel.entries.isEmpty {
-                            Text("上のフォームから追加するか、「TSV を開く」から直接編集できます。")
+                            Text("上のフォームから追加するか、「インポート…」または「TSV を開く」から取り込めます。")
                                 .font(.system(size: 13))
                                 .foregroundStyle(.tertiary)
                         }

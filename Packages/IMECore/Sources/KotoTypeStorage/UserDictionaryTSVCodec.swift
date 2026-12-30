@@ -115,16 +115,38 @@ public enum UserDictionaryTSVCodec {
         _ entry: UserDictionaryEntry,
         to existingText: String?
     ) -> String {
-        let encoded = encodeLine(entry)
-        guard let existingText, !existingText.isEmpty else {
-            return templateContent + encoded + "\n"
+        appendingEntries([entry], to: existingText)
+    }
+
+    /// 既存 TSV テキストのコメント行・空行を保持したまま末尾へ複数エントリを一括追記した UTF-8 LF 文字列を生成する。
+    public static func appendingEntries(
+        _ entries: [UserDictionaryEntry],
+        to existingText: String?
+    ) -> String {
+        guard !entries.isEmpty else {
+            guard let existingText, !existingText.isEmpty else {
+                return templateContent
+            }
+            return normalizeLineEndingsAndStripBOM(existingText)
         }
 
+        let base = normalizedAppendBase(for: existingText)
+        let encodedBlock = entries
+            .map { encodeLine($0) }
+            .joined(separator: "\n")
+        return base + encodedBlock + "\n"
+    }
+
+    /// 追記先の先頭ベース文字列（改行正規化・BOM 除去・末尾 LF 保証済み）を返す。
+    internal static func normalizedAppendBase(for existingText: String?) -> String {
+        guard let existingText, !existingText.isEmpty else {
+            return templateContent
+        }
         let normalized = normalizeLineEndingsAndStripBOM(existingText)
         if normalized.hasSuffix("\n") {
-            return normalized + encoded + "\n"
+            return normalized
         }
-        return normalized + "\n" + encoded + "\n"
+        return normalized + "\n"
     }
 
     /// 既存 TSV テキストのコメント行・空行を保持したまま、指定キーに一致するエントリ行を削除した UTF-8 LF 文字列を生成する。

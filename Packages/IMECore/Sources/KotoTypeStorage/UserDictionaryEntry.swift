@@ -74,6 +74,7 @@ public enum UserDictionaryValidationError: Error, Equatable, Sendable, Localized
     case duplicateEntry
     case entryLimitExceeded(maxCount: Int)
     case fileSizeLimitExceeded(maxBytes: UInt64)
+    case unreadableExistingFile
 
     public var errorDescription: String? {
         switch self {
@@ -96,6 +97,8 @@ public enum UserDictionaryValidationError: Error, Equatable, Sendable, Localized
         case .fileSizeLimitExceeded(let maxBytes):
             let megabytes = maxBytes / (1024 * 1024)
             return "ユーザー辞書ファイルのサイズ上限（\(megabytes) MB）を超えています。"
+        case .unreadableExistingFile:
+            return "既存のユーザー辞書ファイルを UTF-8 として読み込めないため、安全のため書き込みを中止しました。"
         }
     }
 }

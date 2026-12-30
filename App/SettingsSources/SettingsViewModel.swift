@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import KotoTypeStorage
+import UniformTypeIdentifiers
 
 /// 設定アプリの左サイドバーカテゴリ定義。
 enum SettingsCategory: String, CaseIterable, Identifiable {
@@ -42,6 +43,12 @@ enum MainAppAccessibilityStatus: Equatable {
     case imeNotRunning
 }
 
+/// 確認シート表示用の他 IME 辞書インポートプレビュー状態。
+struct UserDictionaryImportPreview: Identifiable, Equatable {
+    let id: UUID
+    let plan: UserDictionaryImportPlan
+}
+
 /// 設定アプリ（`KotoTypeSettings`）の状態管理・永続ファイル操作・IME 通知連携を担う ViewModel。
 @MainActor
 final class SettingsViewModel: ObservableObject {
@@ -63,6 +70,12 @@ final class SettingsViewModel: ObservableObject {
     @Published var formErrorMessage: String?
     @Published var statusNoticeMessage: String?
     @Published var readingFocusRequestID: UInt64 = 0
+
+    // ユーザー辞書インポート状態（reloadAllFromDisk からはリセットしない）
+    @Published var isAnalyzingImportFile: Bool = false
+    @Published var activeImportPreview: UserDictionaryImportPreview?
+    @Published var isExecutingImport: Bool = false
+    @Published var importSheetErrorMessage: String?
 
     // 入力方式・キー操作設定
     @Published var inputMode: InputMode = .romaji
@@ -98,6 +111,7 @@ final class SettingsViewModel: ObservableObject {
     private let romajiCustomStore: RomajiCustomStore
     private var accessibilityResponseObserver: NSObjectProtocol?
     private var statusRequestGeneration: UInt64 = 0
+    private var importAnalysisGeneration: UInt64 = 0
     private var isUpdatingToggleFromReload = false
 
     init(paths: KotoTypePaths = .default) {
@@ -504,6 +518,187 @@ final class SettingsViewModel: ObservableObject {
         } catch {
             statusNoticeMessage = "辞書ファイルを開けませんでした: \(error.localizedDescription)"
         }
+    }
+
+    // MARK: - 他 IME 辞書インポート
+
+    /// 他 IME 辞書ファイル（`.txt` / `.tsv` / `.plist`）を選択する `NSOpenPanel` を開く。
+    func presentImportFilePicker() {
+        guard !isAnalyzingImportFile, !isExecutingImport else {
+            return
+        }
+        formErrorMessage = nil
+        statusNoticeMessage = nil
+        importSheetErrorMessage = nil
+
+        let panel = NSOpenPanel()
+        var contentTypes: [UTType] = [.plainText, .tabSeparatedText, .propertyList]
+        if let tsvType = UTType(filenameExtension: "tsv"), !contentTypes.contains(tsvType) {
+            contentTypes.append(tsvType)
+        }
+        panel.allowedContentTypes = contentTypes
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.resolvesAliases = true
+        panel.title = "ユーザー辞書をインポート"
+        panel.prompt = "選択"
+        panel.message = "読み込む辞書ファイル（.txt / .tsv / .plist）を選択してください。元のファイルは変更されません。"
+
+        let handleSelection: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self, response == .OK, let selectedURL = panel.url else {
+                return
+            }
+            self.analyzeImportFile(at: selectedURL)
+        }
+
+        if let window = NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: handleSelection)
+        } else {
+            panel.begin(completionHandler: handleSelection)
+        }
+    }
+
+    /// 選択された辞書ファイルをバックグラウンドスレッドで読み取り専用解析し、プレビュー確認シートを表示する。
+    func analyzeImportFile(at sourceURL: URL) {
+        importAnalysisGeneration &+= 1
+        let expectedGeneration = importAnalysisGeneration
+        let existingDictionaryURL = paths.userDictionaryFileURL
+
+        isAnalyzingImportFile = true
+        formErrorMessage = nil
+        statusNoticeMessage = nil
+        importSheetErrorMessage = nil
+
+        Task.detached(priority: .userInitiated) {
+            let analysisResult: Result<UserDictionaryImportPlan, Error>
+            do {
+                let plan = try UserDictionaryImporter.analyzeFile(
+                    at: sourceURL,
+                    existingDictionaryURL: existingDictionaryURL
+                )
+                analysisResult = .success(plan)
+            } catch {
+                analysisResult = .failure(error)
+            }
+
+            await MainActor.run { [weak self] in
+                guard let self, self.importAnalysisGeneration == expectedGeneration else {
+                    return
+                }
+                self.isAnalyzingImportFile = false
+                switch analysisResult {
+                case .success(let plan):
+                    self.activeImportPreview = UserDictionaryImportPreview(
+                        id: UUID(),
+                        plan: plan
+                    )
+                case .failure(let error):
+                    if let localized = error as? LocalizedError,
+                       let description = localized.errorDescription {
+                        self.formErrorMessage = description
+                    } else {
+                        self.formErrorMessage = "辞書ファイルの解析に失敗しました: \(error.localizedDescription)"
+                    }
+                }
+            }
+        }
+    }
+
+    /// 表示中のインポート確認シートをキャンセルして閉じる。
+    func cancelImportPreview() {
+        guard !isExecutingImport else {
+            return
+        }
+        activeImportPreview = nil
+        importSheetErrorMessage = nil
+    }
+
+    /// 確認シートで承認されたエントリを最新ディスク状態へ再照合して 1 回の atomic 書き込みで追記し、
+    /// IME 本体へ即時反映通知を送信する。
+    func confirmActiveImport() {
+        guard let preview = activeImportPreview,
+              preview.plan.canImport,
+              !isExecutingImport else {
+            return
+        }
+
+        let plan = preview.plan
+        let store = userDictionaryStore
+        isExecutingImport = true
+        importSheetErrorMessage = nil
+
+        Task.detached(priority: .userInitiated) {
+            let appendResult: Result<UserDictionaryBatchAppendResult, Error>
+            do {
+                let result = try store.appendEntries(plan.entriesToAdd)
+                appendResult = .success(result)
+            } catch {
+                appendResult = .failure(error)
+            }
+
+            await MainActor.run { [weak self] in
+                guard let self else {
+                    return
+                }
+                self.isExecutingImport = false
+
+                switch appendResult {
+                case .success(let batchResult):
+                    self.activeImportPreview = nil
+                    self.importSheetErrorMessage = nil
+                    self.applyDictionaryLoadResult(self.userDictionaryStore.currentLoadResult())
+
+                    let totalDuplicateCount = plan.duplicateCount + batchResult.skippedDuplicateCount
+                    let totalTruncatedCount = plan.truncatedByLimitCount + batchResult.truncatedByLimitCount
+
+                    if batchResult.addedCount > 0 {
+                        self.postUserDictionaryDidChange()
+                        self.statusNoticeMessage = Self.formatImportCompletionNotice(
+                            fileName: plan.sourceFileName,
+                            addedCount: batchResult.addedCount,
+                            duplicateCount: totalDuplicateCount,
+                            invalidCount: plan.invalidCount,
+                            truncatedCount: totalTruncatedCount
+                        )
+                    } else {
+                        self.statusNoticeMessage = "取り込める新規エントリはありませんでした（最新状態の辞書と重複または上限到達）。"
+                    }
+
+                case .failure(let error):
+                    if let localized = error as? LocalizedError,
+                       let description = localized.errorDescription {
+                        self.importSheetErrorMessage = description
+                    } else {
+                        self.importSheetErrorMessage = "インポートの保存に失敗しました: \(error.localizedDescription)"
+                    }
+                }
+            }
+        }
+    }
+
+    private static func formatImportCompletionNotice(
+        fileName: String,
+        addedCount: Int,
+        duplicateCount: Int,
+        invalidCount: Int,
+        truncatedCount: Int
+    ) -> String {
+        var skippedParts: [String] = []
+        if duplicateCount > 0 {
+            skippedParts.append("重複 \(duplicateCount) 件")
+        }
+        if invalidCount > 0 {
+            skippedParts.append("対象外 \(invalidCount) 件")
+        }
+        if truncatedCount > 0 {
+            skippedParts.append("上限超過 \(truncatedCount) 件")
+        }
+
+        if skippedParts.isEmpty {
+            return "「\(fileName)」から \(addedCount) 件をインポートしました。"
+        }
+        return "「\(fileName)」から \(addedCount) 件をインポートしました（\(skippedParts.joined(separator: "・"))をスキップ）。"
     }
 
     /// 設定フォルダ（`~/Library/Application Support/KotoType/`）を Finder で開く。
