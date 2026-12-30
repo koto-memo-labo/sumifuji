@@ -142,7 +142,7 @@ struct UserDictionaryShortcutCard: View {
             subtitle: "範囲選択した状態で押すと単語欄に自動入力されます。変更は IME の再起動なしで即座に反映されます。"
         ) {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     Toggle(
                         "ショートカットを有効にする",
                         isOn: Binding(
@@ -156,7 +156,7 @@ struct UserDictionaryShortcutCard: View {
                     .toggleStyle(.switch)
                     .font(.system(size: 14))
 
-                    Spacer()
+                    Spacer(minLength: 8)
 
                     Text(
                         recorder.isRecording
@@ -164,6 +164,8 @@ struct UserDictionaryShortcutCard: View {
                             : viewModel.userDictionaryShortcut.displaySymbols
                     )
                     .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(
                         recorder.isRecording
                             ? Color.accentColor
@@ -189,45 +191,55 @@ struct UserDictionaryShortcutCard: View {
                             )
                     )
 
-                    if recorder.isRecording {
-                        Button("キャンセル (Esc)") {
-                            recorder.stopRecording()
-                            viewModel.shortcutValidationError = nil
-                        }
-                        .font(.system(size: 13.5))
-                        .buttonStyle(.bordered)
-                    } else {
-                        Button("変更…") {
-                            viewModel.shortcutValidationError = nil
-                            recorder.startRecording(
-                                onCapture: { capturedKey, modifiers in
-                                    if let capturedKey {
-                                        viewModel.updateUserDictionaryShortcut(
-                                            key: capturedKey,
-                                            modifiers: modifiers
-                                        )
-                                    } else {
-                                        viewModel.reportInvalidShortcutKey()
+                    HStack(spacing: 8) {
+                        if recorder.isRecording {
+                            Button("キャンセル") {
+                                recorder.stopRecording()
+                                viewModel.shortcutValidationError = nil
+                            }
+                            .font(.system(size: 13.5))
+                            .buttonStyle(.bordered)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .help("ショートカットの変更をキャンセル（Esc）")
+                        } else {
+                            Button("変更") {
+                                viewModel.shortcutValidationError = nil
+                                recorder.startRecording(
+                                    onCapture: { capturedKey, modifiers in
+                                        if let capturedKey {
+                                            viewModel.updateUserDictionaryShortcut(
+                                                key: capturedKey,
+                                                modifiers: modifiers
+                                            )
+                                        } else {
+                                            viewModel.reportInvalidShortcutKey()
+                                        }
+                                    },
+                                    onCancel: {
+                                        viewModel.shortcutValidationError = nil
                                     }
-                                },
-                                onCancel: {
-                                    viewModel.shortcutValidationError = nil
-                                }
-                            )
+                                )
+                            }
+                            .font(.system(size: 13.5))
+                            .buttonStyle(.bordered)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .disabled(!viewModel.userDictionaryShortcut.enabled)
+                            .help("新しいショートカットキーを記録して変更")
+                        }
+
+                        Button("初期値に戻す") {
+                            recorder.stopRecording()
+                            viewModel.resetUserDictionaryShortcutToDefault()
                         }
                         .font(.system(size: 13.5))
                         .buttonStyle(.bordered)
-                        .disabled(!viewModel.userDictionaryShortcut.enabled)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .disabled(viewModel.userDictionaryShortcut == .defaultShortcut)
+                        .help("既定の \(UserDictionaryShortcutSetting.defaultShortcut.readableLabel) に戻す")
                     }
-
-                    Button("初期値に戻す") {
-                        recorder.stopRecording()
-                        viewModel.resetUserDictionaryShortcutToDefault()
-                    }
-                    .font(.system(size: 13.5))
-                    .buttonStyle(.bordered)
-                    .disabled(viewModel.userDictionaryShortcut == .defaultShortcut)
-                    .help("既定の \(UserDictionaryShortcutSetting.defaultShortcut.readableLabel) に戻す")
                 }
 
                 if recorder.isRecording {

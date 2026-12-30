@@ -13,6 +13,7 @@ struct ContextPrivacyView: View {
                     Text("アクセシビリティ権限の状態確認と、周囲テキスト読み込みの有効・無効を管理できます。")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 // 1 段目: 前提条件となるアクセシビリティ権限
@@ -37,17 +38,23 @@ struct ContextPrivacyView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
                     statusBadge
-                    Spacer()
+                    Spacer(minLength: 8)
                     Button("状態を更新") {
                         viewModel.refreshMainAppAccessibilityStatus()
                     }
                     .font(.system(size: 14))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help("KotoType 本体のアクセシビリティ権限状態を再確認")
 
                     Button("システム設定を開く") {
                         viewModel.openAccessibilitySystemSettings()
                     }
                     .font(.system(size: 14, weight: .medium))
                     .buttonStyle(.borderedProminent)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help("システム設定のアクセシビリティ画面を開く")
                 }
 
                 Text("権限を許可すると、Chrome やメモ等の周囲テキスト（最大 2,000 文字）を活用した文脈変換が有効になります。未許可のままでも通常の変換・ユーザー辞書・確定履歴フォールバックはすべて利用できます。")

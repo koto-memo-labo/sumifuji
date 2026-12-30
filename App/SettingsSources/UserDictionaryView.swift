@@ -62,38 +62,56 @@ struct UserDictionaryView: View {
     }
 
     private var headerBar: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Text("ユーザー辞書")
                     .font(.system(size: 23, weight: .semibold))
-                Text("追加・削除した単語は IME の再起動なしで自動反映されます。")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                Spacer(minLength: 12)
+
+                HStack(spacing: 8) {
+                    Button(viewModel.isAnalyzingImportFile ? "解析中…" : "インポート…") {
+                        viewModel.presentImportFilePicker()
+                    }
+                    .font(.system(size: 14))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .disabled(viewModel.isAnalyzingImportFile || viewModel.isExecutingImport)
+                    .help("他 IME 辞書からのインポート")
+
+                    Button("再読み込み") {
+                        viewModel.reloadAllFromDisk()
+                        viewModel.statusNoticeMessage = "ユーザー辞書を再読み込みしました。"
+                    }
+                    .font(.system(size: 14))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help("ディスクから再読み込み")
+
+                    Button("TSV を開く") {
+                        viewModel.openUserDictionaryFile()
+                    }
+                    .font(.system(size: 14))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help("TSV ファイルをエディタで開く")
+
+                    Button("設定フォルダ") {
+                        viewModel.openSettingsFolder()
+                    }
+                    .font(.system(size: 14))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help("設定フォルダを Finder で開く")
+                }
             }
-            Spacer()
-            HStack(spacing: 8) {
-                Button(viewModel.isAnalyzingImportFile ? "解析中…" : "インポート…") {
-                    viewModel.presentImportFilePicker()
-                }
-                .font(.system(size: 14))
-                .disabled(viewModel.isAnalyzingImportFile || viewModel.isExecutingImport)
 
-                Button("再読み込み") {
-                    viewModel.reloadAllFromDisk()
-                    viewModel.statusNoticeMessage = "ユーザー辞書を再読み込みしました。"
-                }
-                .font(.system(size: 14))
-
-                Button("TSV を開く") {
-                    viewModel.openUserDictionaryFile()
-                }
-                .font(.system(size: 14))
-
-                Button("設定フォルダ") {
-                    viewModel.openSettingsFolder()
-                }
-                .font(.system(size: 14))
-            }
+            Text("追加・削除した単語は IME の再起動なしで自動反映されます。")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -163,6 +181,8 @@ struct UserDictionaryView: View {
                         }
                         .font(.system(size: 14))
                         .buttonStyle(.bordered)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .disabled(!viewModel.canClearAddForm)
 
                         Button("追加") {
@@ -170,6 +190,8 @@ struct UserDictionaryView: View {
                         }
                         .font(.system(size: 14, weight: .medium))
                         .buttonStyle(.borderedProminent)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .disabled(
                             viewModel.readingInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                 || viewModel.wordInput.trimmingCharacters(in: .whitespaces).isEmpty
@@ -209,6 +231,8 @@ struct UserDictionaryView: View {
                         }
                         .font(.system(size: 13))
                         .buttonStyle(.borderless)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                 }
 

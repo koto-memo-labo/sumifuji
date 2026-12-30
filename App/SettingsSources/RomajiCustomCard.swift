@@ -121,6 +121,8 @@ struct RomajiCustomCard: View {
                     }
                     .font(.system(size: 14))
                     .buttonStyle(.bordered)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .disabled(!viewModel.canClearRomajiCustomAddForm)
 
                     Button("追加") {
@@ -128,6 +130,8 @@ struct RomajiCustomCard: View {
                     }
                     .font(.system(size: 14, weight: .medium))
                     .buttonStyle(.borderedProminent)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .disabled(
                         viewModel.romajiCustomInputText.isEmpty
                             || viewModel.romajiCustomOutputText.trimmingCharacters(in: .whitespaces).isEmpty
@@ -153,27 +157,37 @@ struct RomajiCustomCard: View {
         HStack(spacing: 8) {
             Text("登録済みルール（\(viewModel.romajiCustomEntries.count) 件）")
                 .font(.system(size: 13.5, weight: .medium))
+                .lineLimit(1)
 
-            Spacer()
+            Spacer(minLength: 8)
 
             Button("再読み込み") {
                 viewModel.reloadRomajiCustomFromDisk()
             }
             .font(.system(size: 13.5))
             .buttonStyle(.bordered)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .help("ディスクからカスタムルールを再読み込み")
 
             Button("TSV を開く") {
                 viewModel.openRomajiCustomFile()
             }
             .font(.system(size: 13.5))
             .buttonStyle(.bordered)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .help("TSV ファイルをエディタで開く")
 
             Button("すべてクリア", role: .destructive) {
                 isShowingClearAllConfirmation = true
             }
             .font(.system(size: 13.5))
             .buttonStyle(.bordered)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .disabled(viewModel.romajiCustomEntries.isEmpty)
+            .help("登録済みのカスタムルールをすべて削除")
         }
     }
 
