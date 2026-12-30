@@ -1,2 +1,2 @@
-/// KotoType の InputMethodKit 非依存コアモジュール。
+/// SumiFuji の InputMethodKit 非依存コアモジュール。
 public enum IMECore {}

@@ -1,5 +1,5 @@
 import Foundation
-import KotoTypeStorage
+import SumiFujiStorage
 
 /// ローマ字からひらがなへの変換テーブルとプレフィックス判定を提供する。
 public enum RomajiTable: Sendable {

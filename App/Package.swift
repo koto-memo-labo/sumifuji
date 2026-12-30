@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "KotoTypeApp",
+    name: "SumiFujiApp",
     platforms: [
         .macOS(.v14)
     ],
@@ -16,10 +16,10 @@ let package = Package(
     ],
     targets: [
         .executableTarget(
-            name: "KotoType",
+            name: "SumiFuji",
             dependencies: [
                 .product(name: "IMECore", package: "IMECore"),
-                .product(name: "KotoTypeStorage", package: "IMECore"),
+                .product(name: "SumiFujiStorage", package: "IMECore"),
             ],
             path: "Sources",
             swiftSettings: [
@@ -33,9 +33,9 @@ let package = Package(
             ]
         ),
         .executableTarget(
-            name: "KotoTypeSettings",
+            name: "SumiFujiSettings",
             dependencies: [
-                .product(name: "KotoTypeStorage", package: "IMECore"),
+                .product(name: "SumiFujiStorage", package: "IMECore"),
             ],
             path: "SettingsSources",
             linkerSettings: [

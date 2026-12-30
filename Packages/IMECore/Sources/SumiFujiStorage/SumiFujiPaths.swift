@@ -1,11 +1,11 @@
 import Darwin
 import Foundation
 
-/// KotoType の永続データ保存先パス（`~/Library/Application Support/KotoType/` 配下）を管理する純粋モデル。
+/// SumiFuji の永続データ保存先パス（`~/Library/Application Support/SumiFuji/` 配下）を管理する純粋モデル。
 /// テスト時は `baseDirectoryURL` を差し替えて実ユーザー環境を汚染せずに検証できる。
-public struct KotoTypePaths: Equatable, Hashable, Sendable {
+public struct SumiFujiPaths: Equatable, Hashable, Sendable {
     /// 標準のアプリケーションサポートディレクトリ名。
-    public static let applicationDirectoryName = "KotoType"
+    public static let applicationDirectoryName = "SumiFuji"
     /// ユーザー辞書 TSV ファイル名。
     public static let userDictionaryFileName = "user_dictionary.tsv"
     /// ローマ字カスタム TSV ファイル名。
@@ -15,12 +15,12 @@ public struct KotoTypePaths: Equatable, Hashable, Sendable {
     /// ローカル GGUF モデル配置ディレクトリ名。
     public static let modelsDirectoryName = "Models"
 
-    /// ベースディレクトリ（通常は `~/Library/Application Support/KotoType/`）。
+    /// ベースディレクトリ（通常は `~/Library/Application Support/SumiFuji/`）。
     public let baseDirectoryURL: URL
 
     /// 現在のユーザー環境における既定パス。
-    public static var `default`: KotoTypePaths {
-        KotoTypePaths(
+    public static var `default`: SumiFujiPaths {
+        SumiFujiPaths(
             baseDirectoryURL: defaultBaseDirectoryURL(
                 homeDirectoryURL: FileManager.default.homeDirectoryForCurrentUser
             )
@@ -117,7 +117,7 @@ public struct FileFingerprint: Equatable, Hashable, Sendable {
 }
 
 /// 永続ファイルを親ディレクトリ作成＋一時ファイルからの atomic 置換で安全に書き出すヘルパー。
-public enum KotoTypeAtomicFileWriter {
+public enum SumiFujiAtomicFileWriter {
     public static func write(
         _ data: Data,
         to fileURL: URL,
@@ -134,38 +134,38 @@ public enum KotoTypeAtomicFileWriter {
     }
 }
 
-/// `KotoType` 本体と `KotoTypeSettings` 間で共有するローカル通知定数。
+/// `SumiFuji` 本体と `SumiFujiSettings` 間で共有するローカル通知定数。
 /// プライバシー保護のため、通知には本文・登録語・ファイルパスを一切乗せず、
 /// 通知名と最小限の権限状態フラグ（Bool）のみをやり取りする。
-public enum KotoTypeIPCConstants {
-    /// KotoType 本体（IME）の Bundle ID。
-    public static let mainAppBundleIdentifier = "io.github.koto-memo-labo.inputmethod.KotoType"
+public enum SumiFujiIPCConstants {
+    /// SumiFuji 本体（IME）の Bundle ID。
+    public static let mainAppBundleIdentifier = "io.github.koto-memo-labo.inputmethod.SumiFuji"
     /// 設定アプリ（別プロセス）の Bundle ID。
-    public static let settingsAppBundleIdentifier = "io.github.koto-memo-labo.inputmethod.KotoType.Settings"
+    public static let settingsAppBundleIdentifier = "io.github.koto-memo-labo.inputmethod.SumiFuji.Settings"
 
     /// ユーザー辞書 TSV 更新通知（ペイロードなし）。
     public static let userDictionaryDidChangeNotification = Notification.Name(
-        "io.github.koto-memo-labo.KotoType.userDictionaryDidChange"
+        "io.github.koto-memo-labo.SumiFuji.userDictionaryDidChange"
     )
     /// ローマ字カスタム TSV 更新通知（ペイロードなし）。
     public static let romajiCustomDidChangeNotification = Notification.Name(
-        "io.github.koto-memo-labo.KotoType.romajiCustomDidChange"
+        "io.github.koto-memo-labo.SumiFuji.romajiCustomDidChange"
     )
     /// 設定 JSON 更新通知（ペイロードなし）。
     public static let settingsDidChangeNotification = Notification.Name(
-        "io.github.koto-memo-labo.KotoType.settingsDidChange"
+        "io.github.koto-memo-labo.SumiFuji.settingsDidChange"
     )
     /// 設定アプリ起動中に既存ウィンドウを前面化する通知（ペイロードなし）。
     public static let openSettingsWindowNotification = Notification.Name(
-        "io.github.koto-memo-labo.KotoType.openSettingsWindow"
+        "io.github.koto-memo-labo.SumiFuji.openSettingsWindow"
     )
-    /// `KotoType` 本体の Accessibility 権限状態問い合わせ通知（ペイロードなし）。
+    /// `SumiFuji` 本体の Accessibility 権限状態問い合わせ通知（ペイロードなし）。
     public static let accessibilityStatusRequestNotification = Notification.Name(
-        "io.github.koto-memo-labo.KotoType.accessibilityStatusRequest"
+        "io.github.koto-memo-labo.SumiFuji.accessibilityStatusRequest"
     )
-    /// `KotoType` 本体の Accessibility 権限状態応答通知（`accessibilityTrustedUserInfoKey` の Bool のみ）。
+    /// `SumiFuji` 本体の Accessibility 権限状態応答通知（`accessibilityTrustedUserInfoKey` の Bool のみ）。
     public static let accessibilityStatusResponseNotification = Notification.Name(
-        "io.github.koto-memo-labo.KotoType.accessibilityStatusResponse"
+        "io.github.koto-memo-labo.SumiFuji.accessibilityStatusResponse"
     )
     /// 応答通知の `userInfo` に格納する最小限の Bool フラグキー。
     public static let accessibilityTrustedUserInfoKey = "trusted"
@@ -179,7 +179,7 @@ public enum KotoTypeIPCConstants {
         let baseTempURL = darwinUserTempDirectoryURL() ?? FileManager.default.temporaryDirectory
         let uid = geteuid()
         return baseTempURL
-            .appendingPathComponent("kototype-ipc-\(uid)", isDirectory: true)
+            .appendingPathComponent("sumifuji-ipc-\(uid)", isDirectory: true)
             .appendingPathComponent(settingsIPCSocketFileName, isDirectory: false)
             .standardizedFileURL
     }

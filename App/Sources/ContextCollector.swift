@@ -3,7 +3,7 @@ import ApplicationServices
 import Carbon
 import Foundation
 import IMECore
-import KotoTypeStorage
+import SumiFujiStorage
 
 /// メインスレッドで軽量取得したアクティブアプリのメタデータ。
 struct FrontmostAppSnapshot: Equatable, Sendable {
@@ -75,11 +75,11 @@ final class ContextCollector: @unchecked Sendable {
     }
 
     private let workQueue = DispatchQueue(
-        label: "io.github.koto-memo-labo.inputmethod.KotoType.context",
+        label: "io.github.koto-memo-labo.inputmethod.SumiFuji.context",
         qos: .userInitiated
     )
     private let timeoutQueue = DispatchQueue(
-        label: "io.github.koto-memo-labo.inputmethod.KotoType.context.timeout",
+        label: "io.github.koto-memo-labo.inputmethod.SumiFuji.context.timeout",
         qos: .userInteractive
     )
     private let stateLock = NSLock()

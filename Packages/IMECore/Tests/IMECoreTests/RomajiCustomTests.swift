@@ -1,5 +1,5 @@
 import Foundation
-import KotoTypeStorage
+import SumiFujiStorage
 import Testing
 @testable import IMECore
 
@@ -20,29 +20,29 @@ struct RomajiCustomTests {
         try RomajiCustomEntry.validated(input: input, output: output, comment: comment).get()
     }
 
-    // MARK: - KotoTypePaths / KotoTypeSettings 互換
+    // MARK: - SumiFujiPaths / SumiFujiSettings 互換
 
-    @Test("KotoTypePaths に romaji_custom.tsv パスと分散通知名が定義されている")
+    @Test("SumiFujiPaths に romaji_custom.tsv パスと分散通知名が定義されている")
     func resolvesRomajiCustomPathsAndNotification() {
-        let fakeHome = URL(fileURLWithPath: "/tmp/kototype-romaji-home", isDirectory: true)
-        let paths = KotoTypePaths(baseDirectoryURL: KotoTypePaths.defaultBaseDirectoryURL(homeDirectoryURL: fakeHome))
+        let fakeHome = URL(fileURLWithPath: "/tmp/sumifuji-romaji-home", isDirectory: true)
+        let paths = SumiFujiPaths(baseDirectoryURL: SumiFujiPaths.defaultBaseDirectoryURL(homeDirectoryURL: fakeHome))
 
-        #expect(KotoTypePaths.romajiCustomFileName == "romaji_custom.tsv")
+        #expect(SumiFujiPaths.romajiCustomFileName == "romaji_custom.tsv")
         #expect(paths.romajiCustomFileURL.lastPathComponent == "romaji_custom.tsv")
-        #expect(paths.romajiCustomFileURL.path == "/tmp/kototype-romaji-home/Library/Application Support/KotoType/romaji_custom.tsv")
+        #expect(paths.romajiCustomFileURL.path == "/tmp/sumifuji-romaji-home/Library/Application Support/SumiFuji/romaji_custom.tsv")
         #expect(
-            KotoTypeIPCConstants.romajiCustomDidChangeNotification.rawValue
-                == "io.github.koto-memo-labo.KotoType.romajiCustomDidChange"
+            SumiFujiIPCConstants.romajiCustomDidChangeNotification.rawValue
+                == "io.github.koto-memo-labo.SumiFuji.romajiCustomDidChange"
         )
     }
 
-    @Test("KotoTypeSettings の romajiCustomEnabled が欠損・型不正時も他フィールドを壊さず true へフォールバックする")
+    @Test("SumiFujiSettings の romajiCustomEnabled が欠損・型不正時も他フィールドを壊さず true へフォールバックする")
     func decodesAndPersistsRomajiCustomEnabledSafely() throws {
         let decoder = JSONDecoder()
 
         // 欠損キーは既定 true
         let missingKey = try decoder.decode(
-            KotoTypeSettings.self,
+            SumiFujiSettings.self,
             from: Data(#"{"inputMode": "kana", "accessibilityContextEnabled": false}"#.utf8)
         )
         #expect(missingKey.romajiCustomEnabled == true)
@@ -51,7 +51,7 @@ struct RomajiCustomTests {
 
         // 明示 false
         let explicitFalse = try decoder.decode(
-            KotoTypeSettings.self,
+            SumiFujiSettings.self,
             from: Data(#"{"romajiCustomEnabled": false, "inputMode": "romaji"}"#.utf8)
         )
         #expect(explicitFalse.romajiCustomEnabled == false)
@@ -59,7 +59,7 @@ struct RomajiCustomTests {
 
         // 型不正（文字列・数値）は他フィールドを壊さず true へフォールバック
         let wrongTypeString = try decoder.decode(
-            KotoTypeSettings.self,
+            SumiFujiSettings.self,
             from: Data(#"{"romajiCustomEnabled": "false", "inputMode": "kana", "accessibilityContextEnabled": false}"#.utf8)
         )
         #expect(wrongTypeString.romajiCustomEnabled == true)
@@ -67,19 +67,19 @@ struct RomajiCustomTests {
         #expect(wrongTypeString.accessibilityContextEnabled == false)
 
         let wrongTypeNumber = try decoder.decode(
-            KotoTypeSettings.self,
+            SumiFujiSettings.self,
             from: Data(#"{"romajiCustomEnabled": 0, "accessibilityContextEnabled": false}"#.utf8)
         )
         #expect(wrongTypeNumber.romajiCustomEnabled == true)
         #expect(wrongTypeNumber.accessibilityContextEnabled == false)
 
         // SettingsStore での永続化ラウンドトリップ（かな入力へ切り替えても romajiCustomEnabled は維持される）
-        let tempDir = try makeTempDirectory(prefix: "kototype-settings-romaji")
+        let tempDir = try makeTempDirectory(prefix: "sumifuji-settings-romaji")
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let paths = KotoTypePaths(baseDirectoryURL: tempDir)
+        let paths = SumiFujiPaths(baseDirectoryURL: tempDir)
         let store = SettingsStore(paths: paths)
-        try store.save(KotoTypeSettings(accessibilityContextEnabled: true, inputMode: .kana, romajiCustomEnabled: false))
+        try store.save(SumiFujiSettings(accessibilityContextEnabled: true, inputMode: .kana, romajiCustomEnabled: false))
 
         let reader = SettingsStore(paths: paths)
         #expect(reader.currentSettings().inputMode == .kana)
@@ -209,10 +209,10 @@ struct RomajiCustomTests {
 
     @Test("RomajiCustomStore が未作成時に自動生成せず、追加・削除・全クリア・変更検知・世代番号を正しく管理する")
     func storeManagesLifecycleFingerprintAndGeneration() throws {
-        let tempDir = try makeTempDirectory(prefix: "kototype-romaji-store")
+        let tempDir = try makeTempDirectory(prefix: "sumifuji-romaji-store")
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let paths = KotoTypePaths(baseDirectoryURL: tempDir)
+        let paths = SumiFujiPaths(baseDirectoryURL: tempDir)
         let store = RomajiCustomStore(paths: paths)
 
         // 初期化および reloadIfChanged ではファイルを自動生成しない
@@ -238,7 +238,7 @@ struct RomajiCustomTests {
         #expect(!(rawData.count >= 3 && rawData[0] == 0xEF && rawData[1] == 0xBB && rawData[2] == 0xBF))
         let rawText = try #require(String(data: rawData, encoding: .utf8))
         #expect(!rawText.contains("\r"))
-        #expect(rawText.contains("# KotoType ローマ字カスタムテーブル"))
+        #expect(rawText.contains("# SumiFuji ローマ字カスタムテーブル"))
         #expect(rawText.contains("zh\t←\t左矢印\n"))
 
         // 重複追加はエラー
@@ -265,19 +265,19 @@ struct RomajiCustomTests {
         #expect(clearedCount == 1)
         #expect(store.currentEntries().isEmpty)
         let afterClearText = try String(contentsOf: paths.romajiCustomFileURL, encoding: .utf8)
-        #expect(afterClearText.contains("# KotoType ローマ字カスタムテーブル"))
+        #expect(afterClearText.contains("# SumiFuji ローマ字カスタムテーブル"))
     }
 
     @Test("RomajiCustomStore が破損 UTF-8 や 256 KB 超過ファイルでもクラッシュせず安全にフォールバックする")
     func storeHandlesCorruptAndOversizedFilesSafely() throws {
-        let tempDir = try makeTempDirectory(prefix: "kototype-romaji-corrupt")
+        let tempDir = try makeTempDirectory(prefix: "sumifuji-romaji-corrupt")
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let paths = KotoTypePaths(baseDirectoryURL: tempDir)
+        let paths = SumiFujiPaths(baseDirectoryURL: tempDir)
 
         // 不正 UTF-8 バイト列
         let invalidUTF8 = Data([0xFF, 0xFE, 0x80, 0x81])
-        try KotoTypeAtomicFileWriter.write(invalidUTF8, to: paths.romajiCustomFileURL)
+        try SumiFujiAtomicFileWriter.write(invalidUTF8, to: paths.romajiCustomFileURL)
 
         let store = RomajiCustomStore(paths: paths)
         let corruptSnapshot = store.currentLoadResult()
@@ -287,7 +287,7 @@ struct RomajiCustomTests {
 
         // 256 KB 超過ファイル
         let oversized = Data(repeating: UInt8(ascii: "x"), count: Int(RomajiCustomTSVCodec.maxFileSizeBytes) + 64)
-        try KotoTypeAtomicFileWriter.write(oversized, to: paths.romajiCustomFileURL)
+        try SumiFujiAtomicFileWriter.write(oversized, to: paths.romajiCustomFileURL)
 
         #expect(store.reloadIfChanged() == true)
         let oversizedSnapshot = store.currentLoadResult()
@@ -547,13 +547,13 @@ struct RomajiCustomTests {
         )
 
         let enabledConfig = InputConfiguration(
-            settings: KotoTypeSettings(inputMode: .romaji, romajiCustomEnabled: true),
+            settings: SumiFujiSettings(inputMode: .romaji, romajiCustomEnabled: true),
             romajiTable: customTable
         )
         #expect(enabledConfig.romajiTable == customTable)
 
         let disabledConfig = InputConfiguration(
-            settings: KotoTypeSettings(inputMode: .romaji, romajiCustomEnabled: false),
+            settings: SumiFujiSettings(inputMode: .romaji, romajiCustomEnabled: false),
             romajiTable: customTable
         )
         #expect(disabledConfig.romajiTable == .default)

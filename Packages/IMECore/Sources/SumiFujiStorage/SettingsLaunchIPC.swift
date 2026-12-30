@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// 設定アプリ起動・再前面化時に `KotoType` 本体から `KotoTypeSettings` へ安全に渡す揮発性インテント。
+/// 設定アプリ起動・再前面化時に `SumiFuji` 本体から `SumiFujiSettings` へ安全に渡す揮発性インテント。
 /// ディスク・コマンドライン引数・`DistributedNotificationCenter.userInfo`・クリップボードには一切書き出さない。
 public struct SettingsLaunchIntent: Equatable, Hashable, Codable, Sendable {
     public enum TargetCategory: String, Equatable, Hashable, Codable, Sendable {
@@ -62,7 +62,7 @@ public struct LocalIPCPeerIdentity: Equatable, Hashable, Sendable {
     }
 }
 
-/// `KotoType` 本体側で動作する `0600` ローカル Unix ドメインソケットサーバ。
+/// `SumiFuji` 本体側で動作する `0600` ローカル Unix ドメインソケットサーバ。
 /// - 保留中の `SettingsLaunchIntent` はメモリ上に最大 1 件のみ保持し、正規クライアントが読み取った瞬間に即破棄する（ワンショット消費）。
 /// - TTL（既定 10 秒）経過後も自動的に破棄し、入力語句の長期残留を防ぐ。
 /// - `DispatchSource.makeReadSource` により非ブロッキング・イベント駆動で動作する。
@@ -81,7 +81,7 @@ public final class SettingsLaunchIPCServer: @unchecked Sendable {
     private let ttlSeconds: TimeInterval
     private let peerValidator: PeerValidator
     private let ipcQueue = DispatchQueue(
-        label: "io.github.koto-memo-labo.inputmethod.KotoType.settingsIPC",
+        label: "io.github.koto-memo-labo.inputmethod.SumiFuji.settingsIPC",
         qos: .userInitiated
     )
     private let lock = NSLock()
@@ -95,7 +95,7 @@ public final class SettingsLaunchIPCServer: @unchecked Sendable {
         ttlSeconds: TimeInterval = SettingsLaunchIPCServer.defaultTTLSeconds,
         peerValidator: @escaping PeerValidator = SettingsLaunchIPCServer.defaultUIDValidator
     ) {
-        self.socketURL = (socketURL ?? KotoTypeIPCConstants.defaultSettingsIPCSocketURL()).standardizedFileURL
+        self.socketURL = (socketURL ?? SumiFujiIPCConstants.defaultSettingsIPCSocketURL()).standardizedFileURL
         self.ttlSeconds = max(0.1, ttlSeconds)
         self.peerValidator = peerValidator
     }
@@ -109,7 +109,7 @@ public final class SettingsLaunchIPCServer: @unchecked Sendable {
         peer.uid == geteuid()
     }
 
-    /// 指定した実行ファイル実体パス（`KotoTypeSettings`）かつ同一実効 UID のみを許可する厳格検証器を生成する。
+    /// 指定した実行ファイル実体パス（`SumiFujiSettings`）かつ同一実効 UID のみを許可する厳格検証器を生成する。
     public static func makeExecutablePathValidator(expectedExecutableURL: URL) -> PeerValidator {
         let expectedPath = expectedExecutableURL.standardizedFileURL.resolvingSymlinksInPath().path
         return { peer in
@@ -457,7 +457,7 @@ public final class SettingsLaunchIPCServer: @unchecked Sendable {
     }
 }
 
-/// `KotoTypeSettings` 側から `KotoType` 本体のローカル IPC サーバへ接続し、
+/// `SumiFujiSettings` 側から `SumiFuji` 本体のローカル IPC サーバへ接続し、
 /// 保留中の `SettingsLaunchIntent` を 1 回だけ安全に読み取るクライアント。
 public enum SettingsLaunchIPCClient {
     public static let defaultTimeoutMilliseconds = 300
@@ -468,7 +468,7 @@ public enum SettingsLaunchIPCClient {
         socketURL: URL? = nil,
         timeoutMilliseconds: Int = SettingsLaunchIPCClient.defaultTimeoutMilliseconds
     ) -> SettingsLaunchIntent? {
-        let resolvedURL = (socketURL ?? KotoTypeIPCConstants.defaultSettingsIPCSocketURL()).standardizedFileURL
+        let resolvedURL = (socketURL ?? SumiFujiIPCConstants.defaultSettingsIPCSocketURL()).standardizedFileURL
 
         // 自分が所有する通常ソケット以外は接続しない。
         var statBuf = stat()

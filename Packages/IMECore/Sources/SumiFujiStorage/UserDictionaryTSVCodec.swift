@@ -43,12 +43,12 @@ public enum UserDictionaryTSVCodec {
 
     /// 初回生成時に書き出すテンプレート内容（BOM なし UTF-8・LF）。
     public static let templateContent: String = [
-        "# KotoType ユーザー辞書 (UTF-8 / タブ区切り)",
+        "# SumiFuji ユーザー辞書 (UTF-8 / タブ区切り)",
         "# 形式: 読み<TAB>単語<TAB>品詞(任意)<TAB>コメント(任意)",
         "# ・「#」で始まる行と空行は無視されます。",
         "# ・読みはひらがな・全角カタカナ・「ー」「・」のみ 1〜20 文字で指定してください。",
         "# ・指定できる品詞: 固有名詞 / 名詞 / サ変名詞 / 人名 / 姓 / 名 / 組織 / 地名 / 記号（省略時は固有名詞）",
-        "# 例: ことたいぷ\tKotoType\t固有名詞\tアプリ名",
+        "# 例: すみふじ\tSumiFuji\t固有名詞\tアプリ名",
         "",
     ].joined(separator: "\n")
 

@@ -51,18 +51,18 @@ enum EvalExportMode: String, CaseIterable, Equatable, Hashable, Sendable {
 
     /// 出力ファイル名プレフィックスに応じた書き出し先ファイル名一覧。
     /// - `prefix` 未指定時は従来の 36 問互換ファイル名を返す。
-    /// - `prefix` 指定時は `<normalizedPrefix><mode>.txt` のみを返し、既存の `kototype.txt` 等を上書きしない。
+    /// - `prefix` 指定時は `<normalizedPrefix><mode>.txt` のみを返し、既存の `sumifuji.txt` 等を上書きしない。
     func outputFileNames(prefix: String?) -> [String] {
         guard let normalizedPrefix = EvalDatasetExporter.normalizeOutputPrefix(prefix) else {
             switch self {
             case .plain:
-                return ["kototype_plain.txt"]
+                return ["sumifuji_plain.txt"]
             case .reranker:
-                return ["kototype_reranker.txt"]
+                return ["sumifuji_reranker.txt"]
             case .zenzai:
-                return ["kototype_zenzai.txt"]
+                return ["sumifuji_zenzai.txt"]
             case .hybrid:
-                return ["kototype_hybrid.txt", "kototype.txt"]
+                return ["sumifuji_hybrid.txt", "sumifuji.txt"]
             }
         }
         return ["\(normalizedPrefix)\(rawValue).txt"]
@@ -256,17 +256,17 @@ enum EvalDatasetExportError: Error, Equatable, CustomStringConvertible, Sendable
     var description: String {
         switch self {
         case .invalidModeSpecification(let raw):
-            return "KOTOTYPE_EVAL_MODES の指定が不正です: \"\(raw)\"（all または plain,reranker,zenzai,hybrid のカンマ区切りを指定してください）"
+            return "SUMIFUJI_EVAL_MODES の指定が不正です: \"\(raw)\"（all または plain,reranker,zenzai,hybrid のカンマ区切りを指定してください）"
         case .invalidOutputPrefix(let raw):
-            return "KOTOTYPE_EVAL_OUTPUT_PREFIX の指定が不正です: \"\(raw)\"（パス区切り文字や '..' は指定できません。出力先ディレクトリ変更には KOTOTYPE_EVAL_OUTPUT_DIR を使用してください）"
+            return "SUMIFUJI_EVAL_OUTPUT_PREFIX の指定が不正です: \"\(raw)\"（パス区切り文字や '..' は指定できません。出力先ディレクトリ変更には SUMIFUJI_EVAL_OUTPUT_DIR を使用してください）"
         case .invalidRichCandidatesSpecification(let raw):
-            return "KOTOTYPE_EVAL_RICH_CANDIDATES の指定が不正です: \"\(raw)\"（1 / true / 0 / false を指定してください）"
+            return "SUMIFUJI_EVAL_RICH_CANDIDATES の指定が不正です: \"\(raw)\"（1 / true / 0 / false を指定してください）"
         case .invalidInferenceLimitSpecification(let raw):
-            return "KOTOTYPE_EVAL_INFERENCE_LIMIT の指定が不正です: \"\(raw)\"（1 以上の正の整数を指定してください）"
+            return "SUMIFUJI_EVAL_INFERENCE_LIMIT の指定が不正です: \"\(raw)\"（1 以上の正の整数を指定してください）"
         case .invalidRightContextSpecification(let raw):
-            return "KOTOTYPE_EVAL_RIGHT_CONTEXT の指定が不正です: \"\(raw)\"（1 / true / 0 / false を指定してください）"
+            return "SUMIFUJI_EVAL_RIGHT_CONTEXT の指定が不正です: \"\(raw)\"（1 / true / 0 / false を指定してください）"
         case .invalidClauseRerankSpecification(let raw):
-            return "KOTOTYPE_EVAL_CLAUSE_RERANK の指定が不正です: \"\(raw)\"（1 / true / 0 / false を指定してください）"
+            return "SUMIFUJI_EVAL_CLAUSE_RERANK の指定が不正です: \"\(raw)\"（1 / true / 0 / false を指定してください）"
         case .invalidClauseRerankOptionSpecification(let key, let raw):
             return "\(key) の指定が不正です: \"\(raw)\""
         case .invalidDynamicKatakanaSpecification(let key, let raw):
@@ -274,7 +274,7 @@ enum EvalDatasetExportError: Error, Equatable, CustomStringConvertible, Sendable
         case .invalidModelPath(let raw):
             return "指定された GGUF モデルパスが存在しないか読み取りできません: \"\(raw)\""
         case .unsafeDefaultOutputOverwrite(let datasetPath, let outputDirectoryPath):
-            return "既定以外のデータセット（\(datasetPath)）に対して出力先が既定の \(outputDirectoryPath) のままです。既存の 36 問出力を上書きしないよう KOTOTYPE_EVAL_OUTPUT_PREFIX または KOTOTYPE_EVAL_OUTPUT_DIR を指定してください。"
+            return "既定以外のデータセット（\(datasetPath)）に対して出力先が既定の \(outputDirectoryPath) のままです。既存の 36 問出力を上書きしないよう SUMIFUJI_EVAL_OUTPUT_PREFIX または SUMIFUJI_EVAL_OUTPUT_DIR を指定してください。"
         case .zenzaiUnavailableForRequestedModes(let modes, let isCompiled, let hasModel):
             let names = modes.map(\.rawValue).joined(separator: ",")
             return "Zenzai が必要なモード（\(names)）が指定されましたが実行できません（isCompiled=\(isCompiled), hasModel=\(hasModel)）。--traits Zenzai（または ZenzaiCPU）と GGUF モデル配置を確認してください。"
@@ -290,24 +290,24 @@ enum EvalDatasetExportError: Error, Equatable, CustomStringConvertible, Sendable
 
 /// 評価データセットの読込・変換・1行1問ファイル書き出しを担う純粋ヘルパー。
 enum EvalDatasetExporter {
-    static let exportEnabledEnvKey = "KOTOTYPE_EXPORT_EVAL"
-    static let modesEnvKey = "KOTOTYPE_EVAL_MODES"
-    static let datasetEnvKey = "KOTOTYPE_EVAL_DATASET"
-    static let datasetPathEnvKey = "KOTOTYPE_EVAL_DATASET_PATH"
-    static let outputDirEnvKey = "KOTOTYPE_EVAL_OUTPUT_DIR"
-    static let outputPrefixEnvKey = "KOTOTYPE_EVAL_OUTPUT_PREFIX"
-    static let richCandidatesEnvKey = "KOTOTYPE_EVAL_RICH_CANDIDATES"
-    static let inferenceLimitEnvKey = "KOTOTYPE_EVAL_INFERENCE_LIMIT"
-    static let rightContextEnvKey = "KOTOTYPE_EVAL_RIGHT_CONTEXT"
-    static let clauseRerankEnvKey = "KOTOTYPE_EVAL_CLAUSE_RERANK"
-    static let clauseRerankScanMaxEnvKey = "KOTOTYPE_EVAL_CLAUSE_RERANK_SCAN_MAX"
-    static let clauseRerankProximityFloorEnvKey = "KOTOTYPE_EVAL_CLAUSE_RERANK_PROXIMITY_FLOOR"
-    static let clauseRerankTwoCharPartialMinBoostEnvKey = "KOTOTYPE_EVAL_CLAUSE_RERANK_TWO_CHAR_PARTIAL_MIN_BOOST"
-    static let dynamicKatakanaEnvKey = "KOTOTYPE_EVAL_DYNAMIC_KATAKANA"
-    static let dynamicKatakanaIncludeTitleEnvKey = "KOTOTYPE_EVAL_DYNAMIC_KATAKANA_INCLUDE_TITLE"
-    static let dynamicKatakanaMinLengthEnvKey = "KOTOTYPE_EVAL_DYNAMIC_KATAKANA_MIN_LENGTH"
-    static let dynamicKatakanaValueEnvKey = "KOTOTYPE_EVAL_DYNAMIC_KATAKANA_VALUE"
-    static let modelPathEnvKey = "KOTOTYPE_EVAL_MODEL_PATH"
+    static let exportEnabledEnvKey = "SUMIFUJI_EXPORT_EVAL"
+    static let modesEnvKey = "SUMIFUJI_EVAL_MODES"
+    static let datasetEnvKey = "SUMIFUJI_EVAL_DATASET"
+    static let datasetPathEnvKey = "SUMIFUJI_EVAL_DATASET_PATH"
+    static let outputDirEnvKey = "SUMIFUJI_EVAL_OUTPUT_DIR"
+    static let outputPrefixEnvKey = "SUMIFUJI_EVAL_OUTPUT_PREFIX"
+    static let richCandidatesEnvKey = "SUMIFUJI_EVAL_RICH_CANDIDATES"
+    static let inferenceLimitEnvKey = "SUMIFUJI_EVAL_INFERENCE_LIMIT"
+    static let rightContextEnvKey = "SUMIFUJI_EVAL_RIGHT_CONTEXT"
+    static let clauseRerankEnvKey = "SUMIFUJI_EVAL_CLAUSE_RERANK"
+    static let clauseRerankScanMaxEnvKey = "SUMIFUJI_EVAL_CLAUSE_RERANK_SCAN_MAX"
+    static let clauseRerankProximityFloorEnvKey = "SUMIFUJI_EVAL_CLAUSE_RERANK_PROXIMITY_FLOOR"
+    static let clauseRerankTwoCharPartialMinBoostEnvKey = "SUMIFUJI_EVAL_CLAUSE_RERANK_TWO_CHAR_PARTIAL_MIN_BOOST"
+    static let dynamicKatakanaEnvKey = "SUMIFUJI_EVAL_DYNAMIC_KATAKANA"
+    static let dynamicKatakanaIncludeTitleEnvKey = "SUMIFUJI_EVAL_DYNAMIC_KATAKANA_INCLUDE_TITLE"
+    static let dynamicKatakanaMinLengthEnvKey = "SUMIFUJI_EVAL_DYNAMIC_KATAKANA_MIN_LENGTH"
+    static let dynamicKatakanaValueEnvKey = "SUMIFUJI_EVAL_DYNAMIC_KATAKANA_VALUE"
+    static let modelPathEnvKey = "SUMIFUJI_EVAL_MODEL_PATH"
     static let defaultLatencyWarmupSkipCount = 3
 
     /// このテストファイルの位置（`Packages/IMECore/Tests/IMECoreTests/...`）からリポジトリルートを解決する。
@@ -344,7 +344,7 @@ enum EvalDatasetExporter {
     }
 
     /// 環境変数または既定パスからデータセット JSON の URL を解決する。
-    /// 優先順位: `KOTOTYPE_EVAL_DATASET` → `KOTOTYPE_EVAL_DATASET_PATH`（後方互換）→ 既定 `Scripts/eval/eval_dataset.json`。
+    /// 優先順位: `SUMIFUJI_EVAL_DATASET` → `SUMIFUJI_EVAL_DATASET_PATH`（後方互換）→ 既定 `Scripts/eval/eval_dataset.json`。
     static func resolveDatasetURL(
         environment: [String: String] = ProcessInfo.processInfo.environment,
         filePath: StaticString = #filePath,
@@ -382,7 +382,7 @@ enum EvalDatasetExporter {
         )
     }
 
-    /// 環境変数 `KOTOTYPE_EVAL_OUTPUT_PREFIX` を検証・正規化して返す。
+    /// 環境変数 `SUMIFUJI_EVAL_OUTPUT_PREFIX` を検証・正規化して返す。
     /// 未指定・空文字なら `nil`。パス区切り文字や `..` を含む場合はエラーを投げる。
     static func resolveOutputPrefix(
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -459,7 +459,7 @@ enum EvalDatasetExporter {
         return repoCandidate
     }
 
-    /// `KOTOTYPE_EVAL_MODES` と実行環境（Trait / モデル有無）から実行対象モードを決定する。
+    /// `SUMIFUJI_EVAL_MODES` と実行環境（Trait / モデル有無）から実行対象モードを決定する。
     /// - 未指定・空文字・`all` の場合：Zenzai 利用可能なら全 4 構成、不可なら `plain` / `reranker` のみ。
     /// - 個別指定の場合：重複を先出順で除去。Zenzai が必要なモードが含まれるのに利用不可ならエラーとする。
     static func resolveModes(
@@ -509,9 +509,9 @@ enum EvalDatasetExporter {
     }
 
     /// 環境変数から評価専用の Zenzai 推論オーバーライド設定を解決する。
-    /// - `KOTOTYPE_EVAL_RICH_CANDIDATES`: `1` / `true` → `true`、`0` / `false` → `false`、未指定時は `false`。
-    /// - `KOTOTYPE_EVAL_INFERENCE_LIMIT`: 正の整数指定で上書き、未指定時は `3`。
-    /// - `KOTOTYPE_EVAL_RIGHT_CONTEXT`: `1` / `true` → `true`、`0` / `false` → `false`、未指定時は `nil`（モデル別の本番既定判定へ委譲）。
+    /// - `SUMIFUJI_EVAL_RICH_CANDIDATES`: `1` / `true` → `true`、`0` / `false` → `false`、未指定時は `false`。
+    /// - `SUMIFUJI_EVAL_INFERENCE_LIMIT`: 正の整数指定で上書き、未指定時は `3`。
+    /// - `SUMIFUJI_EVAL_RIGHT_CONTEXT`: `1` / `true` → `true`、`0` / `false` → `false`、未指定時は `nil`（モデル別の本番既定判定へ委譲）。
     static func resolveZenzaiOverrides(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> EvalZenzaiOverrides {
@@ -560,7 +560,7 @@ enum EvalDatasetExporter {
         )
     }
 
-    /// 環境変数 `KOTOTYPE_EVAL_CLAUSE_RERANK` から文節自動リランク評価モードを解決する。
+    /// 環境変数 `SUMIFUJI_EVAL_CLAUSE_RERANK` から文節自動リランク評価モードを解決する。
     /// - 未指定・空白のみ: `.legacy`（従来の `convert` 経路）
     /// - `0` / `false`: `.clausesOff`（`convertWithClauses` + `NoOpClausePostProcessor`）
     /// - `1` / `true`: `.clausesOn`（`convertWithClauses` + `AutoRerankingClausePostProcessor`）
@@ -581,9 +581,9 @@ enum EvalDatasetExporter {
     }
 
     /// 環境変数から評価専用の自動文節リランカー詳細パラメータを解決する。
-    /// - `KOTOTYPE_EVAL_CLAUSE_RERANK_SCAN_MAX`: 1 以上の整数（未指定時は本番既定 2,000）
-    /// - `KOTOTYPE_EVAL_CLAUSE_RERANK_PROXIMITY_FLOOR`: `0.0...1.0` の浮動小数点数（未指定時は本番既定 0.50）
-    /// - `KOTOTYPE_EVAL_CLAUSE_RERANK_TWO_CHAR_PARTIAL_MIN_BOOST`: `0.0` 以上の浮動小数点数（未指定時は本番既定 2.2）
+    /// - `SUMIFUJI_EVAL_CLAUSE_RERANK_SCAN_MAX`: 1 以上の整数（未指定時は本番既定 2,000）
+    /// - `SUMIFUJI_EVAL_CLAUSE_RERANK_PROXIMITY_FLOOR`: `0.0...1.0` の浮動小数点数（未指定時は本番既定 0.50）
+    /// - `SUMIFUJI_EVAL_CLAUSE_RERANK_TWO_CHAR_PARTIAL_MIN_BOOST`: `0.0` 以上の浮動小数点数（未指定時は本番既定 2.2）
     static func resolveAutoRerankingConfiguration(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> AutoRerankingClausePostProcessorConfiguration {
@@ -669,10 +669,10 @@ enum EvalDatasetExporter {
     }
 
     /// 環境変数から評価専用の動的カタカナ辞書注入設定を解決する。
-    /// - `KOTOTYPE_EVAL_DYNAMIC_KATAKANA`: `1`/`true` → ON、`0`/`false` → OFF、未指定 → `.default`
-    /// - `KOTOTYPE_EVAL_DYNAMIC_KATAKANA_INCLUDE_TITLE`: `1`/`true` → `true`、`0`/`false` → `false`
-    /// - `KOTOTYPE_EVAL_DYNAMIC_KATAKANA_MIN_LENGTH`: `2`〜`20` の整数
-    /// - `KOTOTYPE_EVAL_DYNAMIC_KATAKANA_VALUE`: `-16.5`〜`0.0` の浮動小数点数
+    /// - `SUMIFUJI_EVAL_DYNAMIC_KATAKANA`: `1`/`true` → ON、`0`/`false` → OFF、未指定 → `.default`
+    /// - `SUMIFUJI_EVAL_DYNAMIC_KATAKANA_INCLUDE_TITLE`: `1`/`true` → `true`、`0`/`false` → `false`
+    /// - `SUMIFUJI_EVAL_DYNAMIC_KATAKANA_MIN_LENGTH`: `2`〜`20` の整数
+    /// - `SUMIFUJI_EVAL_DYNAMIC_KATAKANA_VALUE`: `-16.5`〜`0.0` の浮動小数点数
     static func resolveDynamicKatakanaConfiguration(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> DynamicKatakanaVocabularyConfiguration {
@@ -759,7 +759,7 @@ enum EvalDatasetExporter {
     }
 
     /// 評価用の GGUF モデル URL を解決する。
-    /// 優先順位: `KOTOTYPE_EVAL_MODEL_PATH` → `KOTOTYPE_ZENZAI_MODEL_PATH` → 既定探索（`ZenzaiModelLocator`）。
+    /// 優先順位: `SUMIFUJI_EVAL_MODEL_PATH` → `SUMIFUJI_ZENZAI_MODEL_PATH` → 既定探索（`ZenzaiModelLocator`）。
     /// 環境変数で明示指定されたパスが存在しない・読み取り不可の場合は、静かにフォールバックせず明確なエラーを送出する。
     static func resolveModelURL(
         environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -1114,7 +1114,7 @@ enum EvalDatasetExporter {
     /// 出力プレフィックスに応じたメトリクス JSON ファイル名を返す。
     static func metricsFileName(prefix: String?) -> String {
         guard let normalizedPrefix = normalizeOutputPrefix(prefix) else {
-            return "kototype_metrics.json"
+            return "sumifuji_metrics.json"
         }
         return "\(normalizedPrefix)metrics.json"
     }
@@ -1313,7 +1313,7 @@ enum EvalDatasetExporter {
 
 @Suite("評価データセット変換・エクスポートテスト（Scripts/eval/eval_dataset.json）")
 struct EvalDatasetExportTests {
-    /// エクスポート実行テストを有効にするか（`KOTOTYPE_EXPORT_EVAL=1` 指定時のみ）。
+    /// エクスポート実行テストを有効にするか（`SUMIFUJI_EXPORT_EVAL=1` 指定時のみ）。
     static var isExportEnabled: Bool {
         EvalDatasetExporter.isExportEnabled()
     }
@@ -1381,7 +1381,7 @@ struct EvalDatasetExportTests {
         #expect(richContext.isHistoryFallback == false)
     }
 
-    @Test("KOTOTYPE_EVAL_MODES の解決が利用可能環境と明示指定に応じて正しく分岐する")
+    @Test("SUMIFUJI_EVAL_MODES の解決が利用可能環境と明示指定に応じて正しく分岐する")
     func resolvesModesSafelyAcrossEnvironments() throws {
         // 未指定・all は利用可能環境に応じて全構成または非 Zenzai 構成のみを返す。
         let allWithZenzai = try EvalDatasetExporter.resolveModes(
@@ -1443,13 +1443,13 @@ struct EvalDatasetExportTests {
         }
     }
 
-    @Test("KOTOTYPE_EVAL_DATASET・出力プレフィックス・上書き防止ガードが仕様どおり動作する")
+    @Test("SUMIFUJI_EVAL_DATASET・出力プレフィックス・上書き防止ガードが仕様どおり動作する")
     func resolvesDatasetPathPrefixAndGuardsDefaultOutputs() throws {
         let repoRoot = EvalDatasetExporter.repositoryRootURL()
         let defaultDataset = EvalDatasetExporter.defaultDatasetURL()
         let defaultOutputDir = EvalDatasetExporter.defaultEvalDirectoryURL()
 
-        // 1. データセットパス解決：未指定 → デフォルト、KOTOTYPE_EVAL_DATASET 優先、旧キーフォールバック。
+        // 1. データセットパス解決：未指定 → デフォルト、SUMIFUJI_EVAL_DATASET 優先、旧キーフォールバック。
         #expect(EvalDatasetExporter.resolveDatasetURL(environment: [:]) == defaultDataset)
         #expect(
             EvalDatasetExporter.resolveDatasetURL(environment: [
@@ -1483,7 +1483,7 @@ struct EvalDatasetExportTests {
             EvalDatasetExporter.outputPrefixEnvKey: "wiki300-",
         ]) == "wiki300-")
 
-        #expect(EvalExportMode.hybrid.outputFileNames(prefix: nil) == ["kototype_hybrid.txt", "kototype.txt"])
+        #expect(EvalExportMode.hybrid.outputFileNames(prefix: nil) == ["sumifuji_hybrid.txt", "sumifuji.txt"])
         #expect(EvalExportMode.zenzai.outputFileNames(prefix: "wiki300") == ["wiki300_zenzai.txt"])
         #expect(EvalExportMode.hybrid.outputFileNames(prefix: "wiki300_") == ["wiki300_hybrid.txt"])
 
@@ -1610,10 +1610,10 @@ struct EvalDatasetExportTests {
         #expect(stub.recordedCalls[2].context.isSecureField == false)
         #expect(stub.recordedCalls[2].context.isHistoryFallback == false)
 
-        // 一時ディレクトリへ hybrid 出力（kototype_hybrid.txt + kototype.txt）と
+        // 一時ディレクトリへ hybrid 出力（sumifuji_hybrid.txt + sumifuji.txt）と
         // プレフィックス付き出力（wiki300_hybrid.txt のみ）の双方を検証する。
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("kototype-eval-export-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("sumifuji-eval-export-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let formatted = try EvalDatasetExporter.formatPredictionText(
@@ -1637,7 +1637,7 @@ struct EvalDatasetExportTests {
             #expect(readBackLines.last == "")
         }
 
-        // プレフィックス付き書き出しが既存の kototype_hybrid.txt / kototype.txt に影響しないことを確認する。
+        // プレフィックス付き書き出しが既存の sumifuji_hybrid.txt / sumifuji.txt に影響しないことを確認する。
         let prefixedURLs = try EvalDatasetExporter.writePredictionFiles(
             text: "別データ1\n別データ2\n別データ3\n",
             fileNames: EvalExportMode.hybrid.outputFileNames(prefix: "wiki300"),
@@ -1649,7 +1649,7 @@ struct EvalDatasetExportTests {
         #expect(try String(contentsOf: writtenURLs[1], encoding: .utf8) == "漢字1\n改行なし候補\nよみ3\n")
     }
 
-    @Test("KOTOTYPE_EVAL_RICH_CANDIDATES / INFERENCE_LIMIT / RIGHT_CONTEXT の解決・バリデーションが仕様どおり動作する")
+    @Test("SUMIFUJI_EVAL_RICH_CANDIDATES / INFERENCE_LIMIT / RIGHT_CONTEXT の解決・バリデーションが仕様どおり動作する")
     func resolvesZenzaiOverridesSafely() throws {
         // 未指定・空白は本番既定値へ委譲（false, 3, nil＝モデル別自動判定）。
         #expect(try EvalDatasetExporter.resolveZenzaiOverrides(environment: [:]) == .default)
@@ -1781,10 +1781,10 @@ struct EvalDatasetExportTests {
         }
     }
 
-    @Test("KOTOTYPE_EVAL_MODEL_PATH の優先解決・存在チェック・不正パスエラーが仕様どおり動作する")
+    @Test("SUMIFUJI_EVAL_MODEL_PATH の優先解決・存在チェック・不正パスエラーが仕様どおり動作する")
     func resolvesModelPathOverrideAndRejectsMissingPaths() throws {
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("kototype-eval-model-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("sumifuji-eval-model-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -1793,14 +1793,14 @@ struct EvalDatasetExportTests {
         try Data("mock-v3.2".utf8).write(to: primaryModelURL)
         try Data("mock-v3.1".utf8).write(to: fallbackModelURL)
 
-        // 1. KOTOTYPE_EVAL_MODEL_PATH が KOTOTYPE_ZENZAI_MODEL_PATH より優先される。
+        // 1. SUMIFUJI_EVAL_MODEL_PATH が SUMIFUJI_ZENZAI_MODEL_PATH より優先される。
         let resolvedEval = try EvalDatasetExporter.resolveModelURL(environment: [
             EvalDatasetExporter.modelPathEnvKey: primaryModelURL.path,
             ZenzaiModelLocator.environmentVariableName: fallbackModelURL.path,
         ])
         #expect(resolvedEval == primaryModelURL)
 
-        // 2. KOTOTYPE_EVAL_MODEL_PATH 未指定時は KOTOTYPE_ZENZAI_MODEL_PATH が使われる。
+        // 2. SUMIFUJI_EVAL_MODEL_PATH 未指定時は SUMIFUJI_ZENZAI_MODEL_PATH が使われる。
         let resolvedZenzaiEnv = try EvalDatasetExporter.resolveModelURL(environment: [
             ZenzaiModelLocator.environmentVariableName: fallbackModelURL.path,
         ])
@@ -1986,7 +1986,7 @@ struct EvalDatasetExportTests {
 
         // 軽量 JSON 出力とサマリー出力に本文・タイトル・読み・期待値・個人パスが一切含まれないこと。
         let mockFullModelURL = URL(
-            fileURLWithPath: "/Users/secret-user/Library/Application Support/KotoType/Models/zenz-v3.2-small-Q5_K_M.gguf"
+            fileURLWithPath: "/Users/secret-user/Library/Application Support/SumiFuji/Models/zenz-v3.2-small-Q5_K_M.gguf"
         )
         let report = EvalMetricsReport(
             datasetCaseCount: entries.count,
@@ -1999,7 +1999,7 @@ struct EvalDatasetExportTests {
             modes: [m]
         )
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("kototype-eval-metrics-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("sumifuji-eval-metrics-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let metricsURL = try EvalDatasetExporter.writeMetricsReport(
@@ -2008,7 +2008,7 @@ struct EvalDatasetExportTests {
             outputDirectoryURL: tempDir
         )
         #expect(metricsURL.lastPathComponent == "step2a_metrics.json")
-        #expect(EvalDatasetExporter.metricsFileName(prefix: nil) == "kototype_metrics.json")
+        #expect(EvalDatasetExporter.metricsFileName(prefix: nil) == "sumifuji_metrics.json")
 
         let jsonString = try String(contentsOf: metricsURL, encoding: .utf8)
         let decoded = try JSONDecoder().decode(EvalMetricsReport.self, from: Data(jsonString.utf8))
@@ -2086,7 +2086,7 @@ struct EvalDatasetExportTests {
         }
     }
 
-    // MARK: - 環境変数 KOTOTYPE_EXPORT_EVAL=1 指定時のみ実行されるファイルエクスポート
+    // MARK: - 環境変数 SUMIFUJI_EXPORT_EVAL=1 指定時のみ実行されるファイルエクスポート
 
     @Test(
         "eval_dataset.json 全問を各構成で自動変換し score_ime.py 用テキストを書き出す",

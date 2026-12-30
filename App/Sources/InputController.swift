@@ -2,11 +2,11 @@ import AppKit
 import Carbon
 import IMECore
 import InputMethodKit
-import KotoTypeStorage
+import SumiFujiStorage
 
 /// `InputMethodKit` と `IMECore` を橋渡しする薄い入力コントローラ。
 /// 変換エンジン自体は直接扱わず、必ず `RuntimeServices`（`ClauseAwareConverter` プロトコル）経由で呼び出す。
-@objc(KotoTypeInputController)
+@objc(SumiFujiInputController)
 final class InputController: IMKInputController {
     /// バックグラウンドの `isCancelled` からも安全に参照できる世代カウンタ。
     private final class GenerationCounter: @unchecked Sendable {
@@ -47,9 +47,9 @@ final class InputController: IMKInputController {
     }
 
     override func menu() -> NSMenu? {
-        let menu = NSMenu(title: "KotoType")
+        let menu = NSMenu(title: "SumiFuji")
         let settingsItem = NSMenuItem(
-            title: "KotoType 設定…",
+            title: "SumiFuji 設定…",
             action: #selector(openSettings(_:)),
             keyEquivalent: ""
         )

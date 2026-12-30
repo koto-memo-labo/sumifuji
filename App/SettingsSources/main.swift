@@ -1,9 +1,9 @@
 import AppKit
 import Foundation
-import KotoTypeStorage
+import SumiFujiStorage
 import SwiftUI
 
-/// 別プロセス設定アプリ（`KotoTypeSettings.app`）のアプリケーションデリゲート。
+/// 別プロセス設定アプリ（`SumiFujiSettings.app`）のアプリケーションデリゲート。
 /// - 通常アプリ（Dock 表示・`Cmd+W` / `Cmd+Q` 対応）として動作し、ウィンドウを閉じた時点で即終了して常駐メモリ 0 を維持する。
 /// - 起動中に再度開かれた場合は重複起動せず既存ウィンドウを最前面化する。
 @MainActor
@@ -15,16 +15,16 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
     private var launchIntentFetchGeneration: UInt64 = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // 二重起動防止: すでに別の KotoTypeSettings プロセスが起動している場合は既存側を前面化して即終了する。
+        // 二重起動防止: すでに別の SumiFujiSettings プロセスが起動している場合は既存側を前面化して即終了する。
         let currentPID = ProcessInfo.processInfo.processIdentifier
         let existingInstances = NSRunningApplication
-            .runningApplications(withBundleIdentifier: KotoTypeIPCConstants.settingsAppBundleIdentifier)
+            .runningApplications(withBundleIdentifier: SumiFujiIPCConstants.settingsAppBundleIdentifier)
             .filter { $0.processIdentifier != currentPID && !$0.isTerminated }
 
         if let existing = existingInstances.first {
             existing.activate(options: [])
             DistributedNotificationCenter.default().postNotificationName(
-                KotoTypeIPCConstants.openSettingsWindowNotification,
+                SumiFujiIPCConstants.openSettingsWindowNotification,
                 object: nil,
                 userInfo: nil,
                 deliverImmediately: true
@@ -67,7 +67,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
             rootView: SettingsRootView(viewModel: viewModel)
         )
         let window = NSWindow(contentViewController: hostingController)
-        window.title = "KotoType 設定"
+        window.title = "SumiFuji 設定"
         window.setContentSize(NSSize(width: 900, height: 660))
         window.minSize = NSSize(width: 780, height: 560)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
@@ -91,7 +91,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
 
     private func registerLifecycleObservers() {
         openWindowObserver = DistributedNotificationCenter.default().addObserver(
-            forName: KotoTypeIPCConstants.openSettingsWindowNotification,
+            forName: SumiFujiIPCConstants.openSettingsWindowNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
@@ -143,7 +143,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(
-            withTitle: "KotoType 設定を終了",
+            withTitle: "SumiFuji 設定を終了",
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         )

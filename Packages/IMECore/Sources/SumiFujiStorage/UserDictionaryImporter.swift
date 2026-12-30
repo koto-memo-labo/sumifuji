@@ -5,7 +5,7 @@ import Foundation
 public enum UserDictionaryImportFormat: Equatable, Hashable, Sendable {
     case googleJapaneseInput
     case microsoftIME
-    case kotoTypeOrMacOSText
+    case sumiFujiOrMacOSText
     case genericTSV
     case macOSUserDictionaryPlist
 
@@ -16,8 +16,8 @@ public enum UserDictionaryImportFormat: Equatable, Hashable, Sendable {
             return "Google 日本語入力 / Mozc 辞書 (TSV)"
         case .microsoftIME:
             return "Microsoft IME 辞書 (TSV)"
-        case .kotoTypeOrMacOSText:
-            return "KotoType / macOS テキスト辞書 (TSV)"
+        case .sumiFujiOrMacOSText:
+            return "SumiFuji / macOS テキスト辞書 (TSV)"
         case .genericTSV:
             return "TSV テキスト辞書"
         case .macOSUserDictionaryPlist:
@@ -30,7 +30,7 @@ public enum UserDictionaryImportFormat: Equatable, Hashable, Sendable {
         switch self {
         case .macOSUserDictionaryPlist:
             return false
-        case .googleJapaneseInput, .microsoftIME, .kotoTypeOrMacOSText, .genericTSV:
+        case .googleJapaneseInput, .microsoftIME, .sumiFujiOrMacOSText, .genericTSV:
             return true
         }
     }
@@ -114,7 +114,7 @@ public enum UserDictionaryImportPartOfSpeechResolution: Equatable, Sendable {
     case excluded
 }
 
-/// Google 日本語入力 (Mozc)・Microsoft IME・macOS テキスト辞書・KotoType の品詞名を
+/// Google 日本語入力 (Mozc)・Microsoft IME・macOS テキスト辞書・SumiFuji の品詞名を
 /// `UserDictionaryPartOfSpeech` へマッピングする純粋マッパー。
 public enum UserDictionaryImportPartOfSpeechMapper {
     private static let mappingTable: [String: UserDictionaryPartOfSpeech] = [
@@ -312,7 +312,7 @@ public struct UserDictionaryImportPlan: Equatable, Sendable {
     }
 }
 
-/// 他 IME 辞書（Google 日本語入力 / Microsoft IME / macOS テキスト辞書 / KotoType TSV / macOS `.plist`）の
+/// 他 IME 辞書（Google 日本語入力 / Microsoft IME / macOS テキスト辞書 / SumiFuji TSV / macOS `.plist`）の
 /// 読み取り専用自動判別パーサおよび非破壊マージ計画ビルダー。
 public enum UserDictionaryImporter {
     /// インポート元ファイルの最大サイズ上限（8 MB）。
@@ -777,7 +777,7 @@ public enum UserDictionaryImporter {
             || encoding == .shiftJIS {
             detectedFormat = .microsoftIME
         } else if hasHashComment {
-            detectedFormat = .kotoTypeOrMacOSText
+            detectedFormat = .sumiFujiOrMacOSText
         } else if hasMSIMEPOS {
             detectedFormat = .microsoftIME
         } else if hasMozcPOS || hasExplicitPOSColumn {

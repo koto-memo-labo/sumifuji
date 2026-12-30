@@ -1,4 +1,4 @@
-import KotoTypeStorage
+import SumiFujiStorage
 import Testing
 @testable import IMECore
 

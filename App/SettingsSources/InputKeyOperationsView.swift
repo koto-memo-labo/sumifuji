@@ -1,4 +1,4 @@
-import KotoTypeStorage
+import SumiFujiStorage
 import SwiftUI
 
 /// 「入力・キー操作」カテゴリの右ペインビュー。

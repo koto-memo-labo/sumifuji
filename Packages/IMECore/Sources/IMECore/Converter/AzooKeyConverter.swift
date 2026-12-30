@@ -1,6 +1,6 @@
 import Foundation
 import KanaKanjiConverterModuleWithDefaultDictionary
-import KotoTypeStorage
+import SumiFujiStorage
 
 /// `AzooKeyKanaKanjiConverter`（デフォルト辞書付き）をラップする変換アダプタ。
 /// オプションで `ZenzaiConfiguration` を注入でき、モデル未配置や読み込み失敗時は通常の辞書変換へ安全にフォールバックする。
@@ -74,7 +74,7 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             preloadDictionary: preloadDictionary,
             experimentalZenzaiPredictiveInput: false,
             typoCorrectionMode: .disabled,
-            metadata: .init(versionString: "KotoType")
+            metadata: .init(versionString: "SumiFuji")
         )
         // 単文節軽量辞書ルックアップ専用オプション：
         // 特殊候補プロバイダ（日付・時刻・メール・Unicode・バージョン・数値）を空配列で明示停止し、
@@ -98,7 +98,7 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             preloadDictionary: preloadDictionary,
             experimentalZenzaiPredictiveInput: false,
             typoCorrectionMode: .disabled,
-            metadata: .init(versionString: "KotoType")
+            metadata: .init(versionString: "SumiFuji")
         )
     }
 

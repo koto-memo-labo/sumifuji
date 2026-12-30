@@ -92,17 +92,17 @@ struct ContextRerankingConverterTests {
 
     @Test("ウィンドウタイトルに既出の技術用語・プロジェクト名が1位へ昇格する")
     func promotesCandidateAppearingInWindowTitle() {
-        let base = MockConverter(texts: ["ことたいぷ", "KotoType", "琴タイプ"], reading: "ことたいぷ")
+        let base = MockConverter(texts: ["すみふじ", "SumiFuji", "墨富士"], reading: "すみふじ")
         let reranker = ContextRerankingConverter(base: base)
 
         let context = InputContext(
             appName: "Google Chrome",
             bundleIdentifier: "com.google.Chrome",
-            windowTitle: "KotoType - GitHub Issues"
+            windowTitle: "SumiFuji - GitHub Issues"
         )
-        let result = reranker.convert(reading: "ことたいぷ", context: context)
+        let result = reranker.convert(reading: "すみふじ", context: context)
 
-        #expect(result.first?.text == "KotoType")
+        #expect(result.first?.text == "SumiFuji")
     }
 
     @Test("ASCII 語の照合では単語境界を尊重し他語の部分一致で誤昇格しない")

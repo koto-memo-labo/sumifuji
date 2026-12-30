@@ -52,7 +52,7 @@ struct LongformEvalSentence: Codable, Equatable, Sendable {
 enum LongformConditionID: String, CaseIterable, Codable, Sendable {
     /// 条件 A: 文脈なし・リランカー OFF
     case condANoContext = "cond_a_no_context"
-    /// 条件 B: 連続文脈あり・リランカー OFF（現在の KotoType 既定）
+    /// 条件 B: 連続文脈あり・リランカー OFF（現在の SumiFuji 既定）
     case condBContextOff = "cond_b_context_off"
     /// 条件 C: 連続文脈あり・リランカー ON（AutoRerankingClausePostProcessor）
     case condCContextOn = "cond_c_context_on"
@@ -282,7 +282,7 @@ enum LongformEvalError: Error, Equatable, CustomStringConvertible, Sendable {
     var description: String {
         switch self {
         case .invalidHistoryMaxSpecification(let raw):
-            return "KOTOTYPE_LONGFORM_HISTORY_MAX の指定が不正です: \"\(raw)\"（1 以上の正の整数を指定してください）"
+            return "SUMIFUJI_LONGFORM_HISTORY_MAX の指定が不正です: \"\(raw)\"（1 以上の正の整数を指定してください）"
         case .zenzaiUnavailable(let isCompiled, let hasModel):
             return "Zenzai を利用できません（isCompiled=\(isCompiled), hasModel=\(hasModel)）。--traits Zenzai と GGUF モデル配置を確認してください。"
         case .zenzaiWarmupFailed(let modelFileName):
@@ -294,11 +294,11 @@ enum LongformEvalError: Error, Equatable, CustomStringConvertible, Sendable {
 }
 
 enum LongformEvalRunner {
-    static let runEnabledEnvKey = "KOTOTYPE_RUN_LONGFORM_EVAL"
-    static let ablationEnabledEnvKey = "KOTOTYPE_RUN_LONGFORM_ABLATION"
-    static let datasetEnvKey = "KOTOTYPE_LONGFORM_DATASET"
-    static let outputDirEnvKey = "KOTOTYPE_LONGFORM_OUTPUT_DIR"
-    static let historyMaxEnvKey = "KOTOTYPE_LONGFORM_HISTORY_MAX"
+    static let runEnabledEnvKey = "SUMIFUJI_RUN_LONGFORM_EVAL"
+    static let ablationEnabledEnvKey = "SUMIFUJI_RUN_LONGFORM_ABLATION"
+    static let datasetEnvKey = "SUMIFUJI_LONGFORM_DATASET"
+    static let outputDirEnvKey = "SUMIFUJI_LONGFORM_OUTPUT_DIR"
+    static let historyMaxEnvKey = "SUMIFUJI_LONGFORM_HISTORY_MAX"
 
     static func resolveHistoryMaxCharacters(
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -1199,7 +1199,7 @@ struct LongformEvalBenchmarkTests {
         )
     }
 
-    @Test("KOTOTYPE_LONGFORM_HISTORY_MAX 環境変数の解決と異常値バリデーションが正しく動作する")
+    @Test("SUMIFUJI_LONGFORM_HISTORY_MAX 環境変数の解決と異常値バリデーションが正しく動作する")
     func resolvesHistoryMaxCharactersFromEnvironment() throws {
         #expect(try LongformEvalRunner.resolveHistoryMaxCharacters(environment: [:]) == 2_000)
         #expect(
@@ -1229,7 +1229,7 @@ struct LongformEvalBenchmarkTests {
         }
     }
 
-    // MARK: - 環境変数 KOTOTYPE_RUN_LONGFORM_EVAL=1 指定時のみ実行される実推論ベンチマーク
+    // MARK: - 環境変数 SUMIFUJI_RUN_LONGFORM_EVAL=1 指定時のみ実行される実推論ベンチマーク
 
     @Test(
         "連続長文データセットで条件 A / B / C を実測し結果 JSON と Oracle 診断を書き出す",

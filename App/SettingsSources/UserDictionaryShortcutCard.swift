@@ -1,10 +1,10 @@
 import AppKit
-import KotoTypeStorage
+import SumiFujiStorage
 import SwiftUI
 
 /// ローカルキーモニターを用いて設定画面内のキーバインド入力を安全に記録するコントローラ。
 /// - 記録開始時に現在ウィンドウの First Responder を解除し、かつローカルモニターで `.keyDown` を消費するため、
-///   記録中に `KotoType` IME 本体が反応しない。
+///   記録中に `SumiFuji` IME 本体が反応しない。
 /// - 記録完了・`Esc` キャンセル・画面遷移・非アクティブ化・ウィンドウ閉鎖時にモニターを確実に解除する。
 @MainActor
 final class ShortcutKeyRecorder: ObservableObject {
@@ -46,7 +46,7 @@ final class ShortcutKeyRecorder: ObservableObject {
     ) {
         stopRecording()
 
-        // TextField の field editor（IME コンテキスト）からフォーカスを外し、KotoType 本体の干渉を遮断する。
+        // TextField の field editor（IME コンテキスト）からフォーカスを外し、SumiFuji 本体の干渉を遮断する。
         NSApp.keyWindow?.makeFirstResponder(nil)
         isRecording = true
 

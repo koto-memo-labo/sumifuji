@@ -32,8 +32,8 @@ struct ContextPrivacyView: View {
 
     private var accessibilityPermissionCard: some View {
         SettingsCard(
-            title: "アクセシビリティ権限（KotoType 本体）",
-            subtitle: "設定アプリ自身ではなく、KotoType 本体の権限状態を表示します。"
+            title: "アクセシビリティ権限（SumiFuji 本体）",
+            subtitle: "設定アプリ自身ではなく、SumiFuji 本体の権限状態を表示します。"
         ) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
@@ -45,7 +45,7 @@ struct ContextPrivacyView: View {
                     .font(.system(size: 14))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                    .help("KotoType 本体のアクセシビリティ権限状態を再確認")
+                    .help("SumiFuji 本体のアクセシビリティ権限状態を再確認")
 
                     Button("システム設定を開く") {
                         viewModel.openAccessibilitySystemSettings()
@@ -120,20 +120,20 @@ struct ContextPrivacyView: View {
             HStack(spacing: 6) {
                 ProgressView()
                     .controlSize(.small)
-                Text("KotoType 本体の状態を確認中…")
+                Text("SumiFuji 本体の状態を確認中…")
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
             }
         case .trusted:
-            Label("許可済み（KotoType 本体）", systemImage: "checkmark.circle.fill")
+            Label("許可済み（SumiFuji 本体）", systemImage: "checkmark.circle.fill")
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(.green)
         case .notTrusted:
-            Label("未許可（KotoType 本体）", systemImage: "exclamationmark.circle.fill")
+            Label("未許可（SumiFuji 本体）", systemImage: "exclamationmark.circle.fill")
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(.orange)
         case .imeNotRunning:
-            Label("KotoType 本体が未起動のため確認できません", systemImage: "info.circle")
+            Label("SumiFuji 本体が未起動のため確認できません", systemImage: "info.circle")
                 .font(.system(size: 14))
                 .foregroundStyle(.secondary)
         }
@@ -156,7 +156,7 @@ struct ContextPrivacyView: View {
                 )
                 privacyBullet(
                     icon: "folder",
-                    text: "ディスクへ保存されるのは ~/Library/Application Support/KotoType/ 配下の user_dictionary.tsv・romaji_custom.tsv・settings.json のみです。"
+                    text: "ディスクへ保存されるのは ~/Library/Application Support/SumiFuji/ 配下の user_dictionary.tsv・romaji_custom.tsv・settings.json のみです。"
                 )
             }
         }

@@ -1,5 +1,5 @@
 import Foundation
-import KotoTypeStorage
+import SumiFujiStorage
 import Testing
 @testable import IMECore
 
@@ -133,8 +133,8 @@ struct UserDictionaryConverterTests {
     @Test("ユーザー辞書語が通常変換・単文節初回変換・reconvertClause・軽量辞書ルックアップの全経路へ反映される")
     func injectsUserDictionaryAcrossAllConversionPaths() throws {
         let entries = [
-            try makeEntry(reading: "ことたいぷ", word: "KotoType", partOfSpeech: .properNoun),
-            try makeEntry(reading: "ことたいぷ", word: "琴タイプ", partOfSpeech: .noun),
+            try makeEntry(reading: "すみふじ", word: "SumiFuji", partOfSpeech: .properNoun),
+            try makeEntry(reading: "すみふじ", word: "墨富士", partOfSpeech: .noun),
             try makeEntry(reading: "みどりやま", word: "緑山製作所", partOfSpeech: .organization),
             try makeEntry(reading: "てすとさへん", word: "検証配備", partOfSpeech: .sahenNoun),
         ]
@@ -142,28 +142,28 @@ struct UserDictionaryConverterTests {
         let converter = AzooKeyConverter(userDictionaryProvider: provider)
 
         // 1. 通常変換（同一読み・複数単語は登録順で先頭に並ぶ）
-        let fullCandidates = converter.convert(reading: "ことたいぷ", context: .empty).map(\.text)
-        #expect(fullCandidates.first == "KotoType")
-        #expect(fullCandidates.count >= 2 && fullCandidates[1] == "琴タイプ")
+        let fullCandidates = converter.convert(reading: "すみふじ", context: .empty).map(\.text)
+        #expect(fullCandidates.first == "SumiFuji")
+        #expect(fullCandidates.count >= 2 && fullCandidates[1] == "墨富士")
 
         // 2. 単文節初回変換（convertWithClauses：fullCandidates と clauses[0] の 1 位が一致）
-        let initialSingle = converter.convertWithClauses(segments: [.kana("ことたいぷ")], context: .empty)
+        let initialSingle = converter.convertWithClauses(segments: [.kana("すみふじ")], context: .empty)
         #expect(initialSingle.clauses.count == 1)
-        #expect(initialSingle.clauses[0].surface == "KotoType")
-        #expect(initialSingle.fullCandidates.first?.text == "KotoType")
+        #expect(initialSingle.clauses[0].surface == "SumiFuji")
+        #expect(initialSingle.fullCandidates.first?.text == "SumiFuji")
         let singleClauseTexts = initialSingle.clauses[0].candidates.map(\.text)
-        #expect(singleClauseTexts.first == "KotoType")
-        #expect(singleClauseTexts.contains("琴タイプ"))
+        #expect(singleClauseTexts.first == "SumiFuji")
+        #expect(singleClauseTexts.contains("墨富士"))
 
         // 3. 複文節変換内での部分一致注入
         let multiSentence = converter.convertWithClauses(
-            segments: [.kana("ことたいぷをつかう")],
+            segments: [.kana("すみふじをつかう")],
             context: .empty
         )
         let joinedPrimary = multiSentence.clauses.map(\.surface).joined()
         let fullJoinedCandidates = multiSentence.fullCandidates.map(\.text)
         #expect(
-            joinedPrimary.contains("KotoType") || fullJoinedCandidates.contains { $0.contains("KotoType") }
+            joinedPrimary.contains("SumiFuji") || fullJoinedCandidates.contains { $0.contains("SumiFuji") }
         )
 
         // 4. reconvertClause
@@ -208,7 +208,7 @@ struct UserDictionaryConverterTests {
     @Test("InputContext.secure 時はユーザー辞書のラティス注入・完全一致補完・軽量ルックアップすべてを完全バイパスする")
     func bypassesUserDictionaryCompletelyInSecureField() throws {
         let entries = [
-            try makeEntry(reading: "ことたいぷ", word: "KotoType", partOfSpeech: .properNoun),
+            try makeEntry(reading: "すみふじ", word: "SumiFuji", partOfSpeech: .properNoun),
             try makeEntry(reading: "きょう", word: "京東独自語", partOfSpeech: .properNoun),
             try makeEntry(reading: "みるはると", word: "海晴斗", partOfSpeech: .givenName),
         ]
@@ -221,16 +221,16 @@ struct UserDictionaryConverterTests {
         )
 
         // 念のため通常欄では確実に登録語が 1 位に出る前提を確認。
-        #expect(userDictConverter.convert(reading: "ことたいぷ", context: .empty).first?.text == "KotoType")
+        #expect(userDictConverter.convert(reading: "すみふじ", context: .empty).first?.text == "SumiFuji")
         #expect(userDictConverter.convert(reading: "みるはると", context: .empty).first?.text == "海晴斗")
 
-        for reading in ["ことたいぷ", "きょう", "みるはると"] {
+        for reading in ["すみふじ", "きょう", "みるはると"] {
             let plainFull = plainConverter.convert(reading: reading, context: .empty)
             let secureFull = userDictConverter.convert(reading: reading, context: .secure)
             let secureHybrid = hybridWithUserDict.convert(reading: reading, context: .secure)
             #expect(secureFull == plainFull)
             #expect(secureHybrid == plainFull)
-            #expect(!secureFull.map(\.text).contains("KotoType"))
+            #expect(!secureFull.map(\.text).contains("SumiFuji"))
             #expect(!secureFull.map(\.text).contains("京東独自語"))
             #expect(!secureFull.map(\.text).contains("海晴斗"))
 
@@ -248,15 +248,15 @@ struct UserDictionaryConverterTests {
         }
 
         // buildCombinedDynamicElements 自体も secure 時は空。
-        #expect(userDictConverter.buildCombinedDynamicElements(for: "ことたいぷ", context: .secure).isEmpty)
+        #expect(userDictConverter.buildCombinedDynamicElements(for: "すみふじ", context: .secure).isEmpty)
 
         // 内部軽量辞書ルックアップの allowUserDictionary: false でもユーザー辞書語は一切混入しない。
         let secureLookup = userDictConverter.lookupDictionaryCandidatesWithMorphemesInternal(
-            reading: "ことたいぷ",
+            reading: "すみふじ",
             maxCount: 10,
             allowUserDictionary: false
         )
-        #expect(!secureLookup.map(\.text).contains("KotoType"))
+        #expect(!secureLookup.map(\.text).contains("SumiFuji"))
     }
 
     // MARK: - 単体完全一致 1 位優先・同一読み文脈協調・複文節／混在の日常語非干渉（Plain）
@@ -295,8 +295,8 @@ struct UserDictionaryConverterTests {
     @Test("同一読み複数登録時は文脈なしで登録順 1 位、前文脈に 2 語目が出現するとリランカーで 2 語目が 1 位になる")
     func cooperatesBetweenExactPriorityAndContextRerankerForMultipleEntries() throws {
         let entries = [
-            try makeEntry(reading: "ことたいぷ", word: "KotoType", partOfSpeech: .properNoun),
-            try makeEntry(reading: "ことたいぷ", word: "琴タイプ", partOfSpeech: .noun),
+            try makeEntry(reading: "すみふじ", word: "SumiFuji", partOfSpeech: .properNoun),
+            try makeEntry(reading: "すみふじ", word: "墨富士", partOfSpeech: .noun),
         ]
         let provider = StaticUserDictionaryProvider(entries: entries)
         let base = AzooKeyConverter(userDictionaryProvider: provider)
@@ -305,24 +305,24 @@ struct UserDictionaryConverterTests {
             clausePostProcessor: AutoRerankingClausePostProcessor()
         )
 
-        // 文脈なし時は登録順 1 位の KotoType が先頭、2 位に琴タイプ。
-        let noContext = hybrid.convertWithClauses(segments: [.kana("ことたいぷ")], context: .empty)
+        // 文脈なし時は登録順 1 位の SumiFuji が先頭、2 位に墨富士。
+        let noContext = hybrid.convertWithClauses(segments: [.kana("すみふじ")], context: .empty)
         #expect(noContext.clauses.count == 1)
-        #expect(noContext.clauses[0].surface == "KotoType")
-        #expect(noContext.fullCandidates.first?.text == "KotoType")
-        #expect(noContext.clauses[0].candidates.count >= 2 && noContext.clauses[0].candidates[1].text == "琴タイプ")
+        #expect(noContext.clauses[0].surface == "SumiFuji")
+        #expect(noContext.fullCandidates.first?.text == "SumiFuji")
+        #expect(noContext.clauses[0].candidates.count >= 2 && noContext.clauses[0].candidates[1].text == "墨富士")
 
-        // 前文脈に 2 語目の「琴タイプ」が出現する場合は文脈リランカーが 2 語目を 1 位へ昇格する。
-        let secondContext = InputContext(precedingText: "和楽器の琴タイプについて調査している。")
-        let contextual = hybrid.convertWithClauses(segments: [.kana("ことたいぷ")], context: secondContext)
+        // 前文脈に 2 語目の「墨富士」が出現する場合は文脈リランカーが 2 語目を 1 位へ昇格する。
+        let secondContext = InputContext(precedingText: "和楽器の墨富士について調査している。")
+        let contextual = hybrid.convertWithClauses(segments: [.kana("すみふじ")], context: secondContext)
         #expect(contextual.clauses.count == 1)
-        #expect(contextual.clauses[0].surface == "琴タイプ")
-        #expect(contextual.fullCandidates.first?.text == "琴タイプ")
-        #expect(contextual.clauses[0].candidates.contains { $0.text == "KotoType" })
+        #expect(contextual.clauses[0].surface == "墨富士")
+        #expect(contextual.fullCandidates.first?.text == "墨富士")
+        #expect(contextual.clauses[0].candidates.contains { $0.text == "SumiFuji" })
 
-        let reconvertedContextual = hybrid.reconvertClause(reading: "ことたいぷ", context: secondContext)
-        #expect(reconvertedContextual.first?.text == "琴タイプ")
-        #expect(reconvertedContextual.contains { $0.text == "KotoType" })
+        let reconvertedContextual = hybrid.reconvertClause(reading: "すみふじ", context: secondContext)
+        #expect(reconvertedContextual.first?.text == "墨富士")
+        #expect(reconvertedContextual.contains { $0.text == "SumiFuji" })
     }
 
     @Test("単体完全一致ではユーザー辞書語を 1 位にしつつ、元の日常語を 2 位以降に保ち、複文節・混在入力では日常語 1 位を壊さない（Plain）")
@@ -398,17 +398,17 @@ struct UserDictionaryConverterTests {
             modelURLResolver: { nil }
         )
 
-        let before = coordinator.convert(reading: "ことたいぷ", context: .empty).map(\.text)
-        #expect(!before.contains("KotoType"))
+        let before = coordinator.convert(reading: "すみふじ", context: .empty).map(\.text)
+        #expect(!before.contains("SumiFuji"))
 
         // プロバイダを更新すると再構築なしで即時反映される。
-        provider.replace(entries: [try makeEntry(reading: "ことたいぷ", word: "KotoType")])
-        let after = coordinator.convert(reading: "ことたいぷ", context: .empty).map(\.text)
-        #expect(after.contains("KotoType"))
+        provider.replace(entries: [try makeEntry(reading: "すみふじ", word: "SumiFuji")])
+        let after = coordinator.convert(reading: "すみふじ", context: .empty).map(\.text)
+        #expect(after.contains("SumiFuji"))
 
         // 機密入力欄では依然としてバイパスされる。
-        let secureAfter = coordinator.convert(reading: "ことたいぷ", context: .secure).map(\.text)
-        #expect(!secureAfter.contains("KotoType"))
+        let secureAfter = coordinator.convert(reading: "すみふじ", context: .secure).map(\.text)
+        #expect(!secureAfter.contains("SumiFuji"))
     }
 
     // MARK: - Zenzai 有効時の実テスト（単体完全一致 1 位優先・複文節日常語非干渉・文脈併用・機密遮断）
@@ -433,8 +433,8 @@ struct UserDictionaryConverterTests {
         var entries = try dailyCases.map {
             try makeEntry(reading: $0.reading, word: $0.userWord, partOfSpeech: .properNoun)
         }
-        entries.append(try makeEntry(reading: "ことたいぷ", word: "KotoType", partOfSpeech: .properNoun))
-        entries.append(try makeEntry(reading: "ことたいぷ", word: "琴タイプ", partOfSpeech: .noun))
+        entries.append(try makeEntry(reading: "すみふじ", word: "SumiFuji", partOfSpeech: .properNoun))
+        entries.append(try makeEntry(reading: "すみふじ", word: "墨富士", partOfSpeech: .noun))
         entries.append(try makeEntry(reading: "みるはると", word: "海晴斗", partOfSpeech: .givenName))
         entries.append(try makeEntry(reading: "そらみつき", word: "空光希", partOfSpeech: .givenName))
 
@@ -536,20 +536,20 @@ struct UserDictionaryConverterTests {
         // 2. 同一読み複数登録＋文脈あり時は Hybrid リランカーで文脈一致した登録語へ自然に切り替わること。
         zenzaiConverter.purgeZenzaiMemoizationCache()
         let contextualFirst = hybridConverter.convertWithClauses(
-            segments: [.kana("ことたいぷ")],
-            context: InputContext(precedingText: "これからKotoTypeの設定を確認します。")
+            segments: [.kana("すみふじ")],
+            context: InputContext(precedingText: "これからSumiFujiの設定を確認します。")
         )
-        #expect(contextualFirst.clauses.first?.surface == "KotoType")
+        #expect(contextualFirst.clauses.first?.surface == "SumiFuji")
 
         zenzaiConverter.purgeZenzaiMemoizationCache()
         let contextualSecond = hybridConverter.convertWithClauses(
-            segments: [.kana("ことたいぷ")],
-            context: InputContext(precedingText: "和楽器の琴タイプについて確認します。")
+            segments: [.kana("すみふじ")],
+            context: InputContext(precedingText: "和楽器の墨富士について確認します。")
         )
-        #expect(contextualSecond.clauses.first?.surface == "琴タイプ")
+        #expect(contextualSecond.clauses.first?.surface == "墨富士")
 
         // 3. 機密入力欄では実 Zenzai + ユーザー辞書でも Plain と完全一致すること。
-        for reading in ["ことたいぷ", "きょう", "みるはると"] {
+        for reading in ["すみふじ", "きょう", "みるはると"] {
             let plain = plainConverter.convertWithClauses(segments: [.kana(reading)], context: .empty)
             let secureHybrid = hybridConverter.convertWithClauses(segments: [.kana(reading)], context: .secure)
             #expect(secureHybrid == plain)

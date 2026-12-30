@@ -1,4 +1,4 @@
-import KotoTypeStorage
+import SumiFujiStorage
 import Testing
 @testable import IMECore
 
@@ -614,7 +614,7 @@ struct InputStateMachineTests {
             enabled: true
         ).get()
         var sm = InputStateMachine(
-            shortcuts: ShortcutConfiguration(settings: KotoTypeSettings(userDictionaryShortcut: ctrlOptD))
+            shortcuts: ShortcutConfiguration(settings: SumiFujiSettings(userDictionaryShortcut: ctrlOptD))
         )
         #expect(
             sm.handle(KeyEvent(key: .character("d"), modifiers: [.control, .option]))
@@ -632,7 +632,7 @@ struct InputStateMachineTests {
             modifiers: [.option],
             enabled: true
         ).get()
-        sm.updateShortcuts(ShortcutConfiguration(settings: KotoTypeSettings(userDictionaryShortcut: opt1)))
+        sm.updateShortcuts(ShortcutConfiguration(settings: SumiFujiSettings(userDictionaryShortcut: opt1)))
         #expect(
             sm.handle(KeyEvent(key: .character("1"), modifiers: .option))
                 == .handled([.openUserDictionary])
@@ -645,7 +645,7 @@ struct InputStateMachineTests {
 
         // 明示無効化（enabled: false）時は idle でも透過する
         let disabled = UserDictionaryShortcutSetting(enabled: false, key: "1", modifiers: [.option])
-        sm.updateShortcuts(ShortcutConfiguration(settings: KotoTypeSettings(userDictionaryShortcut: disabled)))
+        sm.updateShortcuts(ShortcutConfiguration(settings: SumiFujiSettings(userDictionaryShortcut: disabled)))
         #expect(sm.handle(KeyEvent(key: .character("1"), modifiers: .option)) == .passThrough)
     }
 }

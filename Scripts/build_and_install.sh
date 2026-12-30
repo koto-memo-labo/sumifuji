@@ -1,29 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# KotoType.app を SwiftPM でビルド・バンドル組み立て・コード署名し、
-# ~/Library/Input Methods/KotoType.app へ配置して再起動するスクリプト。
+# SumiFuji.app を SwiftPM でビルド・バンドル組み立て・コード署名し、
+# ~/Library/Input Methods/SumiFuji.app へ配置して再起動するスクリプト。
 #
 # コード署名の解決優先順位:
-#   1. 環境変数 KOTOTYPE_CODESIGN_IDENTITY（明示指定・未検出時はエラー終了、"-" で明示アドホック）
-#   2. キーチェーン上のデフォルト証明書 "KotoType Local Dev" の自動検出
+#   1. 環境変数 SUMIFUJI_CODESIGN_IDENTITY（明示指定・未検出時はエラー終了、"-" で明示アドホック）
+#   2. キーチェーン上のデフォルト証明書 "SumiFuji Local Dev" の自動検出
 #   3. 未検出時は従来のアドホック署名 ("-") へフォールバック
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 APP_DIR="${REPO_ROOT}/App"
-APP_NAME="KotoType"
+APP_NAME="SumiFuji"
 BUNDLE_NAME="${APP_NAME}.app"
 INFO_PLIST_SRC="${APP_DIR}/Resources/Info.plist"
-ENTITLEMENTS_SRC="${APP_DIR}/Resources/KotoType.entitlements"
-SETTINGS_APP_NAME="KotoTypeSettings"
+ENTITLEMENTS_SRC="${APP_DIR}/Resources/SumiFuji.entitlements"
+SETTINGS_APP_NAME="SumiFujiSettings"
 SETTINGS_BUNDLE_NAME="${SETTINGS_APP_NAME}.app"
 SETTINGS_INFO_PLIST_SRC="${APP_DIR}/SettingsResources/Info.plist"
-SETTINGS_ENTITLEMENTS_SRC="${APP_DIR}/SettingsResources/KotoTypeSettings.entitlements"
+SETTINGS_ENTITLEMENTS_SRC="${APP_DIR}/SettingsResources/SumiFujiSettings.entitlements"
 INSTALL_DIR="${HOME}/Library/Input Methods"
 INSTALL_APP="${INSTALL_DIR}/${BUNDLE_NAME}"
 INSTALL_STAGING_DIR="${INSTALL_DIR}/.${APP_NAME}.staging"
-DEFAULT_CODESIGN_IDENTITY="KotoType Local Dev"
+DEFAULT_CODESIGN_IDENTITY="SumiFuji Local Dev"
 
 CONFIGURATION="release"
 FORCE_REGISTER=0
@@ -53,7 +53,7 @@ for arg in "$@"; do
             echo "  --no-reload  配置後の入力ソース自動リロード（TISSelectInputSource）をスキップ"
             echo ""
             echo "環境変数:"
-            echo "  KOTOTYPE_CODESIGN_IDENTITY  使用するコード署名証明書名または SHA-1 ハッシュ（\"-\" でアドホック署名）"
+            echo "  SUMIFUJI_CODESIGN_IDENTITY  使用するコード署名証明書名または SHA-1 ハッシュ（\"-\" でアドホック署名）"
             echo "                              未指定時は \"${DEFAULT_CODESIGN_IDENTITY}\" を自動検出し、なければアドホック署名へフォールバック"
             exit 0
             ;;
@@ -85,13 +85,13 @@ match_codesign_identities() {
 }
 
 resolve_codesign_identity() {
-    local requested="${KOTOTYPE_CODESIGN_IDENTITY:-}"
+    local requested="${SUMIFUJI_CODESIGN_IDENTITY:-}"
 
     # 明示的に "-" が指定された場合はキーチェーン参照を省略してアドホック署名を行う。
     if [[ "${requested}" == "-" ]]; then
         SIGN_IDENTITY="-"
         SIGN_MODE="adhoc"
-        SIGN_LABEL="アドホック署名 (-) [KOTOTYPE_CODESIGN_IDENTITY で明示指定]"
+        SIGN_LABEL="アドホック署名 (-) [SUMIFUJI_CODESIGN_IDENTITY で明示指定]"
         SIGN_FALLBACK_NOTICE=""
         return 0
     fi
@@ -150,7 +150,7 @@ resolve_codesign_identity() {
 
     if [[ ${match_count} -gt 1 ]]; then
         echo "エラー: コード署名証明書 \"${search_target}\" がキーチェーンに ${match_count} 件重複しています。" >&2
-        echo "重複証明書を整理するか、以下のいずれかの SHA-1 ハッシュを KOTOTYPE_CODESIGN_IDENTITY に指定してください:" >&2
+        echo "重複証明書を整理するか、以下のいずれかの SHA-1 ハッシュを SUMIFUJI_CODESIGN_IDENTITY に指定してください:" >&2
         local i=0
         while [[ ${i} -lt ${match_count} ]]; do
             echo "  - ${matched_hashes[${i}]} \"${matched_names[${i}]}\"" >&2
@@ -177,7 +177,7 @@ SIGN_LABEL=""
 SIGN_FALLBACK_NOTICE=""
 resolve_codesign_identity
 
-echo "==> KotoType をビルド中 (${CONFIGURATION}, swiftbuild)..."
+echo "==> SumiFuji をビルド中 (${CONFIGURATION}, swiftbuild)..."
 swift build \
     --package-path "${APP_DIR}" \
     --build-system swiftbuild \
@@ -220,12 +220,12 @@ cp "${EXECUTABLE_SRC}" "${MACOS_DIR}/${APP_NAME}"
 chmod +x "${MACOS_DIR}/${APP_NAME}"
 cp "${INFO_PLIST_SRC}" "${CONTENTS_DIR}/Info.plist"
 
-# 別プロセス設定アプリ（Contents/Helpers/KotoTypeSettings.app）を配置
+# 別プロセス設定アプリ（Contents/Helpers/SumiFujiSettings.app）を配置
 cp "${SETTINGS_EXECUTABLE_SRC}" "${SETTINGS_MACOS_DIR}/${SETTINGS_APP_NAME}"
 chmod +x "${SETTINGS_MACOS_DIR}/${SETTINGS_APP_NAME}"
 cp "${SETTINGS_INFO_PLIST_SRC}" "${SETTINGS_CONTENTS_DIR}/Info.plist"
 
-# KotoTypeSettings が ZenzBackend.framework をリンクしていないことを otool -L で検証
+# SumiFujiSettings が ZenzBackend.framework をリンクしていないことを otool -L で検証
 SETTINGS_LINKED_DEPS="$(otool -L "${SETTINGS_MACOS_DIR}/${SETTINGS_APP_NAME}")"
 if echo "${SETTINGS_LINKED_DEPS}" | grep -q "ZenzBackend"; then
     echo "エラー: ${SETTINGS_APP_NAME} が ZenzBackend.framework をリンクしています。" >&2
@@ -342,10 +342,10 @@ if [[ -d "${FRAMEWORKS_DIR}" ]]; then
     done
 fi
 
-# 2. 同梱ヘルパー設定アプリ（Contents/Helpers/KotoTypeSettings.app）を無通信 entitlements 付きで署名する
+# 2. 同梱ヘルパー設定アプリ（Contents/Helpers/SumiFujiSettings.app）を無通信 entitlements 付きで署名する
 codesign --force --sign "${SIGN_IDENTITY}" --timestamp=none --entitlements "${SETTINGS_ENTITLEMENTS_SRC}" "${SETTINGS_STAGING_APP}"
 
-# 3. 外側（KotoType.app 本体）を --deep なしで署名し、内側への entitlements 誤付与を防ぐ
+# 3. 外側（SumiFuji.app 本体）を --deep なしで署名し、内側への entitlements 誤付与を防ぐ
 codesign --force --sign "${SIGN_IDENTITY}" --timestamp=none --entitlements "${ENTITLEMENTS_SRC}" "${STAGING_APP}"
 
 if [[ -d "${FRAMEWORKS_DIR}" ]]; then
@@ -362,7 +362,7 @@ codesign --verify --deep --strict "${STAGING_APP}"
 # サブコマンド:
 #   prepare <bundle_id>
 #   sync <app_path> <force_register:0|1> <lsregister_path>
-#   reload <bundle_id> <previous_source_id> <was_kototype:true|false>
+#   reload <bundle_id> <previous_source_id> <was_sumifuji:true|false>
 run_tis_helper() {
     swift - "$@" <<'EOF'
 import Carbon
@@ -387,7 +387,7 @@ func isBoolProperty(_ source: TISInputSource, _ key: CFString) -> Bool {
     return false
 }
 
-func isKotoTypeSourceID(_ id: String, bundleID: String) -> Bool {
+func isSumiFujiSourceID(_ id: String, bundleID: String) -> Bool {
     !bundleID.isEmpty && (id == bundleID || id.hasPrefix(bundleID + "."))
 }
 
@@ -395,8 +395,8 @@ func allInputSources() -> [TISInputSource] {
     (TISCreateInputSourceList(nil, true)?.takeRetainedValue() as? [TISInputSource]) ?? []
 }
 
-func kotoTypeSources(bundleID: String) -> [TISInputSource] {
-    let matched = allInputSources().filter { isKotoTypeSourceID(sourceID(of: $0), bundleID: bundleID) }
+func sumiFujiSources(bundleID: String) -> [TISInputSource] {
+    let matched = allInputSources().filter { isSumiFujiSourceID(sourceID(of: $0), bundleID: bundleID) }
     // 親入力メソッド（bundleID）を先頭、その後に子入力モード（bundleID.*）の順に並べる。
     return matched.sorted { lhs, rhs in
         let lID = sourceID(of: lhs)
@@ -418,7 +418,7 @@ func findFallbackEscapeSource(excluding bundleID: String) -> TISInputSource? {
     ]
     let candidates = allInputSources().filter { source in
         let id = sourceID(of: source)
-        guard !id.isEmpty, !isKotoTypeSourceID(id, bundleID: bundleID) else { return false }
+        guard !id.isEmpty, !isSumiFujiSourceID(id, bundleID: bundleID) else { return false }
         let category = (readProperty(source, kTISPropertyInputSourceCategory) as? String) ?? ""
         return category == (kTISCategoryKeyboardInputSource as String)
             && isBoolProperty(source, kTISPropertyInputSourceIsEnabled)
@@ -434,7 +434,7 @@ func findFallbackEscapeSource(excluding bundleID: String) -> TISInputSource? {
     if let ascii = TISCopyCurrentASCIICapableKeyboardInputSource()?.takeRetainedValue() {
         let id = sourceID(of: ascii)
         if !id.isEmpty,
-           !isKotoTypeSourceID(id, bundleID: bundleID),
+           !isSumiFujiSourceID(id, bundleID: bundleID),
            isBoolProperty(ascii, kTISPropertyInputSourceIsSelectCapable) {
             return ascii
         }
@@ -456,12 +456,12 @@ case "prepare":
     if let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() {
         previousID = sourceID(of: current)
     }
-    let wasKotoType = isKotoTypeSourceID(previousID, bundleID: bundleID)
+    let wasSumiFuji = isSumiFujiSourceID(previousID, bundleID: bundleID)
     var switchedAway = false
     var fallbackID = ""
     var warning = ""
 
-    if wasKotoType {
+    if wasSumiFuji {
         if let fallback = findFallbackEscapeSource(excluding: bundleID) {
             fallbackID = sourceID(of: fallback)
             let status = TISSelectInputSource(fallback)
@@ -477,7 +477,7 @@ case "prepare":
     }
 
     print("PREVIOUS_SOURCE_ID=\(previousID)")
-    print("WAS_KOTOTYPE=\(wasKotoType ? "true" : "false")")
+    print("WAS_SUMIFUJI=\(wasSumiFuji ? "true" : "false")")
     print("SWITCHED_AWAY=\(switchedAway ? "true" : "false")")
     print("FALLBACK_SOURCE_ID=\(fallbackID)")
     print("PREPARE_WARNING=\(warning)")
@@ -493,7 +493,7 @@ case "sync":
     let appURL = URL(fileURLWithPath: appPath)
     let bundleID = Bundle(url: appURL)?.bundleIdentifier ?? ""
 
-    var sources = kotoTypeSources(bundleID: bundleID)
+    var sources = sumiFujiSources(bundleID: bundleID)
     let needsRegister = forceRegister || sources.isEmpty
     var registerAction = "既存登録を維持（TISRegisterInputSource スキップ）"
 
@@ -511,7 +511,7 @@ case "sync":
             fputs("警告: TISRegisterInputSource がエラーを返しました (OSStatus=\(regStatus))\n", stderr)
         }
         pumpRunLoop(seconds: 0.25)
-        sources = kotoTypeSources(bundleID: bundleID)
+        sources = sumiFujiSources(bundleID: bundleID)
         registerAction = forceRegister
             ? "--register 指定により再登録を実行"
             : "未登録のため初回登録を実行"
@@ -535,7 +535,7 @@ case "sync":
 
     if enabledCount > 0 {
         pumpRunLoop(seconds: 0.2)
-        sources = kotoTypeSources(bundleID: bundleID)
+        sources = sumiFujiSources(bundleID: bundleID)
     }
 
     if sources.isEmpty {
@@ -560,9 +560,9 @@ case "reload":
     }
     let bundleID = args[1]
     let previousID = args[2]
-    let wasKotoType = (args[3] == "true")
+    let wasSumiFuji = (args[3] == "true")
 
-    let sources = kotoTypeSources(bundleID: bundleID)
+    let sources = sumiFujiSources(bundleID: bundleID)
     let selectableMode = sources.first(where: {
         let id = sourceID(of: $0)
         return id.hasPrefix(bundleID + ".")
@@ -574,21 +574,21 @@ case "reload":
     })
 
     guard let targetMode = selectableMode else {
-        print("自動リロード: スキップ（選択可能な有効 KotoType モードが見つかりません。メニューバーから手動で KotoType を選択してください）")
+        print("自動リロード: スキップ（選択可能な有効 SumiFuji モードが見つかりません。メニューバーから手動で SumiFuji を選択してください）")
         exit(0)
     }
 
     pumpRunLoop(seconds: 0.3)
     let selectStatus = TISSelectInputSource(targetMode)
     if selectStatus != noErr {
-        print("自動リロード: 未完了 (OSStatus=\(selectStatus))。メニューバーから別入力ソースへ切り替えた後、KotoType を選び直してください。")
+        print("自動リロード: 未完了 (OSStatus=\(selectStatus))。メニューバーから別入力ソースへ切り替えた後、SumiFuji を選び直してください。")
         exit(0)
     }
 
-    // 新しい KotoType プロセスが起動・接続確立するまで短時間待機する。
+    // 新しい SumiFuji プロセスが起動・接続確立するまで短時間待機する。
     pumpRunLoop(seconds: 0.5)
 
-    if !wasKotoType && !previousID.isEmpty && !isKotoTypeSourceID(previousID, bundleID: bundleID) {
+    if !wasSumiFuji && !previousID.isEmpty && !isSumiFujiSourceID(previousID, bundleID: bundleID) {
         if let previousSource = allInputSources().first(where: {
             sourceID(of: $0) == previousID
                 && isBoolProperty($0, kTISPropertyInputSourceIsEnabled)
@@ -599,7 +599,7 @@ case "reload":
             if restoreStatus == noErr {
                 print("自動リロード: OK（\(sourceID(of: targetMode)) を再読込後に元の入力ソース \"\(previousID)\" へ復元）")
             } else {
-                print("自動リロード: KotoType へ切替済み（元の入力ソース \"\(previousID)\" への復元に失敗: OSStatus=\(restoreStatus)）")
+                print("自動リロード: SumiFuji へ切替済み（元の入力ソース \"\(previousID)\" への復元に失敗: OSStatus=\(restoreStatus)）")
             }
         } else {
             print("自動リロード: OK（\(sourceID(of: targetMode)) を再読込）")
@@ -648,10 +648,10 @@ stop_process() {
     echo "    警告: 既存の ${proc_name} プロセスの終了を確認できませんでした。" >&2
 }
 
-BUNDLE_ID="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "${STAGING_APP}/Contents/Info.plist" 2>/dev/null || echo "io.github.koto-memo-labo.inputmethod.KotoType")"
+BUNDLE_ID="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "${STAGING_APP}/Contents/Info.plist" 2>/dev/null || echo "io.github.koto-memo-labo.inputmethod.SumiFuji")"
 
 PREVIOUS_SOURCE_ID=""
-WAS_KOTOTYPE="false"
+WAS_SUMIFUJI="false"
 SWITCHED_AWAY="false"
 FALLBACK_SOURCE_ID=""
 PREPARE_WARNING=""
@@ -662,7 +662,7 @@ if [[ ${NO_RELOAD} -eq 0 ]]; then
     while IFS='=' read -r key value; do
         case "${key}" in
             PREVIOUS_SOURCE_ID) PREVIOUS_SOURCE_ID="${value}" ;;
-            WAS_KOTOTYPE) WAS_KOTOTYPE="${value}" ;;
+            WAS_SUMIFUJI) WAS_SUMIFUJI="${value}" ;;
             SWITCHED_AWAY) SWITCHED_AWAY="${value}" ;;
             FALLBACK_SOURCE_ID) FALLBACK_SOURCE_ID="${value}" ;;
             PREPARE_WARNING) PREPARE_WARNING="${value}" ;;
@@ -670,7 +670,7 @@ if [[ ${NO_RELOAD} -eq 0 ]]; then
     done <<< "${PREPARE_OUTPUT}"
 
     if [[ "${SWITCHED_AWAY}" == "true" ]]; then
-        echo "    KotoType が選択中のため一時的に \"${FALLBACK_SOURCE_ID}\" へ退避しました。"
+        echo "    SumiFuji が選択中のため一時的に \"${FALLBACK_SOURCE_ID}\" へ退避しました。"
     elif [[ -n "${PREPARE_WARNING}" ]]; then
         echo "    警告: ${PREPARE_WARNING}"
     fi
@@ -745,7 +745,7 @@ while IFS= read -r rel_dep; do
 done <<< "${INSTALLED_RPATH_DEPS}"
 
 if ! echo "${INSTALLED_RPATH_DEPS}" | grep -q "^ZenzBackend.framework/"; then
-    echo "エラー: KotoType バイナリに @rpath/ZenzBackend.framework がリンクされていません。" >&2
+    echo "エラー: SumiFuji バイナリに @rpath/ZenzBackend.framework がリンクされていません。" >&2
     exit 1
 fi
 if [[ ! -f "${INSTALLED_FRAMEWORKS_DIR}/ZenzBackend.framework/Versions/A/ZenzBackend" ]]; then
@@ -773,7 +773,7 @@ REGISTER_OUTPUT="$(run_tis_helper sync "${INSTALL_APP}" "${FORCE_REGISTER}" "${L
 RELOAD_OUTPUT="自動リロード: スキップ（--no-reload 指定）"
 if [[ ${NO_RELOAD} -eq 0 ]]; then
     echo "==> 入力ソースを自動リロード中..."
-    RELOAD_OUTPUT="$(run_tis_helper reload "${BUNDLE_ID}" "${PREVIOUS_SOURCE_ID}" "${WAS_KOTOTYPE}" || echo "自動リロード: スキップ（手動で KotoType を選択してください）")"
+    RELOAD_OUTPUT="$(run_tis_helper reload "${BUNDLE_ID}" "${PREVIOUS_SOURCE_ID}" "${WAS_SUMIFUJI}" || echo "自動リロード: スキップ（手動で SumiFuji を選択してください）")"
 fi
 
 NEW_PIDS=""
@@ -790,7 +790,7 @@ done
 if [[ -n "${NEW_PIDS}" ]]; then
     PROCESS_STATUS="起動済み (PID: ${NEW_PIDS})"
 else
-    PROCESS_STATUS="未起動（次に KotoType を選択したタイミングで自動起動します）"
+    PROCESS_STATUS="未起動（次に SumiFuji を選択したタイミングで自動起動します）"
 fi
 
 echo ""
@@ -807,11 +807,11 @@ if [[ ${#COPIED_FRAMEWORKS[@]} -gt 0 ]]; then
     done
 fi
 echo "  同梱ヘルパーアプリ: Contents/Helpers/${SETTINGS_BUNDLE_NAME}"
-echo "  動的リンク検証 (KotoType): ${ZENZ_LINK_STATUS}"
-echo "  動的リンク検証 (KotoTypeSettings): ${SETTINGS_LINK_STATUS}"
+echo "  動的リンク検証 (SumiFuji): ${ZENZ_LINK_STATUS}"
+echo "  動的リンク検証 (SumiFujiSettings): ${SETTINGS_LINK_STATUS}"
 echo "  LC_RPATH 検証: OK (@executable_path/../Frameworks)"
 echo "  署名方式: ${SIGN_LABEL}"
-echo "  署名検証: OK (codesign --verify --strict [Frameworks] + --deep --strict [KotoTypeSettings.app / KotoType.app])"
+echo "  署名検証: OK (codesign --verify --strict [Frameworks] + --deep --strict [SumiFujiSettings.app / SumiFuji.app])"
 echo "  Designated Requirement: ${DESIGNATED_REQ_LINE}"
 echo "  TCC 安定性: ${CDHASH_STATUS}"
 if [[ -n "${SIGN_FALLBACK_NOTICE}" ]]; then

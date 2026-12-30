@@ -5,15 +5,15 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>ja</string>
     <key>CFBundleDisplayName</key>
-    <string>KotoType 設定</string>
+    <string>SumiFuji 設定</string>
     <key>CFBundleExecutable</key>
-    <string>KotoTypeSettings</string>
+    <string>SumiFujiSettings</string>
     <key>CFBundleIdentifier</key>
-    <string>io.github.koto-memo-labo.inputmethod.KotoType.Settings</string>
+    <string>io.github.koto-memo-labo.inputmethod.SumiFuji.Settings</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>KotoTypeSettings</string>
+    <string>SumiFujiSettings</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

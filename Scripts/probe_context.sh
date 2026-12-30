@@ -7,7 +7,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 APP_DIR="${REPO_ROOT}/App"
-INSTALLED_BINARY="${HOME}/Library/Input Methods/KotoType.app/Contents/MacOS/KotoType"
+INSTALLED_BINARY="${HOME}/Library/Input Methods/SumiFuji.app/Contents/MacOS/SumiFuji"
 
 CONFIGURATION="release"
 USE_INSTALLED=false
@@ -56,9 +56,9 @@ BIN_DIR="$(swift build \
     -c "${CONFIGURATION}" \
     --show-bin-path)"
 
-BINARY_PATH="${BIN_DIR}/KotoType"
+BINARY_PATH="${BIN_DIR}/SumiFuji"
 if [[ ! -x "${BINARY_PATH}" ]]; then
-    echo "エラー: KotoType バイナリが見つかりません: ${BINARY_PATH}" >&2
+    echo "エラー: SumiFuji バイナリが見つかりません: ${BINARY_PATH}" >&2
     exit 1
 fi
 

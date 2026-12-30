@@ -2,9 +2,9 @@ import AppKit
 import Carbon
 import Foundation
 import IMECore
-import KotoTypeStorage
+import SumiFujiStorage
 
-/// 実機検証用の安全な文脈計測 CLI（`KotoType --probe-context` で起動）。
+/// 実機検証用の安全な文脈計測 CLI（`SumiFuji --probe-context` で起動）。
 /// - ウィンドウタイトルおよびテキスト本文は1文字も扱わず・出力しない（`ContextCollectionMetrics` のみ使用）。
 /// - 出力には `FileHandle.standardOutput` / `FileHandle.standardError` を使用する。
 enum ContextProbeCLI {
@@ -67,7 +67,7 @@ enum ContextProbeCLI {
         let initialSettings = settingsStore.currentSettings()
 
         writeStdout(
-            "KotoType Context Probe（本文非出力モード）開始: "
+            "SumiFuji Context Probe（本文非出力モード）開始: "
                 + "delay=\(formatDecimal(parsed.delaySeconds))s "
                 + "watch=\(parsed.watch) "
                 + "interval=\(formatDecimal(parsed.intervalSeconds))s "
@@ -275,7 +275,7 @@ enum ContextProbeCLI {
 
     private static func usageText() -> String {
         """
-        使い方: KotoType --probe-context [オプション]
+        使い方: SumiFuji --probe-context [オプション]
 
         テキスト本文・ウィンドウタイトルを1文字も出力せず、文脈取得の成否・文字数・所要時間(ms)のみを計測します。
 

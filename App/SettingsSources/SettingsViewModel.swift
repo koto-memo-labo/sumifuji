@@ -1,7 +1,7 @@
 import AppKit
 import Combine
 import Foundation
-import KotoTypeStorage
+import SumiFujiStorage
 import UniformTypeIdentifiers
 
 /// 設定アプリの左サイドバーカテゴリ定義。
@@ -35,7 +35,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     }
 }
 
-/// `KotoType` 本体プロセスから取得した Accessibility 権限状態。
+/// `SumiFuji` 本体プロセスから取得した Accessibility 権限状態。
 enum MainAppAccessibilityStatus: Equatable {
     case checking
     case trusted
@@ -49,7 +49,7 @@ struct UserDictionaryImportPreview: Identifiable, Equatable {
     let plan: UserDictionaryImportPlan
 }
 
-/// 設定アプリ（`KotoTypeSettings`）の状態管理・永続ファイル操作・IME 通知連携を担う ViewModel。
+/// 設定アプリ（`SumiFujiSettings`）の状態管理・永続ファイル操作・IME 通知連携を担う ViewModel。
 @MainActor
 final class SettingsViewModel: ObservableObject {
     @Published var selectedCategory: SettingsCategory = .userDictionary
@@ -105,7 +105,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var didFallbackFromCorruptSettings: Bool = false
     @Published var mainAppAccessibilityStatus: MainAppAccessibilityStatus = .checking
 
-    private let paths: KotoTypePaths
+    private let paths: SumiFujiPaths
     private let settingsStore: SettingsStore
     private let userDictionaryStore: UserDictionaryStore
     private let romajiCustomStore: RomajiCustomStore
@@ -114,7 +114,7 @@ final class SettingsViewModel: ObservableObject {
     private var importAnalysisGeneration: UInt64 = 0
     private var isUpdatingToggleFromReload = false
 
-    init(paths: KotoTypePaths = .default) {
+    init(paths: SumiFujiPaths = .default) {
         self.paths = paths
         self.settingsStore = SettingsStore(paths: paths)
         self.userDictionaryStore = UserDictionaryStore(paths: paths)
@@ -220,7 +220,7 @@ final class SettingsViewModel: ObservableObject {
         }
     }
 
-    /// 周囲文脈読み込みトグルが操作可能か（`KotoType` 本体のアクセシビリティ権限が許可済みのときのみ有効）。
+    /// 周囲文脈読み込みトグルが操作可能か（`SumiFuji` 本体のアクセシビリティ権限が許可済みのときのみ有効）。
     var canToggleAccessibilityContext: Bool {
         mainAppAccessibilityStatus == .trusted
     }
@@ -701,7 +701,7 @@ final class SettingsViewModel: ObservableObject {
         return "「\(fileName)」から \(addedCount) 件をインポートしました（\(skippedParts.joined(separator: "・"))をスキップ）。"
     }
 
-    /// 設定フォルダ（`~/Library/Application Support/KotoType/`）を Finder で開く。
+    /// 設定フォルダ（`~/Library/Application Support/SumiFuji/`）を Finder で開く。
     func openSettingsFolder() {
         do {
             try FileManager.default.createDirectory(
@@ -715,15 +715,15 @@ final class SettingsViewModel: ObservableObject {
         }
     }
 
-    /// `KotoType` 本体プロセスへ現在の `AXIsProcessTrusted()` 状態を問い合わせる。
-    /// 設定アプリ自身の権限ではなく、必ず `KotoType` 本体側の状態を表示する。
+    /// `SumiFuji` 本体プロセスへ現在の `AXIsProcessTrusted()` 状態を問い合わせる。
+    /// 設定アプリ自身の権限ではなく、必ず `SumiFuji` 本体側の状態を表示する。
     func refreshMainAppAccessibilityStatus() {
         statusRequestGeneration &+= 1
         let expectedGeneration = statusRequestGeneration
         mainAppAccessibilityStatus = .checking
 
         let isMainAppRunning = NSRunningApplication
-            .runningApplications(withBundleIdentifier: KotoTypeIPCConstants.mainAppBundleIdentifier)
+            .runningApplications(withBundleIdentifier: SumiFujiIPCConstants.mainAppBundleIdentifier)
             .contains { !$0.isTerminated }
 
         guard isMainAppRunning else {
@@ -732,7 +732,7 @@ final class SettingsViewModel: ObservableObject {
         }
 
         DistributedNotificationCenter.default().postNotificationName(
-            KotoTypeIPCConstants.accessibilityStatusRequestNotification,
+            SumiFujiIPCConstants.accessibilityStatusRequestNotification,
             object: nil,
             userInfo: nil,
             deliverImmediately: true
@@ -793,11 +793,11 @@ final class SettingsViewModel: ObservableObject {
             return
         }
         accessibilityResponseObserver = DistributedNotificationCenter.default().addObserver(
-            forName: KotoTypeIPCConstants.accessibilityStatusResponseNotification,
+            forName: SumiFujiIPCConstants.accessibilityStatusResponseNotification,
             object: nil,
             queue: .main
         ) { [weak self] notification in
-            guard let trusted = notification.userInfo?[KotoTypeIPCConstants.accessibilityTrustedUserInfoKey] as? Bool else {
+            guard let trusted = notification.userInfo?[SumiFujiIPCConstants.accessibilityTrustedUserInfoKey] as? Bool else {
                 return
             }
             Task { @MainActor [weak self] in
@@ -810,7 +810,7 @@ final class SettingsViewModel: ObservableObject {
 
     private func postUserDictionaryDidChange() {
         DistributedNotificationCenter.default().postNotificationName(
-            KotoTypeIPCConstants.userDictionaryDidChangeNotification,
+            SumiFujiIPCConstants.userDictionaryDidChangeNotification,
             object: nil,
             userInfo: nil,
             deliverImmediately: true
@@ -819,7 +819,7 @@ final class SettingsViewModel: ObservableObject {
 
     private func postRomajiCustomDidChange() {
         DistributedNotificationCenter.default().postNotificationName(
-            KotoTypeIPCConstants.romajiCustomDidChangeNotification,
+            SumiFujiIPCConstants.romajiCustomDidChangeNotification,
             object: nil,
             userInfo: nil,
             deliverImmediately: true
@@ -828,7 +828,7 @@ final class SettingsViewModel: ObservableObject {
 
     private func postSettingsDidChange() {
         DistributedNotificationCenter.default().postNotificationName(
-            KotoTypeIPCConstants.settingsDidChangeNotification,
+            SumiFujiIPCConstants.settingsDidChangeNotification,
             object: nil,
             userInfo: nil,
             deliverImmediately: true

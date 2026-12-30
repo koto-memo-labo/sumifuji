@@ -1,6 +1,6 @@
 import CoreFoundation
 import Foundation
-import KotoTypeStorage
+import SumiFujiStorage
 import Testing
 
 @Suite("他 IME 辞書インポート・フォーマット自動判別・一括非破壊マージのテスト")
@@ -34,7 +34,7 @@ struct UserDictionaryImporterTests {
     @Test("Google 日本語入力 (Mozc) 形式の UTF-8 (BOM あり/なし)・CRLF・抑制単語スキップを正しく処理する")
     func parsesGoogleJapaneseInputTSV() throws {
         let body = [
-            "ことたいぷ\tKotoType\t固有名詞\tアプリ名",
+            "すみふじ\tSumiFuji\t固有名詞\tアプリ名",
             "めーる\tuser@example.com\t短縮よみ\t連絡先\t補足メモ",
             "かおもじ\t(^_^)\t顔文字",
             "よみかた\t除外候補\t抑制単語\t変換しない",
@@ -51,7 +51,7 @@ struct UserDictionaryImporterTests {
         #expect(plainResult.suppressedWordCount == 1)
         #expect(plainResult.invalidCount == 2) // 抑制単語 1 + ASCII 読み 1
 
-        #expect(plainResult.parsedEntries[0].entry.word == "KotoType")
+        #expect(plainResult.parsedEntries[0].entry.word == "SumiFuji")
         #expect(plainResult.parsedEntries[0].entry.partOfSpeech == .properNoun)
         #expect(plainResult.parsedEntries[0].usedUnknownPartOfSpeechFallback == false)
 
@@ -71,7 +71,7 @@ struct UserDictionaryImporterTests {
         #expect(bomResult.format == .googleJapaneseInput)
         #expect(bomResult.encoding == .utf8WithBOM)
         #expect(bomResult.parsedEntries.count == 4)
-        #expect(bomResult.parsedEntries[0].entry.reading == "ことたいぷ")
+        #expect(bomResult.parsedEntries[0].entry.reading == "すみふじ")
     }
 
     // MARK: - 2. Microsoft IME 形式 (UTF-16LE / UTF-16BE / UTF-8 / Shift_JIS)
@@ -122,12 +122,12 @@ struct UserDictionaryImporterTests {
         #expect(headerlessResult.parsedEntries.count == 1)
     }
 
-    // MARK: - 3. macOS テキスト辞書 / KotoType 形式
+    // MARK: - 3. macOS テキスト辞書 / SumiFuji 形式
 
-    @Test("macOS テキスト辞書 / KotoType 形式の # コメント・品詞省略を正しく処理し未知品詞フォールバックと区別する")
-    func parsesKotoTypeAndMacOSTextDictionary() throws {
+    @Test("macOS テキスト辞書 / SumiFuji 形式の # コメント・品詞省略を正しく処理し未知品詞フォールバックと区別する")
+    func parsesSumiFujiAndMacOSTextDictionary() throws {
         let text = [
-            "# KotoType / macOS テキスト辞書サンプル",
+            "# SumiFuji / macOS テキスト辞書サンプル",
             "",
             "あぷり\tテストアプリ",
             "めいし\t普通語\t普通名詞",
@@ -135,7 +135,7 @@ struct UserDictionaryImporterTests {
         ].joined(separator: "\n")
 
         let parsed = try UserDictionaryImporter.parse(data: Data(text.utf8), fileName: "macos_dict.tsv")
-        #expect(parsed.format == .kotoTypeOrMacOSText)
+        #expect(parsed.format == .sumiFujiOrMacOSText)
         #expect(parsed.encoding == .utf8)
         #expect(parsed.parsedEntries.count == 3)
         #expect(parsed.invalidCount == 0)
@@ -165,7 +165,7 @@ struct UserDictionaryImporterTests {
     @Test("macOS 標準ユーザ辞書 (.plist) の XML / Binary 双方と英字ショートカット除外を正しく処理する")
     func parsesMacOSUserDictionaryPlistXMLAndBinary() throws {
         let payload: [[String: Any]] = [
-            ["shortcut": "ことたいぷ", "phrase": "KotoType"],
+            ["shortcut": "すみふじ", "phrase": "SumiFuji"],
             ["shortcut": "カタカナ", "phrase": "全角カタカナ読み"],
             ["shortcut": "omw", "phrase": "On my way!"],
             ["shortcut": String(repeating: "あ", count: 21), "phrase": "読み超過"],
@@ -261,12 +261,12 @@ struct UserDictionaryImporterTests {
         let existingText = [
             "# 既存コメント",
             "がっこう\t学校テスト\t名詞",
-            "ことたいぷ\tKotoType\t固有名詞",
+            "すみふじ\tSumiFuji\t固有名詞",
         ].joined(separator: "\n") + "\n"
 
         let importText = [
             "か\u{3099}っこう\t学校テスト\t固有名詞", // NFD + 品詞違い → 既存重複
-            "コトタイプ\tKotoType\t名詞",            // カタカナ違い → 既存重複
+            "スミフジ\tSumiFuji\t名詞",            // カタカナ違い → 既存重複
             "しんき\t新規単語\t名詞\t先勝ち",
             "シンキ\t新規単語\t固有名詞\t後発重複",     // ファイル内重複
             "しんき\t別単語\t名詞",                    // 同一読み・別単語は許可
@@ -291,7 +291,7 @@ struct UserDictionaryImporterTests {
         #expect(plan.zeroImportReason == nil)
 
         // 全件既存重複のときは取り込み不可＋理由文あり
-        let allDupText = "ことたいぷ\tKotoType\t名詞\n"
+        let allDupText = "すみふじ\tSumiFuji\t名詞\n"
         let allDupParsed = try UserDictionaryImporter.parse(data: Data(allDupText.utf8), fileName: "dup.tsv")
         let allDupPlan = UserDictionaryImporter.makePlan(
             from: allDupParsed,
@@ -388,9 +388,9 @@ struct UserDictionaryImporterTests {
         }
 
         // ディレクトリ URL
-        let tempDir = try makeTempDirectory(prefix: "kototype-import-dir")
+        let tempDir = try makeTempDirectory(prefix: "sumifuji-import-dir")
         defer { try? FileManager.default.removeItem(at: tempDir) }
-        let paths = KotoTypePaths(baseDirectoryURL: tempDir)
+        let paths = SumiFujiPaths(baseDirectoryURL: tempDir)
         #expect(throws: UserDictionaryImportError.fileNotFoundOrNotRegularFile) {
             _ = try UserDictionaryImporter.analyzeFile(
                 at: tempDir,
@@ -401,15 +401,15 @@ struct UserDictionaryImporterTests {
 
     @Test("UserDictionaryStore.appendEntries が既存コメント保持・1 回 atomic 保存・TOCTOU 再照合・元ファイル非変更・破損保護を満たす")
     func appendsEntriesAtomicallyWithoutMutatingSourceOrCorruptExistingFile() throws {
-        let tempDir = try makeTempDirectory(prefix: "kototype-batch-import")
+        let tempDir = try makeTempDirectory(prefix: "sumifuji-batch-import")
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let paths = KotoTypePaths(baseDirectoryURL: tempDir)
+        let paths = SumiFujiPaths(baseDirectoryURL: tempDir)
         let store = UserDictionaryStore(paths: paths)
 
         // 既存辞書にコメントと 1 エントリを用意（末尾改行なしでも安全に連結されること）
         let initialExisting = "# カスタムヘッダ\n\nやまだ\t既存語\t固有名詞"
-        try KotoTypeAtomicFileWriter.write(Data(initialExisting.utf8), to: paths.userDictionaryFileURL)
+        try SumiFujiAtomicFileWriter.write(Data(initialExisting.utf8), to: paths.userDictionaryFileURL)
         _ = store.forceReload()
 
         // インポート元ファイルを作成
@@ -457,7 +457,7 @@ struct UserDictionaryImporterTests {
 
         // 6. 既存 user_dictionary.tsv が非 UTF-8 に破損している場合、appendEntries は上書き破壊せずエラーを投げる
         let brokenBytes = Data([0xFF, 0xFE, 0x80, 0x81])
-        try KotoTypeAtomicFileWriter.write(brokenBytes, to: paths.userDictionaryFileURL)
+        try SumiFujiAtomicFileWriter.write(brokenBytes, to: paths.userDictionaryFileURL)
         #expect(throws: UserDictionaryValidationError.unreadableExistingFile) {
             _ = try store.appendEntries(plan.entriesToAdd)
         }

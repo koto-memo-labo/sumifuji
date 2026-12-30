@@ -15,12 +15,12 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   - **Step 4A-2**: カーソル前文脈の取得幅・確定履歴フォールバック上限を 300 文字 → **2,000 文字**へ拡張（`followingText` / `windowTitle` は 200 文字据え置き）しつつ、消費層ごとの独立トリミング（Zenzai 左文脈 40 文字＋文境界、リランカー 300 文字独立維持、動的カタカナ辞書 2,000 文字・近傍優先収集による 48 枠枯渇防止）および AX 部分取得最適化（`defaultPartialFetchThreshold = 3_000`・UTF-16 倍率 2・$O(\text{limit})$ 局所スライス・10 万文字超 `AXValue` フォールバック安全弁）を実装・実機計測完了（194 テスト全通過）。
 - **Phase 4B / 4B.1（完了）**: 自動文節リランカー（`AutoRerankingClausePostProcessor`）の安全ガード強化（ガード ① 混ぜ書き禁止・分断サブトークン除外、ガード ② 末尾連続ひらがな列整合・形態素 CID による非サ変名詞サ変結合抑制・語尾途中切り全文一致防止・1 文字漢字単独昇格抑制・2 文字部分一致下限 `2.2`）および 3 層高速化（軽量辞書専用 `ConvertRequestOptions`・独立セッションによる `zenz?.endSession()` 回避・2-gram 事前インデックス `PreparedContextSource`・事前スキップ・同一文内重複読みキャッシュ）を実装し、`WarmupPromotingConverter.makeDefaultHybrid` で本番既定 ON 化（走査幅 2,000 文字・`proximityFloorRatio = 0.50`・`minimumTwoCharPartialPromotionBoost = 2.2`、全文リランカー本体 `ContextRerankingConfiguration.default` は 300 文字維持）。さらに **Phase 4B.1** で多ジャンル長文検証に基づくピンポイント補強（① 全ひらがな→内容語の語尾ドロップ例外厳格化、② 2 文字漢字の複合語内部分文字列 `[漢][AB]` / `[AB][漢][漢]` 除外＋遠方単発全文一致への `2.2` 閾値整合、③ ASCII 英数字含有読みの事前スキップ＋ASCII 大小文字差のみ候補の昇格禁止）を実施。全 5 データセット（計 866 文）で **Exact Loss = 0・Win 7 / Loss 0・BW 改善 12 vs 悪化 1・構造不変条件 100%** を達成、全 204 テスト通過・実機配置完了。
 - **Phase 4C（Step 4C-1 / Step 4C-2 / Step 4C-3 完了）**:
-  - **Step 4C-1**: `Foundation` のみ依存の軽量共有モジュール `KotoTypeStorage` を分離新設し、ローカル完結のユーザー辞書（`~/Library/Application Support/KotoType/user_dictionary.tsv`：UTF-8 BOM なし LF・コメント保持・9 品詞 CID/MID マッピング・10,000 件 / 2 MB 上限・入力読みスコープ最大 32 件一時注入＋単体読み完全一致 1 位優先・複文節日常語非干渉・`InputContext.secure` 完全バイパス）、周囲文脈読み込み ON/OFF 設定（`settings.json`：`disabledBySetting` フォールバック・OFF 時 AXUIElement / AXManualAccessibility 完全スキップ＋`IsSecureEventInputEnabled()` 遮断維持）、および別プロセス設定アプリ `KotoType.app/Contents/Helpers/KotoTypeSettings.app`（`ZenzBackend.framework` 非リンク・ウィンドウ閉鎖即終了・3 重経路による IME 再起動なし自動反映）を実装。
-  - **Step 4C-2**: ユーザー辞書を直接開くショートカット導線（既定 `Ctrl+Shift+D`、`idle` 時のみ反応・非 `idle` 時は透過、`settings.json` からのキーバインド変更・有効/無効・初期値リセット＋IME 再起動なし即時反映）、クリップボード不使用の 2 段構え選択テキスト取得（第 1 経路 `IMKTextInput`・第 2 経路 AX `kAXSelectedTextAttribute` 非同期 80ms フォールバック・`IsSecureEventInputEnabled()` / `AXSecureTextField` 完全遮断・`UserDictionaryPrefillSanitizer` サニタイズ）、`0600` ローカル `AF_UNIX` ソケットによる揮発性ワンショット IPC（`getpeereid` / `LOCAL_PEERPID` / `proc_pidpath` 検証・TTL 10 秒・未起動／既起動単一経路）、および `KotoTypeSettings` のタブ切替・単語欄プリフィル・「読み」欄初期フォーカス＋Enter 登録 UX を実装。
-  - **Step 4C-3**: 他 IME 辞書インポート機能（`UserDictionaryImporter` / `UserDictionaryStore.appendEntries` / `UserDictionaryImportSheet`）を実装。Google 日本語入力 (Mozc)・Microsoft IME（UTF-16 BOM / UTF-8 / 条件付き Shift_JIS CP932・`!` ヘッダ）・macOS テキスト辞書／KotoType TSV・macOS 標準ユーザ辞書（`.plist`：XML / Binary 双方）を自動判別し、書き込み前のプレビュー確認シートと TOCTOU 再照合付き 1 回 atomic 非破壊マージ（IME 再起動なし即反映）に対応。
+  - **Step 4C-1**: `Foundation` のみ依存の軽量共有モジュール `SumiFujiStorage` を分離新設し、ローカル完結のユーザー辞書（`~/Library/Application Support/SumiFuji/user_dictionary.tsv`：UTF-8 BOM なし LF・コメント保持・9 品詞 CID/MID マッピング・10,000 件 / 2 MB 上限・入力読みスコープ最大 32 件一時注入＋単体読み完全一致 1 位優先・複文節日常語非干渉・`InputContext.secure` 完全バイパス）、周囲文脈読み込み ON/OFF 設定（`settings.json`：`disabledBySetting` フォールバック・OFF 時 AXUIElement / AXManualAccessibility 完全スキップ＋`IsSecureEventInputEnabled()` 遮断維持）、および別プロセス設定アプリ `SumiFuji.app/Contents/Helpers/SumiFujiSettings.app`（`ZenzBackend.framework` 非リンク・ウィンドウ閉鎖即終了・3 重経路による IME 再起動なし自動反映）を実装。
+  - **Step 4C-2**: ユーザー辞書を直接開くショートカット導線（既定 `Ctrl+Shift+D`、`idle` 時のみ反応・非 `idle` 時は透過、`settings.json` からのキーバインド変更・有効/無効・初期値リセット＋IME 再起動なし即時反映）、クリップボード不使用の 2 段構え選択テキスト取得（第 1 経路 `IMKTextInput`・第 2 経路 AX `kAXSelectedTextAttribute` 非同期 80ms フォールバック・`IsSecureEventInputEnabled()` / `AXSecureTextField` 完全遮断・`UserDictionaryPrefillSanitizer` サニタイズ）、`0600` ローカル `AF_UNIX` ソケットによる揮発性ワンショット IPC（`getpeereid` / `LOCAL_PEERPID` / `proc_pidpath` 検証・TTL 10 秒・未起動／既起動単一経路）、および `SumiFujiSettings` のタブ切替・単語欄プリフィル・「読み」欄初期フォーカス＋Enter 登録 UX を実装。
+  - **Step 4C-3**: 他 IME 辞書インポート機能（`UserDictionaryImporter` / `UserDictionaryStore.appendEntries` / `UserDictionaryImportSheet`）を実装。Google 日本語入力 (Mozc)・Microsoft IME（UTF-16 BOM / UTF-8 / 条件付き Shift_JIS CP932・`!` ヘッダ）・macOS テキスト辞書／SumiFuji TSV・macOS 標準ユーザ辞書（`.plist`：XML / Binary 双方）を自動判別し、書き込み前のプレビュー確認シートと TOCTOU 再照合付き 1 回 atomic 非破壊マージ（IME 再起動なし即反映）に対応。
 - **Phase 4D（Step 4D-1 / Step 4D-2 完了）**:
   - **Step 4D-1**: 設定アプリへ「入力・キー操作」タブを新設（辞書ショートカットカードを移設）し、`settings.json` の `inputMode`（`romaji` / `kana`）によるローマ字入力・JIS かな標準配列（全 48 物理キー・濁点 21 文字／半濁点 5 文字の NFC 後置合成・JIS 固有キー `kVK_JIS_Yen` / `kVK_JIS_Underscore` 対応・かな入力時 Shift 一時英数無効化）の切替と `InputStateMachine` の `idle` 境界安全反映を実装。
-  - **Step 4D-2**: ローマ字カスタム（`~/Library/Application Support/KotoType/romaji_custom.tsv`：UTF-8 BOM なし LF・BOM/CRLF/CR 許容・`#` コメント保持での追加／削除／全クリア・先勝ち重複排除・上限 1,000 件 / 256 KB・設定アプリ初回操作時のみテンプレート生成、`settings.json` の `romajiCustomEnabled` 既定 `true`）、`IMECore` の不変 `RomajiRuleTable` オーバーレイ（無効・0 件時は `.default` で既存挙動と 100% 一致）と `RomajiBuffer` 最長一致プレフィックスバックトラック・`flushUnit()` テーブル照合、`RuntimeServices` の 3 重監視統合＋世代番号キャッシュによる O(1) 即時反映、および `KotoTypeSettings` の `RomajiCustomCard`（かな入力選択時は保存値を変更せず `.disabled(true)`・`.opacity(0.52)` でグレーアウト）を実装。
+  - **Step 4D-2**: ローマ字カスタム（`~/Library/Application Support/SumiFuji/romaji_custom.tsv`：UTF-8 BOM なし LF・BOM/CRLF/CR 許容・`#` コメント保持での追加／削除／全クリア・先勝ち重複排除・上限 1,000 件 / 256 KB・設定アプリ初回操作時のみテンプレート生成、`settings.json` の `romajiCustomEnabled` 既定 `true`）、`IMECore` の不変 `RomajiRuleTable` オーバーレイ（無効・0 件時は `.default` で既存挙動と 100% 一致）と `RomajiBuffer` 最長一致プレフィックスバックトラック・`flushUnit()` テーブル照合、`RuntimeServices` の 3 重監視統合＋世代番号キャッシュによる O(1) 即時反映、および `SumiFujiSettings` の `RomajiCustomCard`（かな入力選択時は保存値を変更せず `.disabled(true)`・`.opacity(0.52)` でグレーアウト）を実装。
 
 ---
 
@@ -133,7 +133,7 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   2. Accessibility 権限 ON かつ非空テキスト取得成功 → AX の前後テキストを採用（履歴を混ぜない）
   3. 権限 OFF / タイムアウト / 取得不可（Canvas 等） / 空欄 → メモリ上の `CommittedHistoryBuffer`（最大 **2,000 文字**）へ自動フォールバック
 - **安全な実機計測 CLI**:
-  - `KotoType --probe-context`（`Scripts/probe_context.sh`）により、テキスト本文・ウィンドウタイトルを 1 文字も扱わず、取得成否・文字数・`AXSecureTextField` 判定・所要時間（ms）のみを計測できる（`--max-preceding <文字数>` で取得上限を切替比較可能）。
+  - `SumiFuji --probe-context`（`Scripts/probe_context.sh`）により、テキスト本文・ウィンドウタイトルを 1 文字も扱わず、取得成否・文字数・`AXSecureTextField` 判定・所要時間（ms）のみを計測できる（`--max-preceding <文字数>` で取得上限を切替比較可能）。
 
 ### 2.6 未確定下線表示・候補ウィンドウ UI（実機対応含む）
 - **TSM 標準属性による文節下線表示（`InputController`）**:
@@ -145,9 +145,9 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   - **Spaces 切替時の非追従**: `NSWorkspace.activeSpaceDidChangeNotification` を購読し、仮想デスクトップ（Spaces）切替時に候補ウィンドウを即座に非表示（`hide()`）にして他スペースへ取り残されるのを防ぐ。
 
 ### 2.7 ユーザー辞書・文脈読み込み ON/OFF・別プロセス設定アプリ（Step 4C-1）
-- **軽量共有モジュール `KotoTypeStorage`**:
-  - `Packages/IMECore/Package.swift` に `Foundation` のみ依存のライブラリ `KotoTypeStorage` を分離し、`IMECore`（IME 本体）と `KotoTypeSettings`（設定アプリ）の双方から依存する（設定アプリへ `ZenzBackend.framework` をリンクさせない）。
-  - 永続データは `~/Library/Application Support/KotoType/` 配下の `user_dictionary.tsv`・`romaji_custom.tsv`・`settings.json` のみに厳格分離し、取得文脈・動的辞書は揮発性を維持する。
+- **軽量共有モジュール `SumiFujiStorage`**:
+  - `Packages/IMECore/Package.swift` に `Foundation` のみ依存のライブラリ `SumiFujiStorage` を分離し、`IMECore`（IME 本体）と `SumiFujiSettings`（設定アプリ）の双方から依存する（設定アプリへ `ZenzBackend.framework` をリンクさせない）。
+  - 永続データは `~/Library/Application Support/SumiFuji/` 配下の `user_dictionary.tsv`・`romaji_custom.tsv`・`settings.json` のみに厳格分離し、取得文脈・動的辞書は揮発性を維持する。
 - **ユーザー辞書（`user_dictionary.tsv`）と変換統合**:
   - 形式：`読み\t単語\t品詞(任意)\tコメント(任意)`（UTF-8 BOM なし LF 書き出し、読み込み時は BOM・CRLF 許容、`#` コメント行・空行を保持して atomic 置換）。未作成時は設定アプリ初回起動または「TSV を開く」押下時のみテンプレート生成（変換ホットパスでは自動生成しない）。
   - バリデーション：読みは NFC 正規化後ひらがな・全角カタカナ・`ー`・`・` のみ 1〜20 文字、単語は 1〜128 文字（制御文字・タブ・改行不可）、重複 `(katakanaReading, word)` 先勝ち排除、上限 10,000 件 / 2 MB。
@@ -158,18 +158,18 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 - **周囲文脈読み込み ON/OFF（`settings.json`）**:
   - `accessibilityContextEnabled`（既定 `true`）が OFF のとき、`ContextCollector` は `collectAsync` / `startMonitoringWorkspace` / `checkSecureFieldForCommitAsync` で `AXUIElement` / `AXManualAccessibility` 呼び出しを完全スキップし、`ContextAssembler` は `status = .disabledBySetting` で `CommittedHistoryBuffer` フォールバックへ落とす（`ContextProbeCLI` も連動計測）。
   - 設定 OFF 時でも `IsSecureEventInputEnabled()` による機密入力遮断と確定履歴記録抑止は確実に維持する。
-- **入力メニューと別プロセス設定アプリ（`KotoTypeSettings.app`）**:
-  - `InputController.menu()` は「KotoType 設定…」の 1 項目のみを返す。
-  - `KotoType.app/Contents/Helpers/KotoTypeSettings.app`（Bundle ID: `io.github.koto-memo-labo.inputmethod.KotoType.Settings`、無通信 entitlements）として同梱。左サイドバー（「ユーザー辞書」「入力・キー操作」「文脈・プライバシー」）＋右ペインカード型 UI で変更は自動保存。
+- **入力メニューと別プロセス設定アプリ（`SumiFujiSettings.app`）**:
+  - `InputController.menu()` は「SumiFuji 設定…」の 1 項目のみを返す。
+  - `SumiFuji.app/Contents/Helpers/SumiFujiSettings.app`（Bundle ID: `io.github.koto-memo-labo.inputmethod.SumiFuji.Settings`、無通信 entitlements）として同梱。左サイドバー（「ユーザー辞書」「入力・キー操作」「文脈・プライバシー」）＋右ペインカード型 UI で変更は自動保存。
   - 通常アプリ（Dock 表示、`Cmd+W` / `Cmd+Q` 対応）かつ `applicationShouldTerminateAfterLastWindowClosed(_:)` で `true` を返しウィンドウ閉鎖時に即終了（常駐メモリ 0）。重複起動時は既存ウィンドウを最前面化。
   - `RuntimeServices` は（A）ローカル `DistributedNotificationCenter`（通知名と最小限の Bool 権限フラグのみ、本文・登録語・パスは一切乗せない）、（B）設定ディレクトリ `DispatchSource` 監視、（C）`converterQueue` でのスロットル付き `(mtime, size, inode)` チェックの 3 重経路でメインスレッド非接触のまま IME 再起動なしに自動反映する。
 
 - **他 IME 辞書インポート（Step 4C-3：`UserDictionaryImporter` / `UserDictionaryImportSheet`）**:
   - 対応形式（自動判別・読み取り専用、インポート元ファイル上限 **8 MB**・通常ファイル `S_IFREG` のみ受理、元ファイルは一切変更しない）：
-    - **TSV テキスト辞書（`.txt` / `.tsv`）**：Google 日本語入力（Mozc：UTF-8 BOM あり/なし）、Microsoft IME（UTF-16LE/BE BOM・UTF-8・条件付き Shift_JIS CP932、`!` ヘッダ行無視）、macOS 日本語 IM テキスト辞書／KotoType 形式（`#` コメント行無視、品詞列省略可）。Shift_JIS (CP932) フォールバックは UTF-8 厳密デコード失敗かつ NUL 非含有時に限り、MS-IME ヘッダまたは有効エントリ 1 件以上が抽出できる場合のみ受理してバイナリ誤読・文字化けを防止する。
+    - **TSV テキスト辞書（`.txt` / `.tsv`）**：Google 日本語入力（Mozc：UTF-8 BOM あり/なし）、Microsoft IME（UTF-16LE/BE BOM・UTF-8・条件付き Shift_JIS CP932、`!` ヘッダ行無視）、macOS 日本語 IM テキスト辞書／SumiFuji 形式（`#` コメント行無視、品詞列省略可）。Shift_JIS (CP932) フォールバックは UTF-8 厳密デコード失敗かつ NUL 非含有時に限り、MS-IME ヘッダまたは有効エントリ 1 件以上が抽出できる場合のみ受理してバイナリ誤読・文字化けを防止する。
     - **macOS 標準ユーザ辞書（`.plist`）**：`PropertyListSerialization` で XML / Binary 双方を読み取り、配列内 `{ "shortcut", "phrase" }` を読み／単語として取り込む（ASCII 略語等の読み規約外は書式対象外として安全にスキップ・件数報告）。
   - 品詞マッピング（`UserDictionaryImportPartOfSpeechMapper`）：主要品詞（`固有名詞`/`短縮よみ`→`固有名詞`、`名詞`/`普通名詞`/`名詞形動`/`単漢字`→`名詞`、`サ変名詞`/`さ変名詞`/`名詞サ変`→`サ変名詞`、`人名`・`姓`・`名`、`組織`/`団体`/`会社`→`組織`、`地名`/`地名その他`→`地名`、`記号`/`顔文字`→`記号`）を変換し、Mozc 固有の変換抑止指定 `抑制単語` は対象外スキップ、未知品詞および品詞省略時は既定の `固有名詞` へ安全フォールバックする（未知品詞フォールバック件数はプレビューへ明示）。
-  - 非破壊マージとプレビュー確認 UI：`KotoTypeSettings`「ユーザー辞書」タブの「インポート…」から `NSOpenPanel`（単一選択・`UTType` 指定）で選択したファイルをバックグラウンド解析し、検出フォーマット・文字コード・新規追加件数・重複件数（既存／ファイル内）・書式対象外件数・上限超過切り捨て件数・先頭サンプルをプレビューシートで提示（0 件時は取り込みボタン無効化＋理由表示、シート表示中の `reloadAllFromDisk()` で状態がリセットされない）。承認時は `UserDictionaryStore.appendEntries(_:)` が最新ディスク状態へ TOCTOU 再照合（`(katakanaReading, word)` 先勝ち重複排除・10,000 件＋2 MB 二段上限ガード・既存ファイル破損保護）を行い、既存の `#` コメント行・空行・既存エントリを保持したまま **1 回の atomic 書き込み**と 1 回の `userDictionaryDidChangeNotification` 送信で IME 再起動なしに即時反映する。
+  - 非破壊マージとプレビュー確認 UI：`SumiFujiSettings`「ユーザー辞書」タブの「インポート…」から `NSOpenPanel`（単一選択・`UTType` 指定）で選択したファイルをバックグラウンド解析し、検出フォーマット・文字コード・新規追加件数・重複件数（既存／ファイル内）・書式対象外件数・上限超過切り捨て件数・先頭サンプルをプレビューシートで提示（0 件時は取り込みボタン無効化＋理由表示、シート表示中の `reloadAllFromDisk()` で状態がリセットされない）。承認時は `UserDictionaryStore.appendEntries(_:)` が最新ディスク状態へ TOCTOU 再照合（`(katakanaReading, word)` 先勝ち重複排除・10,000 件＋2 MB 二段上限ガード・既存ファイル破損保護）を行い、既存の `#` コメント行・空行・既存エントリを保持したまま **1 回の atomic 書き込み**と 1 回の `userDictionaryDidChangeNotification` 送信で IME 再起動なしに即時反映する。
 
 ### 2.8 ショートカットによるユーザー辞書直接起動・選択語句プリフィル・キーバインド変更（Step 4C-2）
 - **ショートカット仕様とカスタマイズ（`UserDictionaryShortcutSetting` / `ShortcutConfiguration`）**:
@@ -185,9 +185,9 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   - **機密入力欄遮断・サニタイズ（`UserDictionaryPrefillSanitizer`）**: `IsSecureEventInputEnabled()` または `AXSecureTextField` では選択テキスト取得を完全遮断して空欄で開く。NFC 正規化後、改行・タブ・制御文字・`U+2028`/`U+2029` を 1 文字でも含む場合、および非制御空白トリム後に空文字または 128 文字超となる場合は単語欄へセットせず空欄で開く（送信側・受信側の双方で二重適用）。
 - **別プロセス間の揮発性ローカル IPC（`SettingsLaunchIPC`）**:
   - 選択語句はディスク・コマンドライン引数・`DistributedNotificationCenter.userInfo`・クリップボードへ一切書き出さない。
-  - `KotoType` 本体側が `confstr(_CS_DARWIN_USER_TEMP_DIR)` 配下の `0700` 専用ディレクトリ内に `0600` の `AF_UNIX` ソケット（`DispatchSource.makeReadSource` 非ブロッキング）を待ち受け、保留中の `SettingsLaunchIntent` をメモリ上に最大 1 件（TTL 10 秒）保持する。
-  - `accept()` 後に `getpeereid`（同一実効 UID）および `LOCAL_PEERPID`＋`proc_pidpath`（バンドル同梱の `Contents/Helpers/KotoTypeSettings.app/Contents/MacOS/KotoTypeSettings` と完全一致）を検証し、正規クライアントへ送信した瞬間にメモリから即破棄する（ワンショット消費）。
-  - `KotoTypeSettings` は新規起動時（二重起動チェック通過後）および既起動時の再前面化通知受信時の単一経路でソケットからインテントを非同期 pull し、タブ切替・単語欄プリフィル・「読み」欄への初期フォーカス（`@FocusState`＋サイドバー奪取補完）を行う。通常起動（「KotoType 設定…」メニュー等）時は `KotoType` 側が保留インテントをクリアするため、既存入力内容を消さずに開く。
+  - `SumiFuji` 本体側が `confstr(_CS_DARWIN_USER_TEMP_DIR)` 配下の `0700` 専用ディレクトリ内に `0600` の `AF_UNIX` ソケット（`DispatchSource.makeReadSource` 非ブロッキング）を待ち受け、保留中の `SettingsLaunchIntent` をメモリ上に最大 1 件（TTL 10 秒）保持する。
+  - `accept()` 後に `getpeereid`（同一実効 UID）および `LOCAL_PEERPID`＋`proc_pidpath`（バンドル同梱の `Contents/Helpers/SumiFujiSettings.app/Contents/MacOS/SumiFujiSettings` と完全一致）を検証し、正規クライアントへ送信した瞬間にメモリから即破棄する（ワンショット消費）。
+  - `SumiFujiSettings` は新規起動時（二重起動チェック通過後）および既起動時の再前面化通知受信時の単一経路でソケットからインテントを非同期 pull し、タブ切替・単語欄プリフィル・「読み」欄への初期フォーカス（`@FocusState`＋サイドバー奪取補完）を行う。通常起動（「SumiFuji 設定…」メニュー等）時は `SumiFuji` 側が保留インテントをクリアするため、既存入力内容を消さずに開く。
 
 ### 2.9 入力方式切替（JIS かな入力）およびローマ字カスタム（Step 4D-1 / Step 4D-2）
 - **入力方式切替と JIS かな入力（Step 4D-1：`JISKanaMapper` / `InputMode` / `InputConfiguration`）**:
@@ -195,7 +195,7 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   - `JISKanaMapper` は JIS かな標準配列の全 48 物理仮想キーコード（`kVK_JIS_Yen` / `kVK_JIS_Underscore` 含む）を重複なく定義し、濁点（`゛`・21 文字）および半濁点（`゜`・5 文字）は直前の未確定かなへ NFC 単一スカラーとして自動合成する（結合不可時は記号をそのまま出力）。かな入力時は Shift を小書き文字・記号入力に割り当て、Shift 一時英数モードを無効化する。
   - `InputStateMachine` は `InputConfiguration`（`inputMode`・`romajiTable`）を保持し、未確定・変換中の設定変更は保留して `idle` 境界（確定・Esc・Backspace 全消去・`reset()`・変換中次文字入力）で安全反映する。
 - **ローマ字カスタムの永続化とバリデーション（Step 4D-2：`RomajiCustomEntry` / `RomajiCustomTSVCodec` / `RomajiCustomStore`）**:
-  - 永続ファイル：`~/Library/Application Support/KotoType/romaji_custom.tsv`（`打鍵\t出力\tコメント(任意)`、UTF-8 BOM なし LF 書き出し・BOM/CRLF/CR 許容読み込み、`#` コメント行・空行保持での追加／削除／全クリア、先勝ち重複排除、上限 **1,000 件 / 256 KB**）。変換・入力ホットパスでは自動生成せず、設定アプリの初回操作時（追加／TSV を開く）のみテンプレート生成する。
+  - 永続ファイル：`~/Library/Application Support/SumiFuji/romaji_custom.tsv`（`打鍵\t出力\tコメント(任意)`、UTF-8 BOM なし LF 書き出し・BOM/CRLF/CR 許容読み込み、`#` コメント行・空行保持での追加／削除／全クリア、先勝ち重複排除、上限 **1,000 件 / 256 KB**）。変換・入力ホットパスでは自動生成せず、設定アプリの初回操作時（追加／TSV を開く）のみテンプレート生成する。
   - `settings.json` に `romajiCustomEnabled: Bool`（既定 `true`、欠損・型不正時は他フィールドを壊さず `true` へ安全フォールバック）を保持する。
   - バリデーション：打鍵（`input`）は空白を除く ASCII 印字文字（`0x21...0x7E`）1〜6 文字・英字小文字正規化・先頭 `#` 禁止（制御文字・タブ・改行・非 ASCII 不可）。出力（`output`）は NFC 正規化後 1〜16 文字・空文字／空白のみ／制御文字／タブ／改行／`U+2028`/`U+2029` 不可（ひらがな・全角カタカナ・記号・漢字・英数字を許可）。コメントは 1 行正規化。
   - `RomajiCustomStore` は `(mtime, size, inode)` 変更検知と世代番号管理を備え、不正 UTF-8 バイト列・256 KB 超過・書式不正行でもクラッシュせず安全フォールバックする。
@@ -212,19 +212,19 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 ## 3. セキュリティ・プライバシー要件およびローカルモデル配置
 
 ### 3.1 プライバシー・セキュリティ原則（OSS 公開前提）
-- **完全ローカル・無通信**: `App/Resources/KotoType.entitlements` に通信権限を持たせず、外部送信処理や自動ダウンロード処理を一切実装しない。
+- **完全ローカル・無通信**: `App/Resources/SumiFuji.entitlements` に通信権限を持たせず、外部送信処理や自動ダウンロード処理を一切実装しない。
 - **オプトイン設計**: Accessibility 権限はデフォルト OFF 前提とし、`AXIsProcessTrusted()` のみで判定（勝手に権限ダイアログを出さない）。未許可でも IME の基本機能（入力・変換・確定・履歴フォールバック）が完全に動作する。
 - **機密入力欄の完全除外**: `IsSecureEventInputEnabled()` が真のとき、および `AXSecureTextField` フォーカス時は、文脈取得・Zenzai 推論・リランキング・文節文脈合成・文節後処理フック・確定履歴バッファへの記録を一切行わない。
 - **取得文脈の揮発性**: 取得した周囲テキスト・ウィンドウタイトル・確定履歴バッファはメモリ上のみで保持し、ディスク保存およびログ出力（`print` / `NSLog` / `os_log`）を禁止する。
-- **個人データ・モデルの分離**: ローカル GGUF モデルおよび将来のユーザー辞書・学習データは `~/Library/Application Support/KotoType/` 配下に保存し、Git リポジトリには一切含めない。
+- **個人データ・モデルの分離**: ローカル GGUF モデルおよび将来のユーザー辞書・学習データは `~/Library/Application Support/SumiFuji/` 配下に保存し、Git リポジトリには一切含めない。
 
 ### 3.2 GGUF モデルのローカル配置仕様とフォールバック（`ZenzaiModelLocator`）
 - **自動ダウンロードなし・`.app` バンドル非同梱**。
 - **解決優先順位**:
-  1. 環境変数 `KOTOTYPE_ZENZAI_MODEL_PATH`（設定時はそのパスのみを検証。無効な場合は意図しない別モデル誤読を防ぐため `nil` を返す）
-  2. 新既定モデル：`~/Library/Application Support/KotoType/Models/zenz-v3.2-small-Q5_K_M.gguf`（`zenz-v3.2` 系では `enableRightSideContext = true` を自動有効化）
-  3. 後方互換フォールバック：`~/Library/Application Support/KotoType/Models/zenz-v3.1-small.gguf`（非対応モデルでは安全弁として `enableRightSideContext = false` を自動適用）
-  4. フォールバック探索：上記が存在しない場合、`~/Library/Application Support/KotoType/Models/` 配下の読み取り可能な `.gguf` ファイルを名前順で 1 件選択
+  1. 環境変数 `SUMIFUJI_ZENZAI_MODEL_PATH`（設定時はそのパスのみを検証。無効な場合は意図しない別モデル誤読を防ぐため `nil` を返す）
+  2. 新既定モデル：`~/Library/Application Support/SumiFuji/Models/zenz-v3.2-small-Q5_K_M.gguf`（`zenz-v3.2` 系では `enableRightSideContext = true` を自動有効化）
+  3. 後方互換フォールバック：`~/Library/Application Support/SumiFuji/Models/zenz-v3.1-small.gguf`（非対応モデルでは安全弁として `enableRightSideContext = false` を自動適用）
+  4. フォールバック探索：上記が存在しない場合、`~/Library/Application Support/SumiFuji/Models/` 配下の読み取り可能な `.gguf` ファイルを名前順で 1 件選択
 - **未配置・破損時の動作**: エラーや警告ダイアログを出さず、`WarmupPromotingConverter` が `.fallbackOnly` へ遷移して軽量リランカー単体で継続動作する。
 
 ---
@@ -235,7 +235,7 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 コアロジックを `InputMethodKit` / `AppKit` から完全に分離した Swift Package（`Packages/IMECore`）として配置し、`App/` も SwiftPM（Swift 6.1 tools / macOS 14+ / `swift build --build-system swiftbuild`）でビルドする構成とする。
 
 ```text
-koto-type/
+sumifuji/
 ├── README.md                                 # 導入・ビルド・モデル配置・テスト実行ガイド
 ├── RULES.md                                  # 開発・プライバシー・コーディング規約
 ├── SPEC.md                                   # 本仕様書
@@ -245,9 +245,9 @@ koto-type/
 │   └── probe_context.sh                      # 本文非出力の文脈取得実機計測 CLI ラッパー
 ├── Packages/
 │   └── IMECore/                              # InputMethodKit / AppKit 非依存の純粋 Swift Package
-│       ├── Package.swift                     # KotoTypeStorage（Foundation のみ）＋ IMECore（opt-in Trait: Zenzai / ZenzaiCPU）
+│       ├── Package.swift                     # SumiFujiStorage（Foundation のみ）＋ IMECore（opt-in Trait: Zenzai / ZenzaiCPU）
 │       ├── Sources/
-│       │   ├── KotoTypeStorage/              # 永続パス・設定 JSON・ユーザー辞書 TSV・ローマ字カスタム TSV・ショートカット設定・プリフィルサニタイザ・0600 ローカル IPC
+│       │   ├── SumiFujiStorage/              # 永続パス・設定 JSON・ユーザー辞書 TSV・ローマ字カスタム TSV・ショートカット設定・プリフィルサニタイザ・0600 ローカル IPC
 │       │   └── IMECore/
 │       │   ├── IMECore.swift
 │       │   ├── Context/
@@ -281,16 +281,16 @@ koto-type/
 │       │       └── CharacterTransformer.swift # F6〜F10 / Ctrl+J/K/L 種別変換
 │       └── Tests/IMECoreTests/               # 単体テスト・リランカー／Zenzai 4 パターン比較ベンチマーク
 └── App/                                      # macOS InputMethodKit アプリ＋別プロセス設定アプリ（SwiftPM）
-    ├── Package.swift                         # KotoType（Zenzai 有効 IMECore + KotoTypeStorage）＋ KotoTypeSettings（KotoTypeStorage のみ）
+    ├── Package.swift                         # SumiFuji（Zenzai 有効 IMECore + SumiFujiStorage）＋ SumiFujiSettings（SumiFujiStorage のみ）
     ├── Resources/
     │   ├── Info.plist                        # InputMethodConnectionName, ComponentInputModeDict 等
-    │   ├── KotoType.entitlements             # 通信権限なし設定
+    │   ├── SumiFuji.entitlements             # 通信権限なし設定
     │   ├── en.lproj/InfoPlist.strings
     │   └── ja.lproj/InfoPlist.strings
     ├── SettingsResources/
-    │   ├── Info.plist                        # KotoTypeSettings.app メタデータ（通常アプリ）
-    │   └── KotoTypeSettings.entitlements     # 通信権限なし設定
-    ├── SettingsSources/                      # 別プロセス設定アプリ（SwiftUI + AppKit + KotoTypeStorage、ZenzBackend 非依存）
+    │   ├── Info.plist                        # SumiFujiSettings.app メタデータ（通常アプリ）
+    │   └── SumiFujiSettings.entitlements     # 通信権限なし設定
+    ├── SettingsSources/                      # 別プロセス設定アプリ（SwiftUI + AppKit + SumiFujiStorage、ZenzBackend 非依存）
     └── Sources/
         ├── main.swift                        # IMKServer 起動（--probe-context CLI 分岐含む）
         ├── InputController.swift             # IMKInputController（キーイベント振り分け・1 項目入力メニュー）
@@ -311,18 +311,18 @@ koto-type/
 ### 4.3 ビルド・固定証明書署名・配置ワークフロー（`Scripts/build_and_install.sh`）
 - **対応オプション**：`--release`（デフォルト）、`--debug`、`--register`（既存登録があっても `lsregister` / `TISRegisterInputSource` を強制再実行）、`--no-reload`（配置後の自動リロードをスキップ）。
 - **コード署名証明書の解決優先順位**：
-  1. 環境変数 `KOTOTYPE_CODESIGN_IDENTITY`（証明書名または SHA-1 ハッシュ。`"-"` で明示アドホック、未検出・重複時はエラー終了）
-  2. キーチェーン上のデフォルトローカル証明書 `"KotoType Local Dev"` を自動検出
+  1. 環境変数 `SUMIFUJI_CODESIGN_IDENTITY`（証明書名または SHA-1 ハッシュ。`"-"` で明示アドホック、未検出・重複時はエラー終了）
+  2. キーチェーン上のデフォルトローカル証明書 `"SumiFuji Local Dev"` を自動検出
   3. 未検出時はアドホック署名（`"-"`）へフォールバック
 - **TCC 権限維持（CDHash 非依存化）**：固定証明書署名時は `--timestamp=none` を指定して Designated Requirement が CDHash に依存しない署名とし、再ビルド後のアクセシビリティ権限失効を防ぐ。
 - **バンドル組み立て・フレームワーク同梱・検証**：
   - `Contents/Resources/` へ `Info.plist`、`*.lproj`、AzooKey 辞書リソースバンドル（`*.bundle`）を同梱。
   - `Contents/Frameworks/` へ `ZenzBackend.framework` 等の `@rpath` 動的フレームワーク／`.dylib` を同梱し、バイナリの `LC_RPATH` に `@executable_path/../Frameworks` を保証する。
-  - `Contents/Helpers/KotoTypeSettings.app` を組み立て、`otool -L` で `ZenzBackend.framework` 非リンクを検証する。
-  - **内側→外側の明示署名**：`Contents/Frameworks/` 配下（entitlements なし）→ `Contents/Helpers/KotoTypeSettings.app`（無通信 entitlements）→ `KotoType.app` 本体（`--deep` なし、`KotoType.entitlements`）の順で署名する。
-  - `otool -L` / `otool -l` による `@rpath` 解決・非リンク検証と、`codesign --verify --strict`（Frameworks）＋ `codesign --verify --deep --strict`（`KotoTypeSettings.app` / `KotoType.app`）で健全性を検証する。
+  - `Contents/Helpers/SumiFujiSettings.app` を組み立て、`otool -L` で `ZenzBackend.framework` 非リンクを検証する。
+  - **内側→外側の明示署名**：`Contents/Frameworks/` 配下（entitlements なし）→ `Contents/Helpers/SumiFujiSettings.app`（無通信 entitlements）→ `SumiFuji.app` 本体（`--deep` なし、`SumiFuji.entitlements`）の順で署名する。
+  - `otool -L` / `otool -l` による `@rpath` 解決・非リンク検証と、`codesign --verify --strict`（Frameworks）＋ `codesign --verify --deep --strict`（`SumiFujiSettings.app` / `SumiFuji.app`）で健全性を検証する。
 - **インプレース配置と自動リロード**：
-  - KotoType 選択中は一時的に別入力ソースへ退避 → 既存 `KotoTypeSettings` / `KotoType` プロセス停止 → `rsync -a --delete` で `~/Library/Input Methods/KotoType.app` へインプレース同期 → 必要時に TIS 登録および `TISEnableInputSource` で有効化 → `TISSelectInputSource` で自動リロード（元の入力ソース復元含む）。
+  - SumiFuji 選択中は一時的に別入力ソースへ退避 → 既存 `SumiFujiSettings` / `SumiFuji` プロセス停止 → `rsync -a --delete` で `~/Library/Input Methods/SumiFuji.app` へインプレース同期 → 必要時に TIS 登録および `TISEnableInputSource` で有効化 → `TISSelectInputSource` で自動リロード（元の入力ソース復元含む）。
 
 ---
 
@@ -365,7 +365,7 @@ koto-type/
 - **Hybrid**：合計 Top-1 `14/14 (100.0%)` / 初回ロード `84.4 ms` / 定常平均 `22.75 ms` / 定常 p95 `28.10 ms`
 
 ### 5.3 Step 3-3（文節自動リランク後処理）定量評価および Oracle 診断結果
-- **評価条件**：Release ビルド（`-c release --traits Zenzai`）/ Apple M4 / `zenz-v3.2-small-Q5_K_M.gguf` / `enableRightSideContext=true` / `requestRichCandidates=false` / `inferenceLimit=3` / `convertWithClauses` 経路（`KOTOTYPE_EVAL_CLAUSE_RERANK=0` vs `1`）
+- **評価条件**：Release ビルド（`-c release --traits Zenzai`）/ Apple M4 / `zenz-v3.2-small-Q5_K_M.gguf` / `enableRightSideContext=true` / `requestRichCandidates=false` / `inferenceLimit=3` / `convertWithClauses` 経路（`SUMIFUJI_EVAL_CLAUSE_RERANK=0` vs `1`）
 - **OFF（`NoOpClausePostProcessor`）vs ON（`AutoRerankingClausePostProcessor`）比較**：
   - **36 問（`eval_dataset.json`）**: Exact `32/36 (88.9%) → 32/36 (88.9%)`（Win 0 / Loss 0、CER `1.51% → 1.51%`）、定常レイテンシ mean `12.35 → 13.19 ms` (`+0.84 ms`) / p50 `9.80 → 11.68 ms` / p95 `27.21 → 24.02 ms`、発火 0 文、読み連結不変条件 36/36。
   - **Wikipedia 300 問（`eval_dataset_wiki_300.json`）**: Exact `213/300 (71.0%) → 210/300 (70.0%)`（Win 0 / Loss 3、Both Wrong 内改善 1 件 `wp007`、CER `3.30% → 3.37%`）、定常レイテンシ mean `33.11 → 38.43 ms` (`+5.31 ms`) / p50 `31.76 → 37.07 ms` (`+5.31 ms`) / p95 `51.63 → 61.42 ms` (`+9.79 ms`)、発火 4 文（4/1,537 文節）、読み連結不変条件 300/300、第 2 候補保持 4/4。
@@ -450,9 +450,9 @@ koto-type/
    - 全 5 データセット（計 866 文）で **Exact Loss = 0・Win 7 / Loss 0・BW 改善 12 vs 悪化 1・構造不変条件 100%** を達成、全 204 テスト通過および実機ビルド配置完了。
    - **実機 UX 改善（カタカナ過細分化防止・再変換候補補完）**：`ClauseSegmenter` Stage 2 に連続純カタカナ短断片結合ガード（小書きカタカナ／長音始まり、または 2 文字以下の純カタカナ断片を同一文節へ結合し、3 文字以上同士の自然な 2 語分割は維持）を追加し、`AzooKeyConverter` / `ContextRerankingConverter` の Zenzai ON 単文節再変換（`reconvertClause`）および単文節初回変換へ軽量辞書候補マージ補完（1 位順位・複文節初回変換レイテンシ・`InputContext.secure` 非干渉）を実装。全 210 テスト（19 スイート）通過および実機確認完了。
 10. **Phase 4C（Step 4C-1 / Step 4C-2 / Step 4C-3 完了）**:
-    - **Step 4C-1**：`KotoTypeStorage` モジュール分離、ユーザー辞書（`user_dictionary.tsv`：TSV コーデック・バリデーション・9 品詞 CID/MID・入力読みスコープ注入＋完全一致 2 位以降補完・日常語非干渉・`InputContext.secure` 完全バイパス）、周囲文脈読み込み ON/OFF トグル（`settings.json`・`disabledBySetting`・OFF 時 AX 完全スキップ＋`IsSecureEventInputEnabled()` 遮断維持）、別プロセス設定アプリ `KotoTypeSettings.app`（`ZenzBackend.framework` 非リンク・ウィンドウ閉鎖即終了・3 重自動反映）を実装。
+    - **Step 4C-1**：`SumiFujiStorage` モジュール分離、ユーザー辞書（`user_dictionary.tsv`：TSV コーデック・バリデーション・9 品詞 CID/MID・入力読みスコープ注入＋完全一致 2 位以降補完・日常語非干渉・`InputContext.secure` 完全バイパス）、周囲文脈読み込み ON/OFF トグル（`settings.json`・`disabledBySetting`・OFF 時 AX 完全スキップ＋`IsSecureEventInputEnabled()` 遮断維持）、別プロセス設定アプリ `SumiFujiSettings.app`（`ZenzBackend.framework` 非リンク・ウィンドウ閉鎖即終了・3 重自動反映）を実装。
     - **Step 4C-2**：ユーザー辞書直接起動ショートカット（既定 `Ctrl+Shift+D`、`idle` のみ反応・非 `idle` 透過、設定画面からのキーバインド変更・有効/無効・初期値リセット＋安全バリデーション＋IME 再起動なし即時反映）、クリップボード不使用の 2 段構え選択テキスト取得（`IMKTextInput`＋AX `kAXSelectedTextAttribute` 80ms フォールバック・`IsSecureEventInputEnabled()`/`AXSecureTextField` 完全遮断・`UserDictionaryPrefillSanitizer`）、`0600` ローカル `AF_UNIX` ソケットによるワンショット揮発性 IPC（`getpeereid`/`LOCAL_PEERPID`/`proc_pidpath` 検証・TTL 10 秒）、および「読み」欄初期フォーカス＋Enter 登録 UX を実装。単体テスト 234 tests / 21 suites（Trait なし・`-c release --traits Zenzai` 双方）・静的規約チェック 0 件違反・実機ビルド配置／固定証明書署名／依存検証を全通過。
-    - **Step 4C-3**：他 IME 辞書インポート機能（Google 日本語入力 / Microsoft IME（UTF-16 BOM・UTF-8・条件付き Shift_JIS CP932・`!` ヘッダ）/ macOS テキスト辞書・KotoType TSV / macOS 標準ユーザ辞書 `.plist`（XML・Binary）の自動判別、主要品詞マッピング＋Mozc `抑制単語` スキップ＋未知品詞フォールバック、8 MB 読込上限・10,000 件＋2 MB 二段上限ガード、TOCTOU 再照合付き 1 回 atomic 非破壊マージ、および `KotoTypeSettings` プレビュー確認シート UI）を実装。
+    - **Step 4C-3**：他 IME 辞書インポート機能（Google 日本語入力 / Microsoft IME（UTF-16 BOM・UTF-8・条件付き Shift_JIS CP932・`!` ヘッダ）/ macOS テキスト辞書・SumiFuji TSV / macOS 標準ユーザ辞書 `.plist`（XML・Binary）の自動判別、主要品詞マッピング＋Mozc `抑制単語` スキップ＋未知品詞フォールバック、8 MB 読込上限・10,000 件＋2 MB 二段上限ガード、TOCTOU 再照合付き 1 回 atomic 非破壊マージ、および `SumiFujiSettings` プレビュー確認シート UI）を実装。
 11. **Phase 4D（Step 4D-1 / Step 4D-2 完了）**:
     - **Step 4D-1**：設定アプリへ「入力・キー操作」タブを新設（辞書ショートカットカード移設）し、`settings.json` の `inputMode` によるローマ字入力／JIS かな標準配列（全 48 物理キー・濁点 21 文字／半濁点 5 文字 NFC 後置合成・JIS 固有キー対応・Shift 一時英数無効化）の切替と `InputStateMachine` の `idle` 境界安全反映を実装。
-    - **Step 4D-2**：ローマ字カスタム（`romaji_custom.tsv`：TSV コーデック・バリデーション・コメント保持での追加／削除／全クリア・1,000 件 / 256 KB 上限・設定初回操作時のみテンプレート生成・破損データ安全フォールバック、`settings.json` の `romajiCustomEnabled`）、不変 `RomajiRuleTable` オーバーレイ（無効・0 件時は `.default` で既存挙動 100% 一致）、`RomajiBuffer` 最長一致プレフィックスバックトラック＆`flushUnit()` テーブル照合、`RuntimeServices` の 3 重監視統合＋世代番号キャッシュによる O(1) 即時反映、`KotoTypeSettings` の `RomajiCustomCard`（かな入力選択時のグレーアウト＆保存値非破壊）および `ContextPrivacyView` 反映を実装。単体テスト **262 tests / 23 suites**（Trait なし・`-c release --traits Zenzai` 双方）・静的規約チェック違反 0 件・実機ビルド配置／固定証明書署名／`KotoTypeSettings` の `ZenzBackend.framework` 非リンク検証を全通過。
+    - **Step 4D-2**：ローマ字カスタム（`romaji_custom.tsv`：TSV コーデック・バリデーション・コメント保持での追加／削除／全クリア・1,000 件 / 256 KB 上限・設定初回操作時のみテンプレート生成・破損データ安全フォールバック、`settings.json` の `romajiCustomEnabled`）、不変 `RomajiRuleTable` オーバーレイ（無効・0 件時は `.default` で既存挙動 100% 一致）、`RomajiBuffer` 最長一致プレフィックスバックトラック＆`flushUnit()` テーブル照合、`RuntimeServices` の 3 重監視統合＋世代番号キャッシュによる O(1) 即時反映、`SumiFujiSettings` の `RomajiCustomCard`（かな入力選択時のグレーアウト＆保存値非破壊）および `ContextPrivacyView` 反映を実装。単体テスト **262 tests / 23 suites**（Trait なし・`-c release --traits Zenzai` 双方）・静的規約チェック違反 0 件・実機ビルド配置／固定証明書署名／`SumiFujiSettings` の `ZenzBackend.framework` 非リンク検証を全通過。

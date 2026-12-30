@@ -20,9 +20,9 @@ public enum InputMode: String, CaseIterable, Equatable, Hashable, Codable, Senda
     }
 }
 
-/// `~/Library/Application Support/KotoType/settings.json` に永続化する設定モデル。
+/// `~/Library/Application Support/SumiFuji/settings.json` に永続化する設定モデル。
 /// 欠損キーがあっても安全に既定値へフォールバックしてデコードする。
-public struct KotoTypeSettings: Equatable, Hashable, Codable, Sendable {
+public struct SumiFujiSettings: Equatable, Hashable, Codable, Sendable {
     public static let currentSchemaVersion = 1
 
     /// 設定スキーマバージョン（将来拡張用）。
@@ -37,10 +37,10 @@ public struct KotoTypeSettings: Equatable, Hashable, Codable, Sendable {
     public var userDictionaryShortcut: UserDictionaryShortcutSetting
 
     /// 既定設定（周囲文脈読み込み ON・ローマ字入力・ローマ字カスタム ON・ユーザー辞書ショートカット `Ctrl+Shift+D` 有効・スキーマバージョン 1）。
-    public static let `default` = KotoTypeSettings()
+    public static let `default` = SumiFujiSettings()
 
     public init(
-        schemaVersion: Int = KotoTypeSettings.currentSchemaVersion,
+        schemaVersion: Int = SumiFujiSettings.currentSchemaVersion,
         accessibilityContextEnabled: Bool = true,
         inputMode: InputMode = .romaji,
         romajiCustomEnabled: Bool = true,
@@ -94,12 +94,12 @@ public struct KotoTypeSettings: Equatable, Hashable, Codable, Sendable {
 
 /// 設定ファイル読み込み結果のスナップショット。
 public struct SettingsLoadResult: Equatable, Sendable {
-    public let settings: KotoTypeSettings
+    public let settings: SumiFujiSettings
     public let fileExists: Bool
     public let didFallbackFromCorruptJSON: Bool
 
     public init(
-        settings: KotoTypeSettings,
+        settings: SumiFujiSettings,
         fileExists: Bool,
         didFallbackFromCorruptJSON: Bool
     ) {
@@ -114,22 +114,22 @@ public final class SettingsStore: @unchecked Sendable {
     /// 防御的最大設定ファイルサイズ（64 KB）。異常な巨大ファイルの読み込みを防ぐ。
     public static let maxFileSizeBytes: UInt64 = 64 * 1024
 
-    public let paths: KotoTypePaths
+    public let paths: SumiFujiPaths
     private let lock = NSLock()
-    private var cachedSettings: KotoTypeSettings = .default
+    private var cachedSettings: SumiFujiSettings = .default
     private var cachedDidFallbackFromCorruptJSON = false
     private var cachedFileExists = false
     private var lastFingerprint: FileFingerprint?
     private var hasLoadedOnce = false
     private var lastCheckTime: CFAbsoluteTime = 0
 
-    public init(paths: KotoTypePaths = .default) {
+    public init(paths: SumiFujiPaths = .default) {
         self.paths = paths
         _ = reloadIfChanged()
     }
 
     /// 現在キャッシュされている設定をディスク I/O なしで即座に返す（メインスレッド・変換ホットパス向け）。
-    public func currentSettings() -> KotoTypeSettings {
+    public func currentSettings() -> SumiFujiSettings {
         lock.lock()
         defer { lock.unlock() }
         return cachedSettings
@@ -208,12 +208,12 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     /// 設定を整形済み UTF-8 JSON として atomic に保存し、メモリキャッシュを更新する。
-    public func save(_ settings: KotoTypeSettings) throws {
+    public func save(_ settings: SumiFujiSettings) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         var encoded = try encoder.encode(settings)
         encoded.append(0x0A) // 末尾 LF
-        try KotoTypeAtomicFileWriter.write(encoded, to: paths.settingsFileURL)
+        try SumiFujiAtomicFileWriter.write(encoded, to: paths.settingsFileURL)
 
         let updatedFingerprint = FileFingerprint.capture(at: paths.settingsFileURL)
         lock.lock()
@@ -253,7 +253,7 @@ public final class SettingsStore: @unchecked Sendable {
         }
 
         let decoder = JSONDecoder()
-        if let decoded = try? decoder.decode(KotoTypeSettings.self, from: data) {
+        if let decoded = try? decoder.decode(SumiFujiSettings.self, from: data) {
             return SettingsLoadResult(
                 settings: decoded,
                 fileExists: true,

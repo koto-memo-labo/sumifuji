@@ -1,4 +1,4 @@
-# KotoType
+# SumiFuji
 
 macOS 専用の完全ローカル・無通信・文脈認識型日本語 IME です。
 `AzooKeyKanaKanjiConverter` を基盤に、**軽量ルールベース文脈リランカー**と **Zenzai（ローカル GGUF ニューラルかな漢字変換 / Metal GPU）** を組み合わせた **Hybrid 文脈変換アーキテクチャ** を採用しています。
@@ -12,7 +12,7 @@ macOS 専用の完全ローカル・無通信・文脈認識型日本語 IME で
 ## 主な機能
 
 - **ローマ字入力・JIS かな入力・ローマ字カスタム & スペースキー変換**（ライブ変換は行わず、明示的なスペース変換を採用。設定アプリ「入力・キー操作」タブからローマ字入力／JIS かな標準配列の切替および `romaji_custom.tsv` によるローマ字打鍵カスタムを IME 再起動なしで即時反映）
-- **ローカルユーザー辞書・他 IME 辞書インポート・別プロセス設定アプリ（`KotoTypeSettings.app`）**：`~/Library/Application Support/KotoType/user_dictionary.tsv` によるローカル完結ユーザー辞書、Google 日本語入力（Mozc）／Microsoft IME（UTF-16・UTF-8・条件付き Shift_JIS）／macOS テキスト辞書／macOS 標準ユーザ辞書（`.plist`）の自動判別プレビュー付き非破壊インポート（IME 再起動なし即反映）、周囲文脈読み込み ON/OFF、および `idle` 時ショートカット（既定 `Ctrl + Shift + D`・カスタマイズ可）による選択語句プリフィル付き直接起動（クリップボード不使用・`0600` ローカル `AF_UNIX` IPC）
+- **ローカルユーザー辞書・他 IME 辞書インポート・別プロセス設定アプリ（`SumiFujiSettings.app`）**：`~/Library/Application Support/SumiFuji/user_dictionary.tsv` によるローカル完結ユーザー辞書、Google 日本語入力（Mozc）／Microsoft IME（UTF-16・UTF-8・条件付き Shift_JIS）／macOS テキスト辞書／macOS 標準ユーザ辞書（`.plist`）の自動判別プレビュー付き非破壊インポート（IME 再起動なし即反映）、周囲文脈読み込み ON/OFF、および `idle` 時ショートカット（既定 `Ctrl + Shift + D`・カスタマイズ可）による選択語句プリフィル付き直接起動（クリップボード不使用・`0600` ローカル `AF_UNIX` IPC）
 - **Google 日本語入力風の Shift 一時英数入力**：未確定のまま `Shift + 英字` で一時英数モードへ移行し、`Space`（変換開始）／`Enter`（確定）／`Backspace`（英字部分全削除）でかな入力へ復帰（例：`きょうはGitHub`）
 - **種別変換ショートカット**：`F6`〜`F10` および `Ctrl + J / K / L` によるひらがな・カタカナ・英数変換（生ローマ字保持による復元対応）
 - **文脈認識 Hybrid 変換（Phase 2 / 3.6 / 4A / 4B）**：
@@ -64,22 +64,22 @@ InputController (IMKInputController / TSM mark(forStyle:at:))
 
 ## ローカル GGUF モデルの配置（任意・完全ローカル）
 
-KotoType は完全ローカル・無通信設計のため、**モデルの自動ダウンロードは行わず、`.app` バンドルにも GGUF モデルを同梱しません**。
+SumiFuji は完全ローカル・無通信設計のため、**モデルの自動ダウンロードは行わず、`.app` バンドルにも GGUF モデルを同梱しません**。
 
 Zenzai を有効化したい場合は、入手済みの GGUF モデル（推奨既定：`zenz-v3.2-small-Q5_K_M.gguf`、既存互換：`zenz-v3.1-small.gguf`）を以下の場所へ手動配置してください。
 
 ```bash
-mkdir -p "$HOME/Library/Application Support/KotoType/Models"
-cp /path/to/zenz-v3.2-small-Q5_K_M.gguf "$HOME/Library/Application Support/KotoType/Models/zenz-v3.2-small-Q5_K_M.gguf"
+mkdir -p "$HOME/Library/Application Support/SumiFuji/Models"
+cp /path/to/zenz-v3.2-small-Q5_K_M.gguf "$HOME/Library/Application Support/SumiFuji/Models/zenz-v3.2-small-Q5_K_M.gguf"
 ```
 
 ### モデル探索の優先順位（`ZenzaiModelLocator`）
 
-1. **環境変数 `KOTOTYPE_ZENZAI_MODEL_PATH`**
+1. **環境変数 `SUMIFUJI_ZENZAI_MODEL_PATH`**
    - 設定されている場合はそのパスのみを検証します（存在しない・読み取れない場合は別モデルを誤読せずフォールバックします）。
-2. **新既定モデル**：`~/Library/Application Support/KotoType/Models/zenz-v3.2-small-Q5_K_M.gguf`（`zenz-v3.2` 系モデルでは右文脈 `enableRightSideContext` が自動有効化されます）
-3. **後方互換フォールバック**：`~/Library/Application Support/KotoType/Models/zenz-v3.1-small.gguf`（右文脈非対応モデルでは安全弁として `enableRightSideContext = false` が自動適用されます）
-4. **ディレクトリ内フォールバック探索**：上記ファイルがどちらも存在しない場合、`~/Library/Application Support/KotoType/Models/` 配下の読み取り可能な `.gguf` ファイルを名前順で 1 件選択します。
+2. **新既定モデル**：`~/Library/Application Support/SumiFuji/Models/zenz-v3.2-small-Q5_K_M.gguf`（`zenz-v3.2` 系モデルでは右文脈 `enableRightSideContext` が自動有効化されます）
+3. **後方互換フォールバック**：`~/Library/Application Support/SumiFuji/Models/zenz-v3.1-small.gguf`（右文脈非対応モデルでは安全弁として `enableRightSideContext = false` が自動適用されます）
+4. **ディレクトリ内フォールバック探索**：上記ファイルがどちらも存在しない場合、`~/Library/Application Support/SumiFuji/Models/` 配下の読み取り可能な `.gguf` ファイルを名前順で 1 件選択します。
 
 > **フォールバック動作**：モデルが未配置、またはファイルが破損している場合でもエラーを出さず、`ContextRerankingConverter`（軽量リランカー単体）としてそのまま動作します。
 
@@ -96,13 +96,13 @@ cp /path/to/zenz-v3.2-small-Q5_K_M.gguf "$HOME/Library/Application Support/KotoT
 1. 「キーチェーンアクセス」を開く
 2. メニューから **証明書アシスタント → 証明書を作成...** を選択
 3. 以下の設定で作成：
-   - **名前**：`KotoType Local Dev`
+   - **名前**：`SumiFuji Local Dev`
    - **固有名のタイプ**：自己署名ルート
    - **証明書のタイプ**：コード署名
 
 `build_and_install.sh` は次の優先順位で署名証明書を解決します：
-1. 環境変数 `KOTOTYPE_CODESIGN_IDENTITY`（証明書名または SHA-1 ハッシュ。`"-"` 指定で明示アドホック）
-2. キーチェーン上の `"KotoType Local Dev"` の自動検出
+1. 環境変数 `SUMIFUJI_CODESIGN_IDENTITY`（証明書名または SHA-1 ハッシュ。`"-"` 指定で明示アドホック）
+2. キーチェーン上の `"SumiFuji Local Dev"` の自動検出
 3. 未検出時はアドホック署名（`"-"`）へフォールバック
 
 固定証明書を使用した場合、`--timestamp=none` により **Designated Requirement が CDHash 非依存** となり、再ビルド後もアクセシビリティ権限が維持されます。
@@ -127,15 +127,15 @@ cp /path/to/zenz-v3.2-small-Q5_K_M.gguf "$HOME/Library/Application Support/KotoT
 - `swift build --package-path App --build-system swiftbuild` によるビルド（`App/Package.swift` は `IMECore` の `Zenzai` Trait を有効化）
 - `Contents/Resources/` への `Info.plist`・ローカライズ文字列・辞書リソースバンドル（`*.bundle`）配置
 - `Contents/Frameworks/` への `ZenzBackend.framework` 同梱および `@executable_path/../Frameworks` の `LC_RPATH` 保証
-- 内側（`Contents/Frameworks/` 配下を entitlements なし）→外側（`KotoType.app` を `--deep` なし＋entitlements 付き）の明示署名
+- 内側（`Contents/Frameworks/` 配下を entitlements なし）→外側（`SumiFuji.app` を `--deep` なし＋entitlements 付き）の明示署名
 - `otool` による `@rpath` 動的リンク検証および `codesign --verify --deep --strict` 検証
-- KotoType 選択中の一時退避 → 既存 `KotoType` プロセス停止 → `rsync -a --delete` による `~/Library/Input Methods/KotoType.app` へのインプレース配置
+- SumiFuji 選択中の一時退避 → 既存 `SumiFuji` プロセス停止 → `rsync -a --delete` による `~/Library/Input Methods/SumiFuji.app` へのインプレース配置
 - 必要に応じた TIS 登録・`TISEnableInputSource` による有効化・`TISSelectInputSource` による自動リロード
 
 ### 3. 初回セットアップ（macOS 設定）
 
-- **入力ソースの追加**：初回配置後にメニューバーへ表示されない場合は、**システム設定 → キーボード → テキスト入力 → 入力ソース「編集...」** から「KotoType」を追加してください（初回のみ再ログインが必要な場合があります）。
-- **アクセシビリティ権限（任意・オプトイン）**：ウィンドウタイトルやカーソル前後テキストの取得を使う場合のみ、**システム設定 → プライバシーとセキュリティ → アクセシビリティ** で `~/Library/Input Methods/KotoType.app` を許可してください。未許可でも IME の基本入力・変換・履歴フォールバックは完全に動作します。
+- **入力ソースの追加**：初回配置後にメニューバーへ表示されない場合は、**システム設定 → キーボード → テキスト入力 → 入力ソース「編集...」** から「SumiFuji」を追加してください（初回のみ再ログインが必要な場合があります）。
+- **アクセシビリティ権限（任意・オプトイン）**：ウィンドウタイトルやカーソル前後テキストの取得を使う場合のみ、**システム設定 → プライバシーとセキュリティ → アクセシビリティ** で `~/Library/Input Methods/SumiFuji.app` を許可してください。未許可でも IME の基本入力・変換・履歴フォールバックは完全に動作します。
 
 ---
 
@@ -260,7 +260,7 @@ Step 3-3 時点で既定 OFF としていた `AutoRerankingClausePostProcessor` 
 ウィンドウタイトルや入力本文を 1 文字も出力せず、取得成否・文字数・`AXSecureTextField` 判定・所要時間（ms）のみを確認できます。
 
 ```bash
-# 配置済み KotoType バイナリで 3 秒後に連続計測（デフォルト: maxPreceding=2000 / 10 回）
+# 配置済み SumiFuji バイナリで 3 秒後に連続計測（デフォルト: maxPreceding=2000 / 10 回）
 ./Scripts/probe_context.sh --installed --delay 3 --watch
 
 # 300 文字 vs 2,000 文字の比較計測
@@ -272,10 +272,10 @@ Step 3-3 時点で既定 OFF としていた `AutoRerankingClausePostProcessor` 
 
 ## プライバシー・セキュリティ方針
 
-- **完全ローカル・無通信**：`App/Resources/KotoType.entitlements` に通信権限を持たせず、`URLSession` 等の外部通信コードを一切含みません。
+- **完全ローカル・無通信**：`App/Resources/SumiFuji.entitlements` に通信権限を持たせず、`URLSession` 等の外部通信コードを一切含みません。
 - **機密入力欄の厳格な除外**：`IsSecureEventInputEnabled()` が真、またはフォーカス要素（および直近親要素）が `AXSecureTextField` のときは、文脈取得・Zenzai 推論・リランキング・文節文脈合成・文節後処理フック・確定履歴記録を完全にスキップします。
 - **取得文脈の揮発性**：Accessibility API で取得したテキストやウィンドウタイトル、確定履歴バッファはメモリ上のみで扱い、ディスク保存やログ出力を行いません。
-- **個人データ・モデルの分離**：ローカルモデルやユーザー設定・辞書（`user_dictionary.tsv`・`romaji_custom.tsv`・`settings.json`）は `~/Library/Application Support/KotoType/` 配下に分離し、Git リポジトリへは含めません。
+- **個人データ・モデルの分離**：ローカルモデルやユーザー設定・辞書（`user_dictionary.tsv`・`romaji_custom.tsv`・`settings.json`）は `~/Library/Application Support/SumiFuji/` 配下に分離し、Git リポジトリへは含めません。
 
 ---
 
@@ -289,7 +289,7 @@ Step 3-3 時点で既定 OFF としていた `AutoRerankingClausePostProcessor` 
 - [x] **Phase 4A（Step 4A-1）**：周囲テキスト・ウィンドウタイトル由来カタカナ語のステートレス・入力読みスコープ動的辞書注入（`ContextKatakanaExtractor`＋`AzooKeyConverter` 一時注入＆`defer` 即時クリア・`InputContext.secure` 完全バイパス、3 データセット全 Loss 0・ローカル実在小説テキスト 300 文字窓内カタカナ再登場語 `50%→100%` / CER `-0.64pt`・全 189 テスト通過）
 - [x] **Phase 4A（Step 4A-2）**：カーソル前文脈の取得幅・履歴フォールバック上限の 2,000 文字拡張と層別独立トリミング（Zenzai 40 文字＋文境界、リランカー 300 文字維持、動的カタカナ辞書 2,000 文字・近傍優先収集で 48 枠枯渇防止）、AX 部分取得最適化（閾値 3,000・UTF-16 倍率 2・$O(\text{limit})$ 局所スライス・10 万文字超 `AXValue` 安全弁）、長文コーパス `301〜2,000 文字` 帯域 `78.6%→100.0%`（Win 4 / Loss 0・CER `-0.19pt`）・実機 `probe_context.sh` 計測確認（`precedingLen=2000` 定常 `1.03〜2.29 ms`）・全 194 テスト通過
 - [x] **Phase 4B / 4B.1**：自動文節リランカー（`AutoRerankingClausePostProcessor`）の安全ガード強化（ガード ① 混ぜ書き禁止・分断サブトークン除外、ガード ② 末尾連続ひらがな整合・形態素 CID 非サ変結合抑制・1 文字漢字単独抑制・2 文字部分一致下限 `2.2`、Phase 4B.1 ガード ③ 全ひらがな→2 文字内容語の語尾ドロップ例外厳格化・2 文字漢字の複合語内部分文字列 `[漢][AB]`/`[AB][漢][漢]` 除外＋遠方単発全文一致への `2.2` 閾値整合・ASCII 英数字読みスキップ＆大小文字差のみ昇格禁止）、3 層高速化（軽量辞書専用オプション・独立セッション・2-gram 事前インデックス `PreparedContextSource`・事前スキップ・同一文内キャッシュ）、本番既定 ON 化（走査幅 2,000 文字・`proximityFloorRatio = 0.50`・`minimumTwoCharPartialPromotionBoost = 2.2`、全文リランカー本体は 300 文字維持）、全 5 データセット（866 文）で Exact Loss 0・Win 7 / Loss 0・BW 改善 12 vs 悪化 1・構造不変条件 100%・全 204 テスト通過・実機配置完了
-- [x] **Phase 4C（Step 4C-1 / 4C-2 / 4C-3）**：軽量共有モジュール `KotoTypeStorage` 分離、ローカルユーザー辞書（`user_dictionary.tsv`・10,000 件 / 2 MB・9 品詞 CID/MID・入力読みスコープ注入＆2 位以降補完・機密欄完全バイパス）、周囲文脈読み込み ON/OFF（`settings.json`）、別プロセス設定アプリ `KotoTypeSettings.app`（`ZenzBackend.framework` 非リンク・3 重自動反映）、辞書直接起動ショートカット（既定 `Ctrl+Shift+D`・2 段構え選択語句プリフィル・`0600` ローカル `AF_UNIX` IPC）、および他 IME 辞書インポート（Google 日本語入力 / Microsoft IME / macOS テキスト辞書 / macOS `.plist` 自動判別・プレビュー確認シート・TOCTOU 再照合付き 1 回 atomic 非破壊マージ）を実装
+- [x] **Phase 4C（Step 4C-1 / 4C-2 / 4C-3）**：軽量共有モジュール `SumiFujiStorage` 分離、ローカルユーザー辞書（`user_dictionary.tsv`・10,000 件 / 2 MB・9 品詞 CID/MID・入力読みスコープ注入＆2 位以降補完・機密欄完全バイパス）、周囲文脈読み込み ON/OFF（`settings.json`）、別プロセス設定アプリ `SumiFujiSettings.app`（`ZenzBackend.framework` 非リンク・3 重自動反映）、辞書直接起動ショートカット（既定 `Ctrl+Shift+D`・2 段構え選択語句プリフィル・`0600` ローカル `AF_UNIX` IPC）、および他 IME 辞書インポート（Google 日本語入力 / Microsoft IME / macOS テキスト辞書 / macOS `.plist` 自動判別・プレビュー確認シート・TOCTOU 再照合付き 1 回 atomic 非破壊マージ）を実装
 - [x] **Phase 4D（Step 4D-1 / 4D-2）**：「入力・キー操作」タブ新設、ローマ字入力／JIS かな標準配列（全 48 物理キー・濁点／半濁点 NFC 後置合成）の切替と `idle` 境界安全反映、およびローマ字カスタム（`romaji_custom.tsv`・1,000 件 / 256 KB・コメント保持編集、`RomajiRuleTable` オーバーレイ＆最長一致バックトラック・`flushUnit()` テーブル照合、世代番号キャッシュ O(1) 即時反映、かな入力選択時グレーアウト）を実装
 
 ---

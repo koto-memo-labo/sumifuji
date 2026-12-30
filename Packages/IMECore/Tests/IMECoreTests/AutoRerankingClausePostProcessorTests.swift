@@ -603,7 +603,7 @@ struct AutoRerankingClausePostProcessorTests {
         #expect(secureResult.clauses.allSatisfy { !$0.wasAutoReranked })
     }
 
-    @Test("KOTOTYPE_EVAL_CLAUSE_RERANK の解決と自動リランク集計メトリクス（非本文）が正確に動作する")
+    @Test("SUMIFUJI_EVAL_CLAUSE_RERANK の解決と自動リランク集計メトリクス（非本文）が正確に動作する")
     func validatesEvalClauseRerankParsingAndMetricsAggregation() throws {
         #expect(try EvalDatasetExporter.resolveClauseRerankMode(environment: [:]) == .legacy)
         #expect(try EvalDatasetExporter.resolveClauseRerankMode(environment: [

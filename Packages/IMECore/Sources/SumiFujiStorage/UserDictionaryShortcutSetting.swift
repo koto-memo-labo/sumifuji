@@ -40,7 +40,7 @@ public enum ShortcutModifierKey: String, CaseIterable, Equatable, Hashable, Coda
 public enum ShortcutValidationError: Error, Equatable, Sendable, LocalizedError {
     case invalidKey
     case missingRequiredModifier
-    case conflictsWithKotoTypeBuiltin
+    case conflictsWithSumiFujiBuiltin
 
     public var errorDescription: String? {
         switch self {
@@ -48,8 +48,8 @@ public enum ShortcutValidationError: Error, Equatable, Sendable, LocalizedError 
             return "英数字（A〜Z、0〜9）のみ設定できます。スペース・Enter・Tab・矢印などの特殊キーは使用できません。"
         case .missingRequiredModifier:
             return "Control（⌃）または Option（⌥）を 1 つ以上含めてください（修飾なし・Shift のみ・Command のみは設定できません）。"
-        case .conflictsWithKotoTypeBuiltin:
-            return "KotoType の既定ショートカット（Ctrl+J / Ctrl+K / Ctrl+L）と競合するため設定できません。"
+        case .conflictsWithSumiFujiBuiltin:
+            return "SumiFuji の既定ショートカット（Ctrl+J / Ctrl+K / Ctrl+L）と競合するため設定できません。"
         }
     }
 }
@@ -63,7 +63,7 @@ public struct UserDictionaryShortcutSetting: Equatable, Hashable, Codable, Senda
         modifiers: [.control, .shift]
     )
 
-    /// KotoType 本体の未確定／変換中種別変換と競合する `Ctrl` 単体キー。
+    /// SumiFuji 本体の未確定／変換中種別変換と競合する `Ctrl` 単体キー。
     private static let reservedControlOnlyKeys: Set<String> = ["j", "k", "l"]
 
     /// ショートカット機能が有効かどうか。
@@ -109,7 +109,7 @@ public struct UserDictionaryShortcutSetting: Equatable, Hashable, Codable, Senda
         }
 
         if canonicalModifiers == [.control], reservedControlOnlyKeys.contains(normalizedKey) {
-            return .failure(.conflictsWithKotoTypeBuiltin)
+            return .failure(.conflictsWithSumiFujiBuiltin)
         }
 
         return .success(

@@ -121,7 +121,7 @@ struct ZenzaiConverterTests {
         )
 
         let tempRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("kototype-zenzai-locator-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("sumifuji-zenzai-locator-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 

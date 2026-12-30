@@ -1,4 +1,4 @@
-import KotoTypeStorage
+import SumiFujiStorage
 import SwiftUI
 
 /// 「ローマ字カスタム」設定カード（「入力・キー操作」タブの 2 段目）。

@@ -65,7 +65,7 @@ struct SettingsRootView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("KotoType")
+                Text("SumiFuji")
                     .font(.system(size: 19, weight: .semibold))
                 Text("完全ローカル日本語 IME")
                     .font(.system(size: 12.5))

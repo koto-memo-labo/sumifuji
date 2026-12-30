@@ -8,8 +8,8 @@ let package = Package(
     ],
     products: [
         .library(
-            name: "KotoTypeStorage",
-            targets: ["KotoTypeStorage"]
+            name: "SumiFujiStorage",
+            targets: ["SumiFujiStorage"]
         ),
         .library(
             name: "IMECore",
@@ -33,13 +33,13 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "KotoTypeStorage",
+            name: "SumiFujiStorage",
             dependencies: []
         ),
         .target(
             name: "IMECore",
             dependencies: [
-                "KotoTypeStorage",
+                "SumiFujiStorage",
                 .product(
                     name: "KanaKanjiConverterModuleWithDefaultDictionary",
                     package: "AzooKeyKanaKanjiConverter"
@@ -51,7 +51,7 @@ let package = Package(
         ),
         .testTarget(
             name: "IMECoreTests",
-            dependencies: ["IMECore", "KotoTypeStorage"],
+            dependencies: ["IMECore", "SumiFujiStorage"],
             swiftSettings: [
                 .interoperabilityMode(.Cxx, .when(traits: ["Zenzai", "ZenzaiCPU"])),
             ]

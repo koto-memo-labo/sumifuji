@@ -1,7 +1,7 @@
 import AppKit
 import InputMethodKit
 
-/// KotoType IME サーバ（および `--probe-context` 実機検証 CLI）のエントリポイント。
+/// SumiFuji IME サーバ（および `--probe-context` 実機検証 CLI）のエントリポイント。
 private func runApplication() {
     if CommandLine.arguments.contains("--probe-context") {
         let exitCode = ContextProbeCLI.run(arguments: Array(CommandLine.arguments.dropFirst()))
@@ -27,9 +27,9 @@ private func runApplication() {
 
         let infoDictionary = Bundle.main.infoDictionary
         let connectionName = (infoDictionary?["InputMethodConnectionName"] as? String)
-            ?? "KotoType_Connection"
+            ?? "SumiFuji_Connection"
         let bundleIdentifier = Bundle.main.bundleIdentifier
-            ?? "io.github.koto-memo-labo.inputmethod.KotoType"
+            ?? "io.github.koto-memo-labo.inputmethod.SumiFuji"
 
         guard let server = IMKServer(name: connectionName, bundleIdentifier: bundleIdentifier) else {
             NotificationCenter.default.removeObserver(terminateObserver)

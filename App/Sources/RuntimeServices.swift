@@ -3,7 +3,7 @@ import ApplicationServices
 import Darwin
 import Foundation
 import IMECore
-import KotoTypeStorage
+import SumiFujiStorage
 
 /// `IMKTextInput`（第 1 経路）から軽量取得した選択テキストの観測結果。
 enum ClientSelectionProbe: Equatable, Sendable {
@@ -23,18 +23,18 @@ enum ClientSelectionProbe: Equatable, Sendable {
 final class RuntimeServices: @unchecked Sendable {
     static let shared = RuntimeServices()
 
-    private let paths = KotoTypePaths.default
+    private let paths = SumiFujiPaths.default
     private let settingsStore: SettingsStore
     private let userDictionaryStore: UserDictionaryStore
     private let romajiCustomStore: RomajiCustomStore
     private let reloadThrottleSeconds: TimeInterval = 1.0
 
     private let converterQueue = DispatchQueue(
-        label: "io.github.koto-memo-labo.inputmethod.KotoType.converter",
+        label: "io.github.koto-memo-labo.inputmethod.SumiFuji.converter",
         qos: .userInteractive
     )
     private let watcherQueue = DispatchQueue(
-        label: "io.github.koto-memo-labo.inputmethod.KotoType.configWatcher",
+        label: "io.github.koto-memo-labo.inputmethod.SumiFuji.configWatcher",
         qos: .utility
     )
 
@@ -66,10 +66,10 @@ final class RuntimeServices: @unchecked Sendable {
         let helperExecutableURL = Bundle.main.bundleURL
             .appendingPathComponent("Contents", isDirectory: true)
             .appendingPathComponent("Helpers", isDirectory: true)
-            .appendingPathComponent("KotoTypeSettings.app", isDirectory: true)
+            .appendingPathComponent("SumiFujiSettings.app", isDirectory: true)
             .appendingPathComponent("Contents", isDirectory: true)
             .appendingPathComponent("MacOS", isDirectory: true)
-            .appendingPathComponent("KotoTypeSettings", isDirectory: false)
+            .appendingPathComponent("SumiFujiSettings", isDirectory: false)
         self.settingsIPCServer = SettingsLaunchIPCServer(
             peerValidator: SettingsLaunchIPCServer.makeExecutablePathValidator(
                 expectedExecutableURL: helperExecutableURL
@@ -96,7 +96,7 @@ final class RuntimeServices: @unchecked Sendable {
         let center = DistributedNotificationCenter.default()
 
         let dictObserver = center.addObserver(
-            forName: KotoTypeIPCConstants.userDictionaryDidChangeNotification,
+            forName: SumiFujiIPCConstants.userDictionaryDidChangeNotification,
             object: nil,
             queue: nil
         ) { [weak self] _ in
@@ -110,7 +110,7 @@ final class RuntimeServices: @unchecked Sendable {
         }
 
         let settingsObserver = center.addObserver(
-            forName: KotoTypeIPCConstants.settingsDidChangeNotification,
+            forName: SumiFujiIPCConstants.settingsDidChangeNotification,
             object: nil,
             queue: nil
         ) { [weak self] _ in
@@ -124,7 +124,7 @@ final class RuntimeServices: @unchecked Sendable {
         }
 
         let romajiCustomObserver = center.addObserver(
-            forName: KotoTypeIPCConstants.romajiCustomDidChangeNotification,
+            forName: SumiFujiIPCConstants.romajiCustomDidChangeNotification,
             object: nil,
             queue: nil
         ) { [weak self] _ in
@@ -139,10 +139,10 @@ final class RuntimeServices: @unchecked Sendable {
             }
         }
 
-        // KotoType 本体自身の Accessibility 権限状態（Bool のみ）を設定アプリへ応答する。
+        // SumiFuji 本体自身の Accessibility 権限状態（Bool のみ）を設定アプリへ応答する。
         // 本文・登録語・ファイルパスは一切乗せない。
         let statusRequestObserver = center.addObserver(
-            forName: KotoTypeIPCConstants.accessibilityStatusRequestNotification,
+            forName: SumiFujiIPCConstants.accessibilityStatusRequestNotification,
             object: nil,
             queue: nil
         ) { [weak self] _ in
@@ -180,7 +180,7 @@ final class RuntimeServices: @unchecked Sendable {
         contextCollector.startMonitoringWorkspace()
     }
 
-    /// 別プロセス設定アプリ（`Contents/Helpers/KotoTypeSettings.app`）を通常起動／前面化する。
+    /// 別プロセス設定アプリ（`Contents/Helpers/SumiFujiSettings.app`）を通常起動／前面化する。
     /// 保留中のショートカットインテントをクリアし、既存入力内容を消さずに開く。
     func openSettingsApp() {
         advanceSettingsOpenGeneration()
@@ -305,12 +305,12 @@ final class RuntimeServices: @unchecked Sendable {
     private func launchOrActivateSettingsAppOnMain() {
         let performLaunch = { [self] in
             let runningSettingsApps = NSRunningApplication.runningApplications(
-                withBundleIdentifier: KotoTypeIPCConstants.settingsAppBundleIdentifier
+                withBundleIdentifier: SumiFujiIPCConstants.settingsAppBundleIdentifier
             )
             if let existingApp = runningSettingsApps.first(where: { !$0.isTerminated }) {
                 existingApp.activate(options: [])
                 DistributedNotificationCenter.default().postNotificationName(
-                    KotoTypeIPCConstants.openSettingsWindowNotification,
+                    SumiFujiIPCConstants.openSettingsWindowNotification,
                     object: nil,
                     userInfo: nil,
                     deliverImmediately: true
@@ -324,7 +324,7 @@ final class RuntimeServices: @unchecked Sendable {
             let helperURL = Bundle.main.bundleURL
                 .appendingPathComponent("Contents", isDirectory: true)
                 .appendingPathComponent("Helpers", isDirectory: true)
-                .appendingPathComponent("KotoTypeSettings.app", isDirectory: true)
+                .appendingPathComponent("SumiFujiSettings.app", isDirectory: true)
 
             guard FileManager.default.fileExists(atPath: helperURL.path) else {
                 return
@@ -607,7 +607,7 @@ final class RuntimeServices: @unchecked Sendable {
         }
     }
 
-    /// 経路 (B): `~/Library/Application Support/KotoType/` のディレクトリ変更を `DispatchSource` で監視する。
+    /// 経路 (B): `~/Library/Application Support/SumiFuji/` のディレクトリ変更を `DispatchSource` で監視する。
     /// ディレクトリ未作成時は自動生成せず、後続通知やスロットル検査で存在を検知した時点で接続する。
     private func attachDirectoryWatcherIfNeeded() {
         watcherLock.lock()
@@ -691,9 +691,9 @@ final class RuntimeServices: @unchecked Sendable {
     private func postAccessibilityStatusResponse() {
         let trusted = AXIsProcessTrusted()
         DistributedNotificationCenter.default().postNotificationName(
-            KotoTypeIPCConstants.accessibilityStatusResponseNotification,
+            SumiFujiIPCConstants.accessibilityStatusResponseNotification,
             object: nil,
-            userInfo: [KotoTypeIPCConstants.accessibilityTrustedUserInfoKey: trusted],
+            userInfo: [SumiFujiIPCConstants.accessibilityTrustedUserInfoKey: trusted],
             deliverImmediately: true
         )
     }

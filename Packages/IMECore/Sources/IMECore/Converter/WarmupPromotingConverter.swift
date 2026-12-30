@@ -1,5 +1,5 @@
 import Foundation
-import KotoTypeStorage
+import SumiFujiStorage
 
 /// 非同期プリウォーム・昇格変換器のライフサイクル状態。
 public enum ConverterWarmupState: Equatable, Sendable {
@@ -65,7 +65,7 @@ public final class WarmupPromotingConverter: ClauseAwareConverter, @unchecked Se
     public init(
         fallbackConverter: any ContextAwareConverter,
         warmupQueue: DispatchQueue = DispatchQueue(
-            label: "io.github.koto-memo-labo.KotoType.IMECore.warmup",
+            label: "io.github.koto-memo-labo.SumiFuji.IMECore.warmup",
             qos: .utility
         ),
         promotedConverterFactory: @escaping PromotedConverterFactory
@@ -214,7 +214,7 @@ public final class WarmupPromotingConverter: ClauseAwareConverter, @unchecked Se
         modelURLResolver: @escaping @Sendable () -> URL? = { ZenzaiModelLocator.resolveModelURL() },
         zenzaiConfigurationBuilder: @escaping @Sendable (URL) -> ZenzaiConfiguration = { ZenzaiConfiguration(modelURL: $0) },
         warmupQueue: DispatchQueue = DispatchQueue(
-            label: "io.github.koto-memo-labo.KotoType.IMECore.zenzaiWarmup",
+            label: "io.github.koto-memo-labo.SumiFuji.IMECore.zenzaiWarmup",
             qos: .utility
         )
     ) -> WarmupPromotingConverter {

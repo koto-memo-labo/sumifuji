@@ -5,15 +5,15 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>ja</string>
     <key>CFBundleDisplayName</key>
-    <string>KotoType</string>
+    <string>SumiFuji</string>
     <key>CFBundleExecutable</key>
-    <string>KotoType</string>
+    <string>SumiFuji</string>
     <key>CFBundleIdentifier</key>
-    <string>io.github.koto-memo-labo.inputmethod.KotoType</string>
+    <string>io.github.koto-memo-labo.inputmethod.SumiFuji</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>KotoType</string>
+    <string>SumiFuji</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -31,13 +31,13 @@
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>InputMethodConnectionName</key>
-    <string>KotoType_Connection</string>
+    <string>SumiFuji_Connection</string>
     <key>InputMethodServerControllerClass</key>
-    <string>KotoTypeInputController</string>
+    <string>SumiFujiInputController</string>
     <key>InputMethodServerDataSourceClass</key>
-    <string>KotoTypeInputController</string>
+    <string>SumiFujiInputController</string>
     <key>InputMethodServerDelegateClass</key>
-    <string>KotoTypeInputController</string>
+    <string>SumiFujiInputController</string>
     <key>TISIntendedLanguage</key>
     <string>ja</string>
     <key>tsInputMethodCharacterRepertoireKey</key>
@@ -54,7 +54,7 @@
             <key>com.apple.inputmethod.Japanese</key>
             <dict>
                 <key>TISInputSourceID</key>
-                <string>io.github.koto-memo-labo.inputmethod.KotoType.Japanese</string>
+                <string>io.github.koto-memo-labo.inputmethod.SumiFuji.Japanese</string>
                 <key>TISIntendedLanguage</key>
                 <string>ja</string>
                 <key>tsInputModeDefaultStateKey</key>

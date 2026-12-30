@@ -63,12 +63,12 @@ public struct UserDictionaryBatchAppendResult: Equatable, Sendable {
     }
 }
 
-/// `~/Library/Application Support/KotoType/user_dictionary.tsv` の読み書きと
+/// `~/Library/Application Support/SumiFuji/user_dictionary.tsv` の読み書きと
 /// `(mtime, size, inode)` ベースの変更検知を担うスレッドセーフなユーザー辞書ストア。
 /// - 変換ホットパス（`currentIndex()`）はロック取得のみで不変インデックスを返し、ファイル自動生成やディスク I/O を行わない。
 /// - テンプレート自動生成（`ensureTemplateFileExistsIfNeeded()`）は設定アプリ起動時や「ファイルを開く」押下時のみ呼び出す。
 public final class UserDictionaryStore: UserDictionaryProviding, @unchecked Sendable {
-    public let paths: KotoTypePaths
+    public let paths: SumiFujiPaths
     private let lock = NSLock()
     private let mutationLock = NSLock()
     private var cachedLoadResult: UserDictionaryLoadResult = .empty
@@ -76,7 +76,7 @@ public final class UserDictionaryStore: UserDictionaryProviding, @unchecked Send
     private var hasLoadedOnce = false
     private var lastCheckTime: CFAbsoluteTime = 0
 
-    public init(paths: KotoTypePaths = .default) {
+    public init(paths: SumiFujiPaths = .default) {
         self.paths = paths
         _ = reloadIfChanged()
     }
@@ -160,7 +160,7 @@ public final class UserDictionaryStore: UserDictionaryProviding, @unchecked Send
         let fileURL = paths.userDictionaryFileURL
         if !fileManager.fileExists(atPath: fileURL.path) {
             let templateData = Data(UserDictionaryTSVCodec.templateContent.utf8)
-            try KotoTypeAtomicFileWriter.write(templateData, to: fileURL, fileManager: fileManager)
+            try SumiFujiAtomicFileWriter.write(templateData, to: fileURL, fileManager: fileManager)
             _ = forceReload()
         }
         return fileURL
@@ -226,7 +226,7 @@ public final class UserDictionaryStore: UserDictionaryProviding, @unchecked Send
             )
         }
 
-        try KotoTypeAtomicFileWriter.write(updatedData, to: paths.userDictionaryFileURL)
+        try SumiFujiAtomicFileWriter.write(updatedData, to: paths.userDictionaryFileURL)
         _ = forceReload()
         return entry
     }
@@ -309,7 +309,7 @@ public final class UserDictionaryStore: UserDictionaryProviding, @unchecked Send
                     maxBytes: UserDictionaryTSVCodec.maxFileSizeBytes
                 )
             }
-            try KotoTypeAtomicFileWriter.write(updatedData, to: paths.userDictionaryFileURL)
+            try SumiFujiAtomicFileWriter.write(updatedData, to: paths.userDictionaryFileURL)
             _ = forceReload()
         }
 
@@ -348,7 +348,7 @@ public final class UserDictionaryStore: UserDictionaryProviding, @unchecked Send
         }
 
         let updatedData = Data(result.updatedText.utf8)
-        try KotoTypeAtomicFileWriter.write(updatedData, to: paths.userDictionaryFileURL)
+        try SumiFujiAtomicFileWriter.write(updatedData, to: paths.userDictionaryFileURL)
         _ = forceReload()
         return true
     }

@@ -1,4 +1,4 @@
-import KotoTypeStorage
+import SumiFujiStorage
 import SwiftUI
 
 /// 「ユーザー辞書」カテゴリの右ペインビュー。

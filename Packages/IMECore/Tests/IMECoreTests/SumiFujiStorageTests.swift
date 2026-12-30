@@ -1,10 +1,10 @@
 import Darwin
 import Foundation
-import KotoTypeStorage
+import SumiFujiStorage
 import Testing
 
-@Suite("KotoTypeStorage（パス・設定 JSON・ユーザー辞書 TSV・インデックス）のテスト")
-struct KotoTypeStorageTests {
+@Suite("SumiFujiStorage（パス・設定 JSON・ユーザー辞書 TSV・インデックス）のテスト")
+struct SumiFujiStorageTests {
     private func makeTempDirectory(prefix: String) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
@@ -12,40 +12,40 @@ struct KotoTypeStorageTests {
         return dir
     }
 
-    // MARK: - KotoTypePaths
+    // MARK: - SumiFujiPaths
 
-    @Test("KotoTypePaths が Application Support 配下の既定パスとテスト用差し替えパスを正しく解決する")
+    @Test("SumiFujiPaths が Application Support 配下の既定パスとテスト用差し替えパスを正しく解決する")
     func resolvesDefaultAndCustomPaths() {
-        let fakeHome = URL(fileURLWithPath: "/tmp/kototype-home-test", isDirectory: true)
-        let defaultBase = KotoTypePaths.defaultBaseDirectoryURL(homeDirectoryURL: fakeHome)
-        let paths = KotoTypePaths(baseDirectoryURL: defaultBase)
+        let fakeHome = URL(fileURLWithPath: "/tmp/sumifuji-home-test", isDirectory: true)
+        let defaultBase = SumiFujiPaths.defaultBaseDirectoryURL(homeDirectoryURL: fakeHome)
+        let paths = SumiFujiPaths(baseDirectoryURL: defaultBase)
 
-        #expect(paths.baseDirectoryURL.path == "/tmp/kototype-home-test/Library/Application Support/KotoType")
+        #expect(paths.baseDirectoryURL.path == "/tmp/sumifuji-home-test/Library/Application Support/SumiFuji")
         #expect(paths.userDictionaryFileURL.lastPathComponent == "user_dictionary.tsv")
         #expect(paths.settingsFileURL.lastPathComponent == "settings.json")
         #expect(paths.modelsDirectoryURL.lastPathComponent == "Models")
     }
 
-    // MARK: - KotoTypeSettings / SettingsStore
+    // MARK: - SumiFujiSettings / SettingsStore
 
-    @Test("KotoTypeSettings が欠損キーを安全に既定値へ補完デコードする")
+    @Test("SumiFujiSettings が欠損キーを安全に既定値へ補完デコードする")
     func decodesSettingsWithMissingKeysSafely() throws {
         let decoder = JSONDecoder()
 
-        let emptyJSON = try decoder.decode(KotoTypeSettings.self, from: Data("{}".utf8))
+        let emptyJSON = try decoder.decode(SumiFujiSettings.self, from: Data("{}".utf8))
         #expect(emptyJSON == .default)
         #expect(emptyJSON.schemaVersion == 1)
         #expect(emptyJSON.accessibilityContextEnabled == true)
 
         let onlyToggle = try decoder.decode(
-            KotoTypeSettings.self,
+            SumiFujiSettings.self,
             from: Data(#"{"accessibilityContextEnabled": false}"#.utf8)
         )
         #expect(onlyToggle.schemaVersion == 1)
         #expect(onlyToggle.accessibilityContextEnabled == false)
 
         let invalidVersion = try decoder.decode(
-            KotoTypeSettings.self,
+            SumiFujiSettings.self,
             from: Data(#"{"schemaVersion": 0}"#.utf8)
         )
         #expect(invalidVersion.schemaVersion == 1)
@@ -53,26 +53,26 @@ struct KotoTypeStorageTests {
         #expect(invalidVersion.inputMode == .romaji)
     }
 
-    @Test("KotoTypeSettings の inputMode が正常値・欠損キー・不正値で安全にデコードおよび保存される")
+    @Test("SumiFujiSettings の inputMode が正常値・欠損キー・不正値で安全にデコードおよび保存される")
     func decodesAndPersistsInputModeSafely() throws {
         let decoder = JSONDecoder()
 
         let kanaJSON = try decoder.decode(
-            KotoTypeSettings.self,
+            SumiFujiSettings.self,
             from: Data(#"{"inputMode": "kana", "accessibilityContextEnabled": false}"#.utf8)
         )
         #expect(kanaJSON.inputMode == .kana)
         #expect(kanaJSON.accessibilityContextEnabled == false)
 
         let romajiJSON = try decoder.decode(
-            KotoTypeSettings.self,
+            SumiFujiSettings.self,
             from: Data(#"{"inputMode": "romaji"}"#.utf8)
         )
         #expect(romajiJSON.inputMode == .romaji)
 
         // 未知文字列は他フィールドを壊さず .romaji へフォールバックする。
         let unknownMode = try decoder.decode(
-            KotoTypeSettings.self,
+            SumiFujiSettings.self,
             from: Data(#"{"inputMode": "dvorak", "accessibilityContextEnabled": false}"#.utf8)
         )
         #expect(unknownMode.inputMode == .romaji)
@@ -80,19 +80,19 @@ struct KotoTypeStorageTests {
 
         // 型不正（数値）も .romaji へフォールバックする。
         let wrongTypeMode = try decoder.decode(
-            KotoTypeSettings.self,
+            SumiFujiSettings.self,
             from: Data(#"{"inputMode": 123, "accessibilityContextEnabled": false}"#.utf8)
         )
         #expect(wrongTypeMode.inputMode == .romaji)
         #expect(wrongTypeMode.accessibilityContextEnabled == false)
 
         // SettingsStore での永続化ラウンドトリップ。
-        let tempDir = try makeTempDirectory(prefix: "kototype-settings-inputmode")
+        let tempDir = try makeTempDirectory(prefix: "sumifuji-settings-inputmode")
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let paths = KotoTypePaths(baseDirectoryURL: tempDir)
+        let paths = SumiFujiPaths(baseDirectoryURL: tempDir)
         let store = SettingsStore(paths: paths)
-        try store.save(KotoTypeSettings(accessibilityContextEnabled: true, inputMode: .kana))
+        try store.save(SumiFujiSettings(accessibilityContextEnabled: true, inputMode: .kana))
 
         let reader = SettingsStore(paths: paths)
         #expect(reader.currentSettings().inputMode == .kana)
@@ -100,10 +100,10 @@ struct KotoTypeStorageTests {
 
     @Test("SettingsStore が atomic 保存・破損 JSON フォールバック・メタデータ変更検知を正しく動作させる")
     func handlesSettingsSaveCorruptFallbackAndReload() throws {
-        let tempDir = try makeTempDirectory(prefix: "kototype-settings-store")
+        let tempDir = try makeTempDirectory(prefix: "sumifuji-settings-store")
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let paths = KotoTypePaths(baseDirectoryURL: tempDir)
+        let paths = SumiFujiPaths(baseDirectoryURL: tempDir)
         let store = SettingsStore(paths: paths)
 
         // 未作成時は既定値を返し、自動作成しない。
@@ -112,7 +112,7 @@ struct KotoTypeStorageTests {
         #expect(store.reloadIfChanged() == false)
 
         // atomic 保存後は即座にキャッシュ反映される。
-        let disabled = KotoTypeSettings(schemaVersion: 1, accessibilityContextEnabled: false)
+        let disabled = SumiFujiSettings(schemaVersion: 1, accessibilityContextEnabled: false)
         try store.save(disabled)
         #expect(FileManager.default.fileExists(atPath: paths.settingsFileURL.path))
         #expect(store.currentSettings() == disabled)
@@ -122,14 +122,14 @@ struct KotoTypeStorageTests {
         let readerStore = SettingsStore(paths: paths)
         #expect(readerStore.currentSettings() == disabled)
 
-        let reEnabled = KotoTypeSettings(schemaVersion: 1, accessibilityContextEnabled: true)
+        let reEnabled = SumiFujiSettings(schemaVersion: 1, accessibilityContextEnabled: true)
         try store.save(reEnabled)
         #expect(readerStore.reloadIfChanged() == true)
         #expect(readerStore.currentSettings() == reEnabled)
 
         // 破損 JSON はクラッシュせず既定値へフォールバックし、元ファイルを上書きしない。
         let brokenContent = "{broken json content"
-        try KotoTypeAtomicFileWriter.write(Data(brokenContent.utf8), to: paths.settingsFileURL)
+        try SumiFujiAtomicFileWriter.write(Data(brokenContent.utf8), to: paths.settingsFileURL)
         #expect(readerStore.reloadIfChanged() == true)
         let corruptSnapshot = readerStore.currentSnapshot()
         #expect(corruptSnapshot.settings == .default)
@@ -221,9 +221,9 @@ struct KotoTypeStorageTests {
     func parsesTSVWithBOMCRLFCommentsAndFirstWinsDedup() {
         let tsv = "\u{FEFF}# コメント行\r\n"
             + "\r\n"
-            + "ことたいぷ\tKotoType\t固有名詞\tアプリ名\r\n"
-            + "コトタイプ\tKotoType\t名詞\t重複は無視されるべき\r\n"
-            + "ことたいぷ\t琴タイプ\t名詞\r\n"
+            + "すみふじ\tSumiFuji\t固有名詞\tアプリ名\r\n"
+            + "スミフジ\tSumiFuji\t名詞\t重複は無視されるべき\r\n"
+            + "すみふじ\t墨富士\t名詞\r\n"
             + "さんぷる\tサンプル語\r\n"
             + "めいしょう\t未知品詞語\t謎の品詞\t備考\r\n"
             + "invalid_ascii\t不正読み行\r\n"
@@ -237,14 +237,14 @@ struct KotoTypeStorageTests {
         #expect(parsed.truncatedByLimit == false)
 
         // 1 件目: 先勝ちで「固有名詞」と「アプリ名」が保持される。
-        #expect(parsed.entries[0].katakanaReading == "コトタイプ")
-        #expect(parsed.entries[0].word == "KotoType")
+        #expect(parsed.entries[0].katakanaReading == "スミフジ")
+        #expect(parsed.entries[0].word == "SumiFuji")
         #expect(parsed.entries[0].partOfSpeech == .properNoun)
         #expect(parsed.entries[0].comment == "アプリ名")
 
         // 2 件目: 同一読み・別単語は許可される。
-        #expect(parsed.entries[1].katakanaReading == "コトタイプ")
-        #expect(parsed.entries[1].word == "琴タイプ")
+        #expect(parsed.entries[1].katakanaReading == "スミフジ")
+        #expect(parsed.entries[1].word == "墨富士")
         #expect(parsed.entries[1].partOfSpeech == .noun)
 
         // 3 件目: 品詞省略時は既定の固有名詞。
@@ -259,10 +259,10 @@ struct KotoTypeStorageTests {
 
     @Test("UserDictionaryStore の追加・削除が既存コメント行を保持して UTF-8 BOM なし LF で atomic 保存する")
     func preservesCommentsOnAddAndRemoveWithoutAutoCreatingOnHotPath() throws {
-        let tempDir = try makeTempDirectory(prefix: "kototype-userdict-store")
+        let tempDir = try makeTempDirectory(prefix: "sumifuji-userdict-store")
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let paths = KotoTypePaths(baseDirectoryURL: tempDir)
+        let paths = SumiFujiPaths(baseDirectoryURL: tempDir)
         let store = UserDictionaryStore(paths: paths)
 
         // ホットパス（初期化・reloadIfChanged）ではファイルを自動作成しない。
@@ -277,12 +277,12 @@ struct KotoTypeStorageTests {
         let initialData = try Data(contentsOf: paths.userDictionaryFileURL)
         #expect(!initialData.starts(with: [0xEF, 0xBB, 0xBF]))
         let initialText = try #require(String(data: initialData, encoding: .utf8))
-        #expect(initialText.contains("# KotoType ユーザー辞書"))
+        #expect(initialText.contains("# SumiFuji ユーザー辞書"))
         #expect(!initialText.contains("\r"))
 
         // カスタムコメント行付きで追加・削除してもコメントが保持される。
         let customHeader = "# ユーザー独自コメント\n\n"
-        try KotoTypeAtomicFileWriter.write(Data(customHeader.utf8), to: paths.userDictionaryFileURL)
+        try SumiFujiAtomicFileWriter.write(Data(customHeader.utf8), to: paths.userDictionaryFileURL)
         #expect(store.reloadIfChanged() == true)
 
         let added1 = try store.addEntry(reading: "やまだ", word: "山田太郎", partOfSpeech: .personName, comment: "同僚")
@@ -435,11 +435,11 @@ struct KotoTypeStorageTests {
                 == .failure(.missingRequiredModifier)
         )
 
-        // 拒否: KotoType 既定 Ctrl+J/K/L との競合
+        // 拒否: SumiFuji 既定 Ctrl+J/K/L との競合
         for reserved in ["j", "k", "l", "J", "K", "L"] {
             #expect(
                 UserDictionaryShortcutSetting.validate(key: reserved, modifiers: [.control])
-                    == .failure(.conflictsWithKotoTypeBuiltin)
+                    == .failure(.conflictsWithSumiFujiBuiltin)
             )
         }
 
@@ -452,13 +452,13 @@ struct KotoTypeStorageTests {
         }
     }
 
-    @Test("KotoTypeSettings の JSON デコードでショートカット欠損・明示無効化・不正値フォールバックを区別する")
+    @Test("SumiFujiSettings の JSON デコードでショートカット欠損・明示無効化・不正値フォールバックを区別する")
     func decodesShortcutSettingsSafely() throws {
         let decoder = JSONDecoder()
 
         // 欠損キー → 既定値（enabled: true, Ctrl+Shift+D）
         let legacyJSON = try decoder.decode(
-            KotoTypeSettings.self,
+            SumiFujiSettings.self,
             from: Data(#"{"schemaVersion": 1, "accessibilityContextEnabled": false}"#.utf8)
         )
         #expect(legacyJSON.accessibilityContextEnabled == false)
@@ -466,7 +466,7 @@ struct KotoTypeStorageTests {
 
         // 明示的な無効化（enabled: false）は既定値に上書きされず保持される
         let disabledJSON = try decoder.decode(
-            KotoTypeSettings.self,
+            SumiFujiSettings.self,
             from: Data(#"{"userDictionaryShortcut": {"enabled": false, "key": "u", "modifiers": ["option"]}}"#.utf8)
         )
         #expect(disabledJSON.userDictionaryShortcut.enabled == false)
@@ -475,13 +475,13 @@ struct KotoTypeStorageTests {
 
         // 手編集による危険な設定（Ctrl+J / 修飾なし）は enabled を維持しつつキーを安全な既定値へ戻す
         let unsafeJSON = try decoder.decode(
-            KotoTypeSettings.self,
+            SumiFujiSettings.self,
             from: Data(#"{"userDictionaryShortcut": {"enabled": true, "key": "j", "modifiers": ["control"]}}"#.utf8)
         )
         #expect(unsafeJSON.userDictionaryShortcut == .defaultShortcut)
 
         let unsafeDisabledJSON = try decoder.decode(
-            KotoTypeSettings.self,
+            SumiFujiSettings.self,
             from: Data(#"{"userDictionaryShortcut": {"enabled": false, "key": "space", "modifiers": []}}"#.utf8)
         )
         #expect(unsafeDisabledJSON.userDictionaryShortcut.enabled == false)
@@ -494,9 +494,9 @@ struct KotoTypeStorageTests {
             modifiers: [.control, .option],
             enabled: true
         ).get()
-        let settings = KotoTypeSettings(accessibilityContextEnabled: true, userDictionaryShortcut: custom)
+        let settings = SumiFujiSettings(accessibilityContextEnabled: true, userDictionaryShortcut: custom)
         let encoded = try JSONEncoder().encode(settings)
-        let roundTripped = try decoder.decode(KotoTypeSettings.self, from: encoded)
+        let roundTripped = try decoder.decode(SumiFujiSettings.self, from: encoded)
         #expect(roundTripped == settings)
     }
 
@@ -506,7 +506,7 @@ struct KotoTypeStorageTests {
     func verifiesLocalUnixDomainSocketIPC() throws {
         // sun_path (104 バイト上限) に確実に収まる短い一時ディレクトリを使用する。
         let shortID = String(UUID().uuidString.prefix(8))
-        let ipcDir = URL(fileURLWithPath: "/tmp/kt-ipc-\(shortID)", isDirectory: true)
+        let ipcDir = URL(fileURLWithPath: "/tmp/sf-ipc-\(shortID)", isDirectory: true)
         let socketURL = ipcDir.appendingPathComponent("s.sock", isDirectory: false)
         defer { try? FileManager.default.removeItem(at: ipcDir) }
 

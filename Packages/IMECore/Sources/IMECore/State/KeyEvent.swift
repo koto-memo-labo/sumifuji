@@ -1,5 +1,5 @@
 import Foundation
-import KotoTypeStorage
+import SumiFujiStorage
 
 /// AppKit / NSEvent に依存しない修飾キーの表現。
 public struct KeyModifier: OptionSet, Equatable, Hashable, Sendable {
@@ -143,7 +143,7 @@ public struct ShortcutConfiguration: Equatable, Hashable, Sendable {
         self.openUserDictionary = openUserDictionary
     }
 
-    public init(settings: KotoTypeSettings) {
+    public init(settings: SumiFujiSettings) {
         self.openUserDictionary = KeyShortcut(setting: settings.userDictionaryShortcut)
     }
 }
@@ -171,7 +171,7 @@ public struct InputConfiguration: Equatable, Hashable, Sendable {
     }
 
     public init(
-        settings: KotoTypeSettings,
+        settings: SumiFujiSettings,
         romajiTable: RomajiRuleTable = .default
     ) {
         self.inputMode = settings.inputMode

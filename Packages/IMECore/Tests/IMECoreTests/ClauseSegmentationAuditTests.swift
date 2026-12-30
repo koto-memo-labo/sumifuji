@@ -29,7 +29,7 @@ private enum ClauseSegmentationAuditError: Error, CustomStringConvertible, Senda
     var description: String {
         switch self {
         case .invalidAuditMode(let raw):
-            return "KOTOTYPE_CLAUSE_AUDIT_MODE の指定が不正です: \"\(raw)\"（zenzai または hybrid を指定してください）"
+            return "SUMIFUJI_CLAUSE_AUDIT_MODE の指定が不正です: \"\(raw)\"（zenzai または hybrid を指定してください）"
         case .zenzaiUnavailable(let isCompiled, let hasModel):
             return "Zenzai を利用できません（isCompiled=\(isCompiled), hasModel=\(hasModel)）。--traits Zenzai と GGUF モデル配置を確認してください。"
         case .zenzaiWarmupFailed(let modelFileName):
@@ -94,10 +94,10 @@ private struct ClauseAuditReport: Codable, Equatable, Sendable {
     let cases: [ClauseAuditCaseRecord]
 }
 
-@Suite("文節分割の事前診断ダンプテスト（KOTOTYPE_AUDIT_CLAUSES=1 指定時のみ実行）")
+@Suite("文節分割の事前診断ダンプテスト（SUMIFUJI_AUDIT_CLAUSES=1 指定時のみ実行）")
 struct ClauseSegmentationAuditTests {
-    static let auditEnabledEnvKey = "KOTOTYPE_AUDIT_CLAUSES"
-    static let auditModeEnvKey = "KOTOTYPE_CLAUSE_AUDIT_MODE"
+    static let auditEnabledEnvKey = "SUMIFUJI_AUDIT_CLAUSES"
+    static let auditModeEnvKey = "SUMIFUJI_CLAUSE_AUDIT_MODE"
     static let defaultOutputFileName = "clause_audit.json"
 
     static var isAuditEnabled: Bool {
@@ -244,9 +244,9 @@ struct ClauseSegmentationAuditTests {
         )
     }
 
-    // MARK: - Step 3-3 軽量辞書 Oracle カバレッジ & ガード脱落内訳診断（KOTOTYPE_DIAGNOSE_ORACLE=1 時のみ実行）
+    // MARK: - Step 3-3 軽量辞書 Oracle カバレッジ & ガード脱落内訳診断（SUMIFUJI_DIAGNOSE_ORACLE=1 時のみ実行）
 
-    static let oracleDiagEnabledEnvKey = "KOTOTYPE_DIAGNOSE_ORACLE"
+    static let oracleDiagEnabledEnvKey = "SUMIFUJI_DIAGNOSE_ORACLE"
 
     static var isOracleDiagEnabled: Bool {
         ProcessInfo.processInfo.environment[oracleDiagEnabledEnvKey]?
@@ -823,9 +823,9 @@ struct ClauseSegmentationAuditTests {
         }
     }
 
-    // MARK: - 数文節チャンク逐次変換シミュレーション（KOTOTYPE_SIMULATE_CHUNKS=1 時のみ実行）
+    // MARK: - 数文節チャンク逐次変換シミュレーション（SUMIFUJI_SIMULATE_CHUNKS=1 時のみ実行）
 
-    static let chunkSimEnabledEnvKey = "KOTOTYPE_SIMULATE_CHUNKS"
+    static let chunkSimEnabledEnvKey = "SUMIFUJI_SIMULATE_CHUNKS"
 
     static var isChunkSimEnabled: Bool {
         ProcessInfo.processInfo.environment[chunkSimEnabledEnvKey]?

@@ -35,13 +35,13 @@ public struct RomajiCustomLoadResult: Equatable, Sendable {
     }
 }
 
-/// `~/Library/Application Support/KotoType/romaji_custom.tsv` の読み書きと
+/// `~/Library/Application Support/SumiFuji/romaji_custom.tsv` の読み書きと
 /// `(mtime, size, inode)` ベースの変更検知・世代番号管理を担うスレッドセーフストア。
 /// - 変換・入力ホットパスではファイル自動生成やディスク I/O を行わない。
 /// - テンプレート生成（`ensureTemplateFileExistsIfNeeded()`）は設定アプリの初回操作時（追加／TSV を開く）のみ呼び出す。
 /// - 破損データやサイズ上限超過時でもクラッシュせず安全に空エントリへフォールバックする。
 public final class RomajiCustomStore: @unchecked Sendable {
-    public let paths: KotoTypePaths
+    public let paths: SumiFujiPaths
     private let lock = NSLock()
     private var cachedLoadResult: RomajiCustomLoadResult = .empty
     private var generationCounter: UInt64 = 0
@@ -49,7 +49,7 @@ public final class RomajiCustomStore: @unchecked Sendable {
     private var hasLoadedOnce = false
     private var lastCheckTime: CFAbsoluteTime = 0
 
-    public init(paths: KotoTypePaths = .default) {
+    public init(paths: SumiFujiPaths = .default) {
         self.paths = paths
         _ = reloadIfChanged()
     }
@@ -159,7 +159,7 @@ public final class RomajiCustomStore: @unchecked Sendable {
         let fileURL = paths.romajiCustomFileURL
         if !fileManager.fileExists(atPath: fileURL.path) {
             let templateData = Data(RomajiCustomTSVCodec.templateContent.utf8)
-            try KotoTypeAtomicFileWriter.write(templateData, to: fileURL, fileManager: fileManager)
+            try SumiFujiAtomicFileWriter.write(templateData, to: fileURL, fileManager: fileManager)
             _ = forceReload()
         }
         return fileURL
@@ -219,7 +219,7 @@ public final class RomajiCustomStore: @unchecked Sendable {
             )
         }
 
-        try KotoTypeAtomicFileWriter.write(updatedData, to: paths.romajiCustomFileURL)
+        try SumiFujiAtomicFileWriter.write(updatedData, to: paths.romajiCustomFileURL)
         _ = forceReload()
         return entry
     }
@@ -247,7 +247,7 @@ public final class RomajiCustomStore: @unchecked Sendable {
         }
 
         let updatedData = Data(result.updatedText.utf8)
-        try KotoTypeAtomicFileWriter.write(updatedData, to: paths.romajiCustomFileURL)
+        try SumiFujiAtomicFileWriter.write(updatedData, to: paths.romajiCustomFileURL)
         _ = forceReload()
         return true
     }
@@ -276,7 +276,7 @@ public final class RomajiCustomStore: @unchecked Sendable {
         }
 
         let updatedData = Data(result.updatedText.utf8)
-        try KotoTypeAtomicFileWriter.write(updatedData, to: paths.romajiCustomFileURL)
+        try SumiFujiAtomicFileWriter.write(updatedData, to: paths.romajiCustomFileURL)
         _ = forceReload()
         return result.removedCount
     }

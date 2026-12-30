@@ -1,4 +1,4 @@
-import KotoTypeStorage
+import SumiFujiStorage
 import SwiftUI
 
 /// 他 IME 辞書のインポート確認・プレビューシート。

@@ -140,7 +140,7 @@ public struct ZenzaiConfiguration: Equatable, Hashable, Sendable {
 /// モデルのダウンロードやネットワークアクセスは一切行わない。
 public enum ZenzaiModelLocator {
     /// モデルパスを明示指定する環境変数名。
-    public static let environmentVariableName = "KOTOTYPE_ZENZAI_MODEL_PATH"
+    public static let environmentVariableName = "SUMIFUJI_ZENZAI_MODEL_PATH"
     /// デフォルト探索ディレクトリ内の最優先モデルファイル名（`zenz-v3.2`）。
     public static let defaultModelFileName = "zenz-v3.2-small-Q5_K_M.gguf"
     /// 既存環境向け後方互換フォールバックモデルファイル名（`zenz-v3.1`）。
@@ -151,14 +151,14 @@ public enum ZenzaiModelLocator {
         fallbackModelFileName,
     ]
 
-    /// デフォルトのローカルモデル配置ディレクトリ（`~/Library/Application Support/KotoType/Models`）。
+    /// デフォルトのローカルモデル配置ディレクトリ（`~/Library/Application Support/SumiFuji/Models`）。
     public static func defaultModelsDirectoryURL(
         homeDirectoryURL: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> URL {
         homeDirectoryURL
             .appendingPathComponent("Library", isDirectory: true)
             .appendingPathComponent("Application Support", isDirectory: true)
-            .appendingPathComponent("KotoType", isDirectory: true)
+            .appendingPathComponent("SumiFuji", isDirectory: true)
             .appendingPathComponent("Models", isDirectory: true)
     }
 
@@ -184,7 +184,7 @@ public enum ZenzaiModelLocator {
 
     /// 環境変数またはデフォルト配置ディレクトリから利用可能なローカル GGUF モデル URL を解決する。
     /// - Note:
-    ///   1. 環境変数 `KOTOTYPE_ZENZAI_MODEL_PATH` が設定されている場合はそのパスのみを検証し、存在しなければ `nil` を返す（意図しない別モデルの誤読を防ぐ）。
+    ///   1. 環境変数 `SUMIFUJI_ZENZAI_MODEL_PATH` が設定されている場合はそのパスのみを検証し、存在しなければ `nil` を返す（意図しない別モデルの誤読を防ぐ）。
     ///   2. 環境変数が未設定または空の場合は `modelsDirectoryURL` 配下の `preferredFileNames`（既定：`zenz-v3.2-small-Q5_K_M.gguf` → `zenz-v3.1-small.gguf`）を先頭から優先確認する。
     ///   3. いずれも存在しない場合、`allowDirectoryFallbackScan == true` のとき同ディレクトリ内の読み取り可能な `.gguf` ファイルを名前順で1件選択する。
     public static func resolveModelURL(

@@ -43,7 +43,7 @@ public enum RomajiCustomTSVCodec {
 
     /// 初回生成時に書き出すテンプレート内容（BOM なし UTF-8・LF）。
     public static let templateContent: String = [
-        "# KotoType ローマ字カスタムテーブル (UTF-8 / タブ区切り)",
+        "# SumiFuji ローマ字カスタムテーブル (UTF-8 / タブ区切り)",
         "# 形式: 打鍵<TAB>出力<TAB>コメント(任意)",
         "# ・「#」で始まる行と空行は無視されます。",
         "# ・打鍵は空白を除く ASCII 印字文字 1〜6 文字で指定してください（英字は小文字化、先頭「#」不可）。",
