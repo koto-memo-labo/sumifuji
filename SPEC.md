@@ -24,10 +24,10 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 
 ---
 
-## 2. 機能仕様（Phase 1〜3 実装済み）
+## 2. 機能仕様（Phase 1〜4D 実装済み）
 
 ### 2.1 入力方式
-- **ローマ字入力**をベースとする（`RomajiTable` / `RomajiBuffer`）。
+- **ローマ字入力**（`RomajiTable` / `RomajiRuleTable` / `RomajiBuffer`）をベースとし、設定アプリの「入力・キー操作」タブから **JIS かな標準配列**（`JISKanaMapper`）への切替および **`romaji_custom.tsv` によるローマ字カスタム** にも対応する（詳細仕様はセクション 2.9 を参照）。
 - **英数シームレス入力（Google 日本語入力準拠）**:
   - かな未確定の途中（または未入力状態）で `Shift + 英字` を押下した場合、**未確定文字列を確定せずそのまま繋げた状態で「一時英数モード」へ移行**する（例：`きょうは` → `Shift + G` → `きょうはG` → `itHub` → `きょうはGitHub`）。
   - `Shift + 記号`（`!`, `(`, `?` などアルファベット以外）は一時英数モードへ移行せず、通常の記号入力として扱う。
@@ -178,7 +178,7 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   - `KeyEventMapper` は `Ctrl` / `Option` 併用時に `charactersIgnoringModifiers` が制御文字やシフト後記号になる環境向けに英数字 `A`〜`Z`・`0`〜`9` 全仮想キーコードのフォールバックを備える。
   - `settings.json` の `userDictionaryShortcut`（`enabled`, `key`, `modifiers`）へ自動保存し、既存 3 重経路により IME 再起動なしで即時反映する。欠損キーは既定値（有効・`Ctrl+Shift+D`）へ安全フォールバックし、明示的な無効化（`enabled: false`）と区別する。
   - 安全バリデーション：許可対象は英数字（`A`〜`Z`, `0`〜`9`）＋ `Control` または `Option` を 1 つ以上含む組み合わせ（`Shift`・`Command` 併用可）。修飾なし・`Shift` のみ・`Command` のみ、`Ctrl+J/K/L`、特殊キー（Space / Enter / Tab / Esc / Delete / 矢印 / ファンクションキー等）は拒否し、単一修飾キー（例：`Option+D` / `Ctrl+D`）は許可しつつ衝突注意文を表示する。
-  - 設定画面 UI：「ユーザー辞書」タブ内に将来移設可能な独立コンポーネント `UserDictionaryShortcutCard` を配置（有効/無効トグル、記号表記、`NSEvent` ローカルモニターによるキー記録＋`Esc` キャンセル、初期値リセット）。記録開始時に First Responder を解除し、記録終了・タブ遷移・非アクティブ化・ウィンドウ閉鎖時にモニターを確実に解除する。
+  - 設定画面 UI：「入力・キー操作」タブへ独立コンポーネント `UserDictionaryShortcutCard` を配置（Step 4D-1 で「ユーザー辞書」タブから移設済み。有効/無効トグル、記号表記、`NSEvent` ローカルモニターによるキー記録＋`Esc` キャンセル、初期値リセット）。記録開始時に First Responder を解除し、記録終了・タブ遷移・非アクティブ化・ウィンドウ閉鎖時にモニターを確実に解除する。
 - **2 段構えの選択テキスト取得とサニタイズ（クリップボード完全不使用）**:
   - **第 1 経路（`IMKTextInput`・AX 権限不要）**: `client.selectedRange()`（UTF-16 長 512 超は `attributedSubstring` 未呼出で即破棄）→ `client.attributedSubstring(from:)` で取得。非空の有効語句が取れた場合でも、AX 権限 ON かつ設定トグル ON 時は軽量 `AXSecureTextField` 確認（40ms タイムアウト）を挟んで機密欄を二重遮断する。
   - **第 2 経路（Accessibility API フォールバック）**: 第 1 経路が空を返したアプリ（Chrome / VSCode 等）向けに、**AX 権限 ON かつ `settings.json` の周囲文脈読み込みトグル ON のときに限り**、`ContextCollector.collectSelectedTextAsync`（全体 80ms / 単発 IPC 40ms タイムアウト・非ブロッキング）で `kAXSelectedTextAttribute`（空時は安全範囲内の `kAXStringForRangeParameterizedAttribute` のみ、`kAXValueAttribute` 全文読取は禁止）を取得する。
@@ -216,7 +216,7 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 - **オプトイン設計**: Accessibility 権限はデフォルト OFF 前提とし、`AXIsProcessTrusted()` のみで判定（勝手に権限ダイアログを出さない）。未許可でも IME の基本機能（入力・変換・確定・履歴フォールバック）が完全に動作する。
 - **機密入力欄の完全除外**: `IsSecureEventInputEnabled()` が真のとき、および `AXSecureTextField` フォーカス時は、文脈取得・Zenzai 推論・リランキング・文節文脈合成・文節後処理フック・確定履歴バッファへの記録を一切行わない。
 - **取得文脈の揮発性**: 取得した周囲テキスト・ウィンドウタイトル・確定履歴バッファはメモリ上のみで保持し、ディスク保存およびログ出力（`print` / `NSLog` / `os_log`）を禁止する。
-- **個人データ・モデルの分離**: ローカル GGUF モデルおよび将来のユーザー辞書・学習データは `~/Library/Application Support/SumiFuji/` 配下に保存し、Git リポジトリには一切含めない。
+- **個人データ・モデルの分離**: ローカル GGUF モデル、ユーザー辞書（`user_dictionary.tsv`）、ローマ字カスタム（`romaji_custom.tsv`）、設定（`settings.json`）、および将来の学習データは `~/Library/Application Support/SumiFuji/` 配下に保存し、Git リポジトリには一切含めない。
 
 ### 3.2 GGUF モデルのローカル配置仕様とフォールバック（`ZenzaiModelLocator`）
 - **自動ダウンロードなし・`.app` バンドル非同梱**。
@@ -236,55 +236,65 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 
 ```text
 sumifuji/
+├── LICENSE                                   # MIT License（SumiFuji 本体）
+├── THIRD_PARTY_LICENSES.md                   # 依存パッケージ・同梱辞書・ZenzBackend の帰属表示とライセンス条文
 ├── README.md                                 # 導入・ビルド・モデル配置・テスト実行ガイド
 ├── RULES.md                                  # 開発・プライバシー・コーディング規約
 ├── SPEC.md                                   # 本仕様書
 ├── Scripts/
-│   ├── build_and_install.sh                  # SwiftPM ビルド → .app 組立 → 固定証明書署名 → インプレース配置・自動リロード
+│   ├── build_and_install.sh                  # SwiftPM ビルド → アイコン生成 → .app 組立 → 固定証明書署名 → インプレース配置・自動リロード
+│   ├── generate_icons.sh                     # App/Resources/sumifuji.png から AppIcon.icns / MenuIcon.tiff を生成
 │   ├── run_tests.sh                          # IMECore 単体テスト／ベンチマーク実行（CLT TestingMacros 自動対応）
-│   └── probe_context.sh                      # 本文非出力の文脈取得実機計測 CLI ラッパー
+│   ├── probe_context.sh                      # 本文非出力の文脈取得実機計測 CLI ラッパー
+│   └── eval/                                 # 定量評価・文節診断スクリプトおよび公開ベンチマーク用データセット
+│       ├── audit_clauses.py
+│       ├── eval_dataset.json
+│       ├── prepare_longform_from_text.py
+│       ├── score_ime.py
+│       └── score_longform.py
 ├── Packages/
 │   └── IMECore/                              # InputMethodKit / AppKit 非依存の純粋 Swift Package
 │       ├── Package.swift                     # SumiFujiStorage（Foundation のみ）＋ IMECore（opt-in Trait: Zenzai / ZenzaiCPU）
 │       ├── Sources/
-│       │   ├── SumiFujiStorage/              # 永続パス・設定 JSON・ユーザー辞書 TSV・ローマ字カスタム TSV・ショートカット設定・プリフィルサニタイザ・0600 ローカル IPC
+│       │   ├── SumiFujiStorage/              # 永続パス・設定 JSON・ユーザー辞書 TSV・他 IME インポート・ローマ字カスタム TSV・ショートカット設定・プリフィルサニタイザ・0600 ローカル IPC
 │       │   └── IMECore/
-│       │   ├── IMECore.swift
-│       │   ├── Context/
-│       │   │   ├── InputContext.swift        # 揮発性文脈モデル（.empty / .secure / hasSessionFollowingContext）
-│       │   │   ├── CommittedHistoryBuffer.swift # メモリ上の確定履歴フォールバック（最大 2,000 文字）
-│       │   │   ├── ContextTextExtractor.swift   # UTF-16 安全切り出し・文境界トリミング・部分取得ウィンドウ計算・未確定文字列剥離
-│       │   │   ├── ContextKatakanaExtractor.swift # 周囲テキスト・タイトル由来カタカナ語のステートレス抽出・スコープ絞込（Phase 4A）
-│       │   │   ├── ContextAssembler.swift       # 優先順位合成・SecureField 判定・メトリクス生成
-│       │   │   └── ClauseContextComposer.swift  # 注目文節再変換・伸縮時の前後文節文脈合成
-│       │   ├── Converter/
-│       │   │   ├── ContextAwareConverter.swift    # 変換エンジン境界プロトコル（ClauseAwareConverter 含む）
-│       │   │   ├── AzooKeyConverter.swift         # AzooKey + Zenzai アダプタ・混在セグメント変換・軽量辞書参照
-│       │   │   ├── ClauseSegmenter.swift          # 日本語文法ベース 2 段階文節分割（Stage 1/2）・異常系フォールバック
-│       │   │   ├── ClausePostProcessor.swift      # 文節後処理フックプロトコル・NoOp 実装・安全ランナー
-│       │   │   ├── ContextLexicalScorer.swift     # 文脈照合・近接係数・トークン抽出・ブースト計算の共通コア
-│       │   │   ├── ContextRerankingConverter.swift # 軽量ルールベース文脈リランカー・文節境界引き継ぎ
-│       │   │   ├── AutoRerankingClausePostProcessor.swift # 文節自動リランク後処理（Phase 4B ガード強化・高速化・既定 ON）
-│       │   │   ├── WarmupPromotingConverter.swift # 非同期プリウォーム・Hybrid 自動昇格
-│       │   │   └── ZenzaiConfiguration.swift      # Zenzai 設定・Backend 判定・ローカルモデルロケータ
-│       │   ├── Kana/
-│       │   │   └── JISKanaMapper.swift            # JIS かな標準配列（48 物理キー・濁点/半濁点 NFC 合成）
-│       │   ├── Romaji/
-│       │   │   ├── RomajiTable.swift              # 既定ローマ字テーブル・不変 RomajiRuleTable オーバーレイ
-│       │   │   └── RomajiBuffer.swift             # 最長一致バックトラック・flushUnit() テーブル照合対応バッファ
-│       │   ├── State/
-│       │   │   ├── KeyEvent.swift
-│       │   │   ├── ConversionClause.swift         # 1 文節モデル・MarkedTextPresentation・再変換リクエスト
-│       │   │   ├── InputState.swift
-│       │   │   └── InputStateMachine.swift
-│       │   └── Transform/
-│       │       └── CharacterTransformer.swift # F6〜F10 / Ctrl+J/K/L 種別変換
+│       │       ├── IMECore.swift
+│       │       ├── Context/
+│       │       │   ├── InputContext.swift          # 揮発性文脈モデル（.empty / .secure / hasSessionFollowingContext）
+│       │       │   ├── CommittedHistoryBuffer.swift # メモリ上の確定履歴フォールバック（最大 2,000 文字）
+│       │       │   ├── ContextTextExtractor.swift   # UTF-16 安全切り出し・文境界トリミング・部分取得ウィンドウ計算・未確定文字列剥離
+│       │       │   ├── ContextKatakanaExtractor.swift # 周囲テキスト・タイトル由来カタカナ語のステートレス抽出・スコープ絞込（Phase 4A）
+│       │       │   ├── ContextAssembler.swift       # 優先順位合成・SecureField 判定・メトリクス生成
+│       │       │   └── ClauseContextComposer.swift  # 注目文節再変換・伸縮時の前後文節文脈合成
+│       │       ├── Converter/
+│       │       │   ├── ContextAwareConverter.swift    # 変換エンジン境界プロトコル（ClauseAwareConverter 含む）
+│       │       │   ├── AzooKeyConverter.swift         # AzooKey + Zenzai アダプタ・混在セグメント変換・軽量辞書参照
+│       │       │   ├── ClauseSegmenter.swift          # 日本語文法ベース 2 段階文節分割（Stage 1/2）・異常系フォールバック
+│       │       │   ├── ClausePostProcessor.swift      # 文節後処理フックプロトコル・NoOp 実装・安全ランナー
+│       │       │   ├── ContextLexicalScorer.swift     # 文脈照合・近接係数・トークン抽出・ブースト計算の共通コア
+│       │       │   ├── ContextRerankingConverter.swift # 軽量ルールベース文脈リランカー・文節境界引き継ぎ
+│       │       │   ├── AutoRerankingClausePostProcessor.swift # 文節自動リランク後処理（Phase 4B ガード強化・高速化・既定 ON）
+│       │       │   ├── WarmupPromotingConverter.swift # 非同期プリウォーム・Hybrid 自動昇格
+│       │       │   └── ZenzaiConfiguration.swift      # Zenzai 設定・Backend 判定・ローカルモデルロケータ
+│       │       ├── Kana/
+│       │       │   └── JISKanaMapper.swift            # JIS かな標準配列（48 物理キー・濁点/半濁点 NFC 合成）
+│       │       ├── Romaji/
+│       │       │   ├── RomajiTable.swift              # 既定ローマ字テーブル・不変 RomajiRuleTable オーバーレイ
+│       │       │   └── RomajiBuffer.swift             # 最長一致バックトラック・flushUnit() テーブル照合対応バッファ
+│       │       ├── State/
+│       │       │   ├── KeyEvent.swift
+│       │       │   ├── ConversionClause.swift         # 1 文節モデル・MarkedTextPresentation・再変換リクエスト
+│       │       │   ├── InputState.swift
+│       │       │   └── InputStateMachine.swift
+│       │       └── Transform/
+│       │           └── CharacterTransformer.swift # F6〜F10 / Ctrl+J/K/L 種別変換
 │       └── Tests/IMECoreTests/               # 単体テスト・リランカー／Zenzai 4 パターン比較ベンチマーク
 └── App/                                      # macOS InputMethodKit アプリ＋別プロセス設定アプリ（SwiftPM）
     ├── Package.swift                         # SumiFuji（Zenzai 有効 IMECore + SumiFujiStorage）＋ SumiFujiSettings（SumiFujiStorage のみ）
     ├── Resources/
     │   ├── Info.plist                        # InputMethodConnectionName, ComponentInputModeDict 等
     │   ├── SumiFuji.entitlements             # 通信権限なし設定
+    │   ├── sumifuji.png                      # アプリアイコン・メニューバーアイコン生成用マスター画像
     │   ├── en.lproj/InfoPlist.strings
     │   └── ja.lproj/InfoPlist.strings
     ├── SettingsResources/
@@ -315,7 +325,8 @@ sumifuji/
   2. キーチェーン上のデフォルトローカル証明書 `"SumiFuji Local Dev"` を自動検出
   3. 未検出時はアドホック署名（`"-"`）へフォールバック
 - **TCC 権限維持（CDHash 非依存化）**：固定証明書署名時は `--timestamp=none` を指定して Designated Requirement が CDHash に依存しない署名とし、再ビルド後のアクセシビリティ権限失効を防ぐ。
-- **バンドル組み立て・フレームワーク同梱・検証**：
+- **バンドル組み立て・アイコン生成・フレームワーク同梱・検証**：
+  - `Scripts/generate_icons.sh` により `App/Resources/sumifuji.png` から `AppIcon.icns` および Retina 対応マルチページ `MenuIcon.tiff`（16x16 @72DPI + 32x32 @144DPI）を自動生成し、`SumiFuji.app/Contents/Resources/`（`AppIcon.icns`・`MenuIcon.tiff`）および `SumiFujiSettings.app/Contents/Resources/`（`AppIcon.icns`）へ同梱する。
   - `Contents/Resources/` へ `Info.plist`、`*.lproj`、AzooKey 辞書リソースバンドル（`*.bundle`）を同梱。
   - `Contents/Frameworks/` へ `ZenzBackend.framework` 等の `@rpath` 動的フレームワーク／`.dylib` を同梱し、バイナリの `LC_RPATH` に `@executable_path/../Frameworks` を保証する。
   - `Contents/Helpers/SumiFujiSettings.app` を組み立て、`otool -L` で `ZenzBackend.framework` 非リンクを検証する。
@@ -379,11 +390,11 @@ sumifuji/
     - 文中編集（`following` 維持）: `zenzai` / `hybrid` ともに `203/300 (67.7%, 19.12 vs 19.16 ms)` / `hybrid+Step3-3` `200/300 (66.7%, Win 0 / Loss 3, 21.22 ms)`。
   - **1 文節チャンク逐次変換（1,537 チャンク、平均 6.46 文字、候補 1 件のみ率 68.3%、新規入力）**:
     - `zenzai` `193/300 (64.3%, CER 3.83%, 10.33 ms)` → `hybrid` `194/300 (64.7%, CER 3.77%, Win 1 / Loss 0, 10.32 ms)`。
-  - **判断**: 現行 `hybrid`（`zenz-v3.2-small`＋右文脈 ON＋既存 `ContextRerankingConverter`）は全条件で追加レイテンシ実質 0.0 ms・Exact Loss 0 件かつ文脈一致語をほぼ取り切っており、Step 3-3 語彙一致自動リランクは一括・チャンク変換ともに Exact Match 改善上限 +0 件（Loss 3 件）と確認されたため、`AutoRerankingClausePostProcessor` はオプトイン拡張として保持し、**本番既定は `NoOpClausePostProcessor`（OFF）に据え置く**。軽量辞書の高い単文節カバレッジ（80.2%）は、Step 3-1 / 3-2 の注目文節フォーカス・候補展開 UI で活用する。
+  - **当時の判断（Step 3-3 時点）**: 現行 `hybrid`（`zenz-v3.2-small`＋右文脈 ON＋既存 `ContextRerankingConverter`）は全条件で追加レイテンシ実質 0.0 ms・Exact Loss 0 件かつ文脈一致語をほぼ取り切っており、Step 3-3 時点の語彙一致自動リランクは一括・チャンク変換ともに Exact Match 改善上限 +0 件（Loss 3 件）と確認されたため、この時点では `AutoRerankingClausePostProcessor` をオプトイン拡張として保持し、本番既定は `NoOpClausePostProcessor`（OFF）に据え置いた（軽量辞書の高い単文節カバレッジ 80.2% は Step 3-1 / 3-2 の注目文節フォーカス・候補展開 UI で活用）。※その後、Phase 4B にて安全ガード強化・3 層高速化を経て本番既定 ON へ昇格済み。
 - **Phase 3.5（文節区切り改善後）300 問再計測・Oracle 診断（`zenz-v3.2-small`＋右文脈 ON・`-c release`）**：
   - **文節分割品質**：読み・表記連結不変条件 `300/300 (100%)` 維持。`len >= 12` が `135 → 22 件 (-83.7%)`、`len >= 15` が `52 → 5 件 (-90.4%)`、文中読点出現が `6 → 0 回` へ改善し、`len <= 2` 割合は `4.62% → 5.02%` と過細分化なし。
   - **Oracle 診断**：誤答文節の軽量辞書ヒット率が `80.23% (69/86) → 84.88% (73/86)` へ向上し、理論上限 Exact も `90.33% (271/300) → 91.67% (275/300)`（CER `1.52% → 1.40%`）へ改善。
-  - **自動リランカー（`AutoRerankingClausePostProcessor`）再検証**：OFF `213/300 (71.0%, CER 3.30%, mean 34.20 ms)` に対し ON `209/300 (69.7%, CER 3.40%, mean 39.61 ms)`（**0 Win / 4 Loss**、Both Wrong 内部分改善 2 件）。混ぜ書き・ひらがな崩れ候補の誤昇格が主因であるため、引き続き**既定 OFF（`NoOpClausePostProcessor`）を維持**する。
+  - **自動リランカー（`AutoRerankingClausePostProcessor`）再検証（Phase 3.5 当時）**：OFF `213/300 (71.0%, CER 3.30%, mean 34.20 ms)` に対し ON `209/300 (69.7%, CER 3.40%, mean 39.61 ms)`（**0 Win / 4 Loss**、Both Wrong 内部分改善 2 件）。混ぜ書き・ひらがな崩れ候補の誤昇格が主因であったため、Phase 3.5 時点では引き続き既定 OFF（`NoOpClausePostProcessor`）を維持していた（※その後、Phase 4B の安全ガード ①〜③ 導入と 3 層高速化により Exact Loss 0 を達成し、本番既定 ON へ昇格済み）。
 - **Phase 3.6（Zenzai 左文脈クリーン化）3 データセット 2×2 アブレーション実測結果（`zenz-v3.2-small`＋右文脈 ON・`hybrid`・リランカー OFF 固定・`-c release --traits Zenzai`）**：
   - 現行（V0：`topic = ON`＋単純 `suffix(40)`）と採用構成（V3c：`enableWindowTitleAsTopic = false`＋`alignToSentenceBoundary = true`（残余 ≥ 4 文字・読点先頭ドロップ ≤ 10 文字限定））の比較：
     - **`eval_dataset_wiki_300.json`（300 問）**：Exact `213/300 (71.0%) → 215/300 (71.7%)`、CER `3.30% → 3.17%`（`wiki_title_hit` を含む全カテゴリで副作用なし：`wiki_title_hit` は `67/100 → 70/100` へ改善）。
@@ -420,7 +431,60 @@ sumifuji/
     - **フォーマル話し言葉コーパス（3 ファイル・175 文、`--anonymize`）**：Exact `86/175 (49.1%) → 89/175 (50.9%)`（**Win 3 / Loss 0**、BW 改善 6 / 悪化 0）、CER `3.25% → 3.06%`（**-0.19pt**）、カタカナ再登場語 `28/29 (96.6%) → 29/29 (100.0%)`、発火 9 文 / 10 文節、読み連結 175/175・第 2 候補元 1 位保持 10/10。
     - **5 データセット合算（全 866 文）**：Exact `528/866 (61.0%) → 535/866 (61.8%)`（**Win 7 / Loss 0 / Net +7**）、**BW 改善 12 vs 悪化 1**、長文 4 データセットすべてで CER 改善、構造不変条件（読み連結 `866/866`・第 2 候補元 1 位保持 `21/21`）**100%**。単体テスト `204 tests in 19 suites` 全通過、実機ビルド配置完了。
 
-### 5.4 検証マイルストーン進捗
+### 5.4 公開ベンチマーク検証結果（MCK-Bench 400 / AJIMEE-Bench）
+- 外部公開データセット本体は `.gitignore` 配下（`Scripts/eval/local_corpora/`）に分離し、Git リポジトリには含めない。以下は Phase 4B.1 以降の本番構成（`zenz-v3.2-small-Q5_K_M.gguf` / Metal GPU `-c release --traits Zenzai` / Apple M4 / 右文脈 ON / `inferenceLimit = 3` / `requestRichCandidates = false` / 動的カタカナ辞書 ON [`minLength = 3, baseValue = -10, includeTitle = true`] / 自動文節リランカー ON [`scanMax = 2000, proximityFloor = 0.50, twoCharPartialMinBoost = 2.2`] / ユーザー辞書なし、`EvalDatasetExportTests` の `convertWithClauses` 経路）での公式採点集計記録。
+
+#### 5.4.1 MCK-Bench 400（文脈依存かな漢字変換：400 大問・931 文・8 分野）
+- **出典・ライセンス**：[MCK-Bench 400（xoughn/mck-bench）](https://huggingface.co/datasets/xoughn/mck-bench)（[Exner](https://exner.jp/) 公開ベンチマーク、データ・採点コードともに **MIT License** `Copyright (c) 2026 xoughn`、取得版 commit `831aa92b3a28b2b531755c7592dfebaaded434ac` / 2026-12-23 修正反映版）。
+- **評価条件**：公式採点スクリプト `score.py` 準拠（**NFKC 正規化**のうえ複数許容解 `answers` のいずれかと 1 位一致で正解。主指標：大問正解率、従指標：文ごと正解率 8 ジャンル単純平均 macro、ブートストラップ 1,000 回・seed=0 の 95% 信頼区間）。文脈あり条件では各文の `context`（2〜108 文字・平均 38.8 文字）を `preceding` として渡し、`following = ""`・`title = ""` とした。
+- **条件比較サマリー**：
+
+| 構成 | 文脈 | 大問正解率 (400) [95% CI] | 文ごと正解率 macro [95% CI] (micro) | CER [95% CI] | 定常レイテンシ mean / p50 / p95 / max (ms, n=928) |
+|---|---|---:|---:|---:|---:|
+| `plain`（辞書のみ） | なし | 8.00% (32/400) `[5.5, 10.8]` | 42.49% `[40.0, 45.1]` (42.43%, 395/931) | 17.72% `[16.3, 19.2]` | 2.74 / 2.30 / 6.10 / 11.85 |
+| `cond0`（`hybrid`, リランカー OFF） | なし | 26.00% (104/400) `[21.8, 30.3]` | 58.80% `[56.0, 61.7]` (58.75%, 547/931) | 14.29% `[12.8, 15.9]` | 11.32 / 9.82 / 20.35 / 37.34 |
+| `cond1`（`hybrid`, リランカー OFF） | あり | 73.00% (292/400) `[68.4, 77.3]` | 87.08% `[84.9, 89.2]` (87.11%, 811/931) | 3.91% `[3.1, 4.8]` | 14.99 / 13.49 / 25.37 / 62.44 |
+| **`cond2`（`hybrid`, 本番構成 ON）** | **あり** | **73.00% (292/400) `[68.4, 77.3]`** | **87.08% `[84.9, 89.2]` (87.11%, 811/931)** | **3.91% `[3.1, 4.8]`** | **17.56 / 16.11 / 29.85 / 50.02** |
+
+- **構成間差分・安全性**：
+  - 文脈付与（`cond0 → cond1`）：大問 **+47.0 pt**（Win 194 / Loss 6、Net +188）、文ごと **+28.3 pt**（Win 273 / Loss 9、Net +264）、CER `14.29% → 3.91%`。
+  - 本番構成（`cond2`）は `cond1`（自動リランカー OFF）・`zenzai` 単体・動的カタカナ OFF 診断条件と全 931 文で完全一致（自動リランカー発火 0 文 / 0 文節、評価文節数 1,908、読み不変条件 931/931、平均レイテンシ増分 `+2.57 ms`）。短文文脈連想ベンチマークにおいて独自拡張による劣化ゼロを確認。
+  - 他 IME の公式基準値（Mozc 2.28：文脈なし条件、Exner LM 1.0：2026-12-20 版）は条件差・データセット版差があるため本表には混在させず、比較時は公式リポジトリを参照する。
+- **型別内訳（`cond2` 本番構成）**：
+
+| 大問の型 | 大問正解率 | 文ごと正解率 |
+|---|---:|---:|
+| 同音異義語（313 大問・750 文） | 70.6% (221/313) | 86.1% (646/750) |
+| 区切り（44 大問・92 文） | 86.4% (38/44) | 93.5% (86/92) |
+| 複合語（26 大問・54 文） | 73.1% (19/26) | 87.0% (47/54) |
+| 活用・口語（17 大問・35 文） | 82.4% (14/17) | 91.4% (32/35) |
+
+- **ジャンル別内訳（`cond2` 本番構成、各 50 大問、公式 `score.py` 95% CI）**：
+
+| ジャンル | 大問正解率 [95% CI] | 文ごと正解率 [95% CI] |
+|---|---:|---:|
+| `chat` | 82.0% `[70.9, 91.7]` | 90.4% `[84.1, 95.7]` |
+| `sns` | 76.0% `[63.6, 87.0]` | 86.2% `[78.7, 93.3]` |
+| `official` | 74.0% `[60.8, 85.5]` | 88.7% `[82.9, 93.8]` |
+| `encyclopedia` | 72.0% `[58.8, 84.8]` | 88.7% `[83.3, 93.8]` |
+| `news` | 72.0% `[59.1, 84.2]` | 88.2% `[83.1, 93.4]` |
+| `tech` | 72.0% `[58.9, 83.9]` | 85.5% `[78.4, 91.9]` |
+| `mail` | 70.0% `[57.6, 82.5]` | 87.2% `[82.1, 92.6]` |
+| `fiction` | 66.0% `[52.2, 78.4]` | 81.7% `[74.1, 88.7]` |
+
+#### 5.4.2 AJIMEE-Bench（`JWTD_v2/v1`：200 件）
+- **出典・ライセンス**：[azooKey/AJIMEE-Bench](https://github.com/azooKey/AJIMEE-Bench)（`JWTD_v2/v1`、commit `401666c`、元データ：[日本語 Wikipedia 入力誤りデータセット v2](https://nlp.ist.i.kyoto-u.ac.jp/?%E6%97%A5%E6%9C%AC%E8%AA%9EWikipedia%E5%85%A5%E5%8A%9B%E8%AA%A4%E3%82%8A%E3%83%87%E3%83%BC%E3%82%BF%E3%82%BB%E3%83%83%E3%83%88)）。評価データは元データ準拠の **CC BY-SA 3.0**、評価コード（`utils.py`・`test_utils.py`）は **CC0 1.0 Universal**。ライセンス分離のため、リポジトリにはデータ本体および個別文例を含めず集計スコアのみを記録する。
+- **評価条件**：公式 `utils.py`（`test_utils.py` 通過検証済み）による複数許容解 **acc@1**（正規化なし完全一致）および **MinCER**（許容解集合に対する最小文字誤り率）。全 200 件（文脈なし 100 件・左文脈あり 100 件、左文脈 1〜67 文字・平均 12.8 文字）について、`context_text` を `preceding` へ渡し（`following = ""`, `title = ""`）、元データのカタカナ `input` をひらがな読みへ変換して一括入力（`splitted_input_for_limited_input_length` 未使用）。
+- **計測結果**：
+
+| 構成 | 全体 acc@1 (N=200) | 全体 MinCER | 文脈なし acc@1 / MinCER (N=100) | 左文脈あり acc@1 / MinCER (N=100) | 定常レイテンシ mean / p50 / p95 / max (ms, n=197) |
+|---|---:|---:|---:|---:|---:|
+| Baseline（`zenzai` 単体・動的カタカナ OFF・自動リランカー OFF） | 83.50% (167/200) | 2.064% | 86.00% (86/100) / 1.760% | 81.00% (81/100) / 2.368% | 24.32 / 19.35 / 65.82 / 126.81 |
+| **本番構成（`hybrid`・動的カタカナ ON・自動リランカー ON）** | **83.50% (167/200)** | **2.064%** | **86.00% (86/100) / 1.760%** | **81.00% (81/100) / 2.368%** | **27.54 / 21.71 / 81.50 / 135.22** |
+
+- **補足**：Baseline と本番構成で全 200 件の出力が完全一致（出力変化 0 件、Win 0 / Loss 0、自動リランカー発火 0 文 / 0 文節、評価文節数 1,201、読み不変条件 200/200）。また左文脈中に 3 文字以上のカタカナ語と入力読みが重複するケースは 0 件であり、Phase 4B.1 以降の文節カタカナ断片結合・ユーザー辞書統合（評価時未使用）によるスコア影響はない。
+
+### 5.5 検証マイルストーン進捗
 1. **M1（完了）**: コアロジック単体テスト（ローマ字変換、Shift 一時英数、`Backspace` 復帰、`AzooKeyConverter` 変換、確定履歴バッファ）。
 2. **M2 / M2.5（完了）**: 最小 IME 実機動作（macOS + Chrome）、TIS 登録、`F6`〜`F10` / `Ctrl+J/K/L` 種別変換。
 3. **M3（完了）**: 文脈コレクター実機検証（Chrome / Gemini でのタイトル・前後テキスト取得、レイテンシ計測、パスワード欄スキップ、`--probe-context` CLI）。
@@ -456,3 +520,5 @@ sumifuji/
 11. **Phase 4D（Step 4D-1 / Step 4D-2 完了）**:
     - **Step 4D-1**：設定アプリへ「入力・キー操作」タブを新設（辞書ショートカットカード移設）し、`settings.json` の `inputMode` によるローマ字入力／JIS かな標準配列（全 48 物理キー・濁点 21 文字／半濁点 5 文字 NFC 後置合成・JIS 固有キー対応・Shift 一時英数無効化）の切替と `InputStateMachine` の `idle` 境界安全反映を実装。
     - **Step 4D-2**：ローマ字カスタム（`romaji_custom.tsv`：TSV コーデック・バリデーション・コメント保持での追加／削除／全クリア・1,000 件 / 256 KB 上限・設定初回操作時のみテンプレート生成・破損データ安全フォールバック、`settings.json` の `romajiCustomEnabled`）、不変 `RomajiRuleTable` オーバーレイ（無効・0 件時は `.default` で既存挙動 100% 一致）、`RomajiBuffer` 最長一致プレフィックスバックトラック＆`flushUnit()` テーブル照合、`RuntimeServices` の 3 重監視統合＋世代番号キャッシュによる O(1) 即時反映、`SumiFujiSettings` の `RomajiCustomCard`（かな入力選択時のグレーアウト＆保存値非破壊）および `ContextPrivacyView` 反映を実装。単体テスト **262 tests / 23 suites**（Trait なし・`-c release --traits Zenzai` 双方）・静的規約チェック違反 0 件・実機ビルド配置／固定証明書署名／`SumiFujiSettings` の `ZenzBackend.framework` 非リンク検証を全通過。
+12. **OSS 公開準備・ブランディング整備（完了）**:
+    - 正式名称 `SumiFuji` への統一・バンドル／設定パス整備、アイコン自動生成・組み込み（`App/Resources/sumifuji.png`＋`Scripts/generate_icons.sh` による `AppIcon.icns` / Retina `MenuIcon.tiff` 生成・同梱）、全 **284 tests / 24 suites** 通過、および OSS 公開ドキュメント・ライセンス整備（`LICENSE`・`THIRD_PARTY_LICENSES.md`・`README.md`・`SPEC.md`・`RULES.md`）を完了。
