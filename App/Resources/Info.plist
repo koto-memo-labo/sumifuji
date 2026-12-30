@@ -8,6 +8,8 @@
     <string>SumiFuji</string>
     <key>CFBundleExecutable</key>
     <string>SumiFuji</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>io.github.koto-memo-labo.inputmethod.SumiFuji</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -40,6 +42,10 @@
     <string>SumiFujiInputController</string>
     <key>TISIntendedLanguage</key>
     <string>ja</string>
+    <key>TISIconIsTemplate</key>
+    <false/>
+    <key>tsInputMethodIconFileKey</key>
+    <string>MenuIcon.tiff</string>
     <key>tsInputMethodCharacterRepertoireKey</key>
     <array>
         <string>Hira</string>
@@ -57,10 +63,18 @@
                 <string>io.github.koto-memo-labo.inputmethod.SumiFuji.Japanese</string>
                 <key>TISIntendedLanguage</key>
                 <string>ja</string>
+                <key>TISIconIsTemplate</key>
+                <false/>
+                <key>tsInputModeAlternateMenuIconFileKey</key>
+                <string>MenuIcon.tiff</string>
                 <key>tsInputModeDefaultStateKey</key>
                 <true/>
                 <key>tsInputModeIsVisibleKey</key>
                 <true/>
+                <key>tsInputModeMenuIconFileKey</key>
+                <string>MenuIcon.tiff</string>
+                <key>tsInputModePaletteIconFileKey</key>
+                <string>MenuIcon.tiff</string>
                 <key>tsInputModePrimaryInScriptKey</key>
                 <true/>
                 <key>tsInputModeScriptKey</key>

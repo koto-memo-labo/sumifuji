@@ -16,6 +16,9 @@ APP_NAME="SumiFuji"
 BUNDLE_NAME="${APP_NAME}.app"
 INFO_PLIST_SRC="${APP_DIR}/Resources/Info.plist"
 ENTITLEMENTS_SRC="${APP_DIR}/Resources/SumiFuji.entitlements"
+ICON_GENERATOR="${SCRIPT_DIR}/generate_icons.sh"
+ICON_MASTER_SRC="${APP_DIR}/Resources/sumifuji.png"
+ICON_BUILD_DIR="${APP_DIR}/.build/icons"
 SETTINGS_APP_NAME="SumiFujiSettings"
 SETTINGS_BUNDLE_NAME="${SETTINGS_APP_NAME}.app"
 SETTINGS_INFO_PLIST_SRC="${APP_DIR}/SettingsResources/Info.plist"
@@ -210,10 +213,11 @@ HELPERS_DIR="${CONTENTS_DIR}/Helpers"
 SETTINGS_STAGING_APP="${HELPERS_DIR}/${SETTINGS_BUNDLE_NAME}"
 SETTINGS_CONTENTS_DIR="${SETTINGS_STAGING_APP}/Contents"
 SETTINGS_MACOS_DIR="${SETTINGS_CONTENTS_DIR}/MacOS"
+SETTINGS_RESOURCES_DIR="${SETTINGS_CONTENTS_DIR}/Resources"
 
 echo "==> ${BUNDLE_NAME} および ${SETTINGS_BUNDLE_NAME} バンドルを組み立て中..."
 rm -rf "${STAGING_APP}"
-mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}" "${FRAMEWORKS_DIR}" "${SETTINGS_MACOS_DIR}"
+mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}" "${FRAMEWORKS_DIR}" "${SETTINGS_MACOS_DIR}" "${SETTINGS_RESOURCES_DIR}"
 
 # 実行バイナリと Info.plist を配置
 cp "${EXECUTABLE_SRC}" "${MACOS_DIR}/${APP_NAME}"
@@ -224,6 +228,13 @@ cp "${INFO_PLIST_SRC}" "${CONTENTS_DIR}/Info.plist"
 cp "${SETTINGS_EXECUTABLE_SRC}" "${SETTINGS_MACOS_DIR}/${SETTINGS_APP_NAME}"
 chmod +x "${SETTINGS_MACOS_DIR}/${SETTINGS_APP_NAME}"
 cp "${SETTINGS_INFO_PLIST_SRC}" "${SETTINGS_CONTENTS_DIR}/Info.plist"
+
+# アプリアイコン・メニューバーアイコンを生成して両バンドルへ配置（署名前に完了させる）
+echo "==> アプリアイコン・メニューバーアイコンを生成中..."
+"${ICON_GENERATOR}" "${ICON_MASTER_SRC}" "${ICON_BUILD_DIR}"
+cp "${ICON_BUILD_DIR}/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
+cp "${ICON_BUILD_DIR}/MenuIcon.tiff" "${RESOURCES_DIR}/MenuIcon.tiff"
+cp "${ICON_BUILD_DIR}/AppIcon.icns" "${SETTINGS_RESOURCES_DIR}/AppIcon.icns"
 
 # SumiFujiSettings が ZenzBackend.framework をリンクしていないことを otool -L で検証
 SETTINGS_LINKED_DEPS="$(otool -L "${SETTINGS_MACOS_DIR}/${SETTINGS_APP_NAME}")"
@@ -807,6 +818,7 @@ if [[ ${#COPIED_FRAMEWORKS[@]} -gt 0 ]]; then
     done
 fi
 echo "  同梱ヘルパーアプリ: Contents/Helpers/${SETTINGS_BUNDLE_NAME}"
+echo "  同梱アイコン: Contents/Resources/AppIcon.icns, Contents/Resources/MenuIcon.tiff, Contents/Helpers/${SETTINGS_BUNDLE_NAME}/Contents/Resources/AppIcon.icns"
 echo "  動的リンク検証 (SumiFuji): ${ZENZ_LINK_STATUS}"
 echo "  動的リンク検証 (SumiFujiSettings): ${SETTINGS_LINK_STATUS}"
 echo "  LC_RPATH 検証: OK (@executable_path/../Frameworks)"
