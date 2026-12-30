@@ -154,7 +154,7 @@ public struct ContextRerankingConverter: ClauseAwareConverter, Sendable {
             var topClauses = segmentedCandidates[topIndex].clauses
             if topClauses.count == 1, topClauses[0].kind == .kana {
                 let limit = max(1, segmentedProvider.candidateLimit)
-                var clauseCandidates: [ConversionCandidate]
+                let clauseCandidates: [ConversionCandidate]
                 if segmentedOutput.usedZenzai, !safeContext.isSecureField, let dictionaryLookup {
                     let dictionaryCandidates = dictionaryLookup.lookupDictionaryCandidates(
                         reading: topClauses[0].reading,
@@ -169,12 +169,8 @@ public struct ContextRerankingConverter: ClauseAwareConverter, Sendable {
                 } else {
                     clauseCandidates = rerankedCandidates
                 }
-                clauseCandidates = segmentedProvider.completeSingleClauseUserDictionaryCandidates(
-                    in: clauseCandidates,
-                    reading: topClauses[0].reading,
-                    maxCount: limit,
-                    context: safeContext
-                )
+                // 単一かな完全一致のユーザー辞書優先配置は前段の `convertWithSegmentedCandidatesOutput` で完了しているため、
+                // ここでは重複配置せずリランク済み先頭表記と単文節候補列の整合のみを保つ。
                 topClauses[0] = ClauseSegmenter.makeFallbackSingleClause(
                     reading: topClauses[0].reading,
                     surface: topClauses[0].originalSurface,

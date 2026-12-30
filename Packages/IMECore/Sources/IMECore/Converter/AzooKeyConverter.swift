@@ -181,7 +181,7 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             let safeContext = context.isSecureField ? .secure : context
             let texts = convertKanaTexts(fullReading, context: safeContext)
             let baseCandidates = buildCandidateList(from: texts, fallbackReading: fullReading)
-            return completeSingleClauseUserDictionaryCandidates(
+            return prioritizeSingleClauseUserDictionaryCandidates(
                 in: baseCandidates,
                 reading: fullReading,
                 maxCount: maxCandidateCount,
@@ -224,12 +224,6 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             } else {
                 clauseCandidates = fullCandidates
             }
-            clauseCandidates = completeSingleClauseUserDictionaryCandidates(
-                in: clauseCandidates,
-                reading: resolvedClauses[0].reading,
-                maxCount: maxCandidateCount,
-                context: safeContext
-            )
             resolvedClauses[0] = ClauseSegmenter.makeFallbackSingleClause(
                 reading: resolvedClauses[0].reading,
                 surface: resolvedClauses[0].originalSurface,
@@ -269,7 +263,7 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
 
         guard rawResult.usedZenzai else {
             let baseCandidates = buildCandidateList(from: primaryTexts, fallbackReading: reading)
-            return completeSingleClauseUserDictionaryCandidates(
+            return prioritizeSingleClauseUserDictionaryCandidates(
                 in: baseCandidates,
                 reading: reading,
                 maxCount: maxCandidateCount,
@@ -289,7 +283,7 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             reading: reading,
             maxCount: maxCandidateCount
         )
-        return completeSingleClauseUserDictionaryCandidates(
+        return prioritizeSingleClauseUserDictionaryCandidates(
             in: merged,
             reading: reading,
             maxCount: maxCandidateCount,
@@ -474,30 +468,53 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         maxCandidateCount
     }
 
-    /// 既存 1 位順位を変えず、候補から漏れた完全一致ユーザー辞書語のみを 2 位以降へ重複排除して補完する。
+    /// 単一かな読み全体と完全一致するユーザー辞書語を第 1 候補へ優先配置し、元の 1 位以降を直後へ保持する。
     /// 機密入力欄（`context.isSecureField == true`）では完全にバイパスする。
-    internal func completeSingleClauseUserDictionaryCandidates(
+    internal func prioritizeSingleClauseUserDictionaryCandidates(
         in candidates: [ConversionCandidate],
         reading: String,
         maxCount: Int,
         context: InputContext
     ) -> [ConversionCandidate] {
-        guard !context.isSecureField, !reading.isEmpty, !candidates.isEmpty else {
+        guard !context.isSecureField, !reading.isEmpty else {
             return candidates
         }
         let exactMatches = makeUserDictionaryExactMatches(for: reading)
         guard !exactMatches.isEmpty else {
             return candidates
         }
-        return Self.insertMissingExactUserDictionaryCandidates(
-            into: candidates,
+        return Self.prioritizeExactUserDictionaryCandidates(
+            in: candidates,
             exactMatches: exactMatches,
             reading: reading,
             maxCount: maxCount
         )
     }
 
-    // MARK: - ユーザー辞書コスト・補完ロジック（テストから直接検証可能）
+    /// 単一かな読み全体と完全一致するユーザー辞書語を単一文節の第 1 候補として先頭配置し、元の候補列を直後へ保持する。
+    /// 機密入力欄（`context.isSecureField == true`）では完全にバイパスする。
+    internal func prioritizeSingleClauseUserDictionarySegmentedCandidates(
+        in candidates: [SegmentedCandidate],
+        reading: String,
+        maxCount: Int,
+        context: InputContext
+    ) -> [SegmentedCandidate] {
+        guard !context.isSecureField, !reading.isEmpty else {
+            return candidates
+        }
+        let exactMatches = makeUserDictionaryExactMatches(for: reading)
+        guard !exactMatches.isEmpty else {
+            return candidates
+        }
+        return Self.prioritizeExactUserDictionarySegmentedCandidates(
+            in: candidates,
+            exactMatches: exactMatches,
+            reading: reading,
+            maxCount: maxCount
+        )
+    }
+
+    // MARK: - ユーザー辞書コスト・優先配置・補完ロジック（テストから直接検証可能）
 
     internal static func userDictionaryCost(readingLength: Int, sameReadingIndex: Int) -> Float {
         let base = readingLength >= 3 ? userDictionaryStandardCost : userDictionaryShortReadingCost
@@ -505,35 +522,23 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         return max(userDictionaryMinimumCost, adjusted)
     }
 
-    internal static func insertMissingExactUserDictionaryCandidates(
-        into candidates: [ConversionCandidate],
+    internal static func prioritizeExactUserDictionaryCandidates(
+        in candidates: [ConversionCandidate],
         exactMatches: [UserDictionaryEntry],
         reading: String,
         maxCount: Int
     ) -> [ConversionCandidate] {
-        guard !candidates.isEmpty, !exactMatches.isEmpty else {
+        guard !exactMatches.isEmpty, !reading.isEmpty else {
             return candidates
         }
 
         let effectiveLimit = max(1, maxCount)
-        let existingTexts = Set(candidates.map(\.text))
-        let missing = exactMatches.filter { !existingTexts.contains($0.word) }
-        guard !missing.isEmpty else {
-            return candidates
-        }
-
         var result: [ConversionCandidate] = []
-        result.reserveCapacity(min(effectiveLimit + 1, candidates.count + missing.count + 1))
+        result.reserveCapacity(min(effectiveLimit + 1, exactMatches.count + candidates.count + 1))
         var seen = Set<String>()
 
-        // 1 位は絶対に動かさない。
-        let first = candidates[0]
-        if !first.text.isEmpty && seen.insert(first.text).inserted {
-            result.append(first)
-        }
-
-        // 漏れた完全一致ユーザー辞書語を 2 位以降へ重複排除して補完する。
-        for entry in missing {
+        // 完全一致するユーザー辞書語を登録順で先頭へ重複排除配置する。
+        for entry in exactMatches {
             if result.count >= effectiveLimit {
                 break
             }
@@ -542,18 +547,78 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             }
         }
 
-        // 元の 2 位以降を続けて詰める。
-        for candidate in candidates.dropFirst() {
+        // 元の第 1 候補以降を直後へ順序維持のまま詰める。
+        for candidate in candidates {
             if result.count >= effectiveLimit {
                 break
             }
             if !candidate.text.isEmpty && seen.insert(candidate.text).inserted {
-                result.append(candidate)
+                result.append(ConversionCandidate(text: candidate.text, reading: reading))
             }
         }
 
-        if !reading.isEmpty && seen.insert(reading).inserted {
+        if seen.insert(reading).inserted {
             result.append(ConversionCandidate(text: reading, reading: reading))
+        }
+        return result
+    }
+
+    internal static func prioritizeExactUserDictionarySegmentedCandidates(
+        in candidates: [SegmentedCandidate],
+        exactMatches: [UserDictionaryEntry],
+        reading: String,
+        maxCount: Int
+    ) -> [SegmentedCandidate] {
+        guard !exactMatches.isEmpty, !reading.isEmpty else {
+            return candidates
+        }
+
+        let effectiveLimit = max(1, maxCount)
+        var result: [SegmentedCandidate] = []
+        result.reserveCapacity(min(effectiveLimit + 1, exactMatches.count + candidates.count + 1))
+        var seen = Set<String>()
+
+        // 完全一致するユーザー辞書語を単一文節の第 1 候補群として登録順で先頭配置する。
+        // 元のベース変換器が複数文節へ誤分割していた場合でも単一文節として救済する。
+        for entry in exactMatches {
+            if result.count >= effectiveLimit {
+                break
+            }
+            if !entry.word.isEmpty && seen.insert(entry.word).inserted {
+                let candidate = ConversionCandidate(text: entry.word, reading: reading)
+                let clause = ConversionClause(
+                    reading: reading,
+                    originalSurface: entry.word,
+                    kind: .kana,
+                    candidates: [candidate],
+                    selectedIndex: 0,
+                    candidatesState: .initialOnly
+                )
+                result.append(SegmentedCandidate(candidate: candidate, clauses: [clause]))
+            }
+        }
+
+        // 元の第 1 候補以降を直後へ順序維持のまま詰める。
+        for segmented in candidates {
+            if result.count >= effectiveLimit {
+                break
+            }
+            if !segmented.candidate.text.isEmpty && seen.insert(segmented.candidate.text).inserted {
+                result.append(segmented)
+            }
+        }
+
+        if seen.insert(reading).inserted {
+            let fallbackCandidate = ConversionCandidate(text: reading, reading: reading)
+            let fallbackClause = ConversionClause(
+                reading: reading,
+                originalSurface: reading,
+                kind: .kana,
+                candidates: [fallbackCandidate],
+                selectedIndex: 0,
+                candidatesState: .initialOnly
+            )
+            result.append(SegmentedCandidate(candidate: fallbackCandidate, clauses: [fallbackClause]))
         }
         return result
     }
@@ -648,7 +713,11 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         }
 
         if !hasAlphanumericSegment {
-            return convertKanaSegmentedCandidatesOutput(fullReading, context: safeContext)
+            return convertKanaSegmentedCandidatesOutput(
+                fullReading,
+                context: safeContext,
+                prioritizeExactUserDictionary: true
+            )
         }
 
         return convertMixedSegmentedCandidatesOutput(normalized, fullReading: fullReading, context: safeContext)
@@ -1179,7 +1248,8 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
 
     private func convertKanaSegmentedCandidatesOutput(
         _ reading: String,
-        context: InputContext
+        context: InputContext,
+        prioritizeExactUserDictionary: Bool = false
     ) -> SegmentedConversionOutput {
         let rawResult = convertKanaRawCandidatesWithZenzaiStatus(reading, context: context)
         let rawCandidates = rawResult.candidates
@@ -1200,7 +1270,15 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
                 )
                 results.append(SegmentedCandidate(candidate: conversionCandidate, clauses: [clause]))
             }
-            return SegmentedConversionOutput(candidates: results, usedZenzai: rawResult.usedZenzai)
+            let finalResults = prioritizeExactUserDictionary
+                ? prioritizeSingleClauseUserDictionarySegmentedCandidates(
+                    in: results,
+                    reading: reading,
+                    maxCount: maxCandidateCount,
+                    context: context
+                )
+                : results
+            return SegmentedConversionOutput(candidates: finalResults, usedZenzai: rawResult.usedZenzai)
         }
 
         for raw in rawCandidates {
@@ -1228,7 +1306,15 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             results.append(SegmentedCandidate(candidate: fallbackCandidate, clauses: [fallbackClause]))
         }
 
-        return SegmentedConversionOutput(candidates: results, usedZenzai: rawResult.usedZenzai)
+        let finalResults = prioritizeExactUserDictionary
+            ? prioritizeSingleClauseUserDictionarySegmentedCandidates(
+                in: results,
+                reading: reading,
+                maxCount: maxCandidateCount,
+                context: context
+            )
+            : results
+        return SegmentedConversionOutput(candidates: finalResults, usedZenzai: rawResult.usedZenzai)
     }
 
     private enum ResolvedSegmentedPart {
