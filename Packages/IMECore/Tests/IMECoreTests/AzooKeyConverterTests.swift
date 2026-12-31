@@ -424,13 +424,14 @@ struct AzooKeyConverterTests {
 
     // MARK: - 単文節再変換（reconvertClause）および単文節初回変換の軽量辞書候補補完
 
-    @Test("mergeSupplementaryCandidates はプライマリ 1 位・順序を維持しつつ補助候補を重複排除して補完する")
+    @Test("mergeSupplementaryCandidates は上位保護枠の直後に軽量辞書候補を差し込み、残余候補とフォールバックを重複排除して保持する")
     func mergesSupplementaryDictionaryCandidatesPreservingPrimaryOrder() {
         let reading = "しょうかい"
         let primary = [
             ConversionCandidate(text: "紹介", reading: reading),
             ConversionCandidate(text: "ショウカイ", reading: reading),
             ConversionCandidate(text: "しょうかい", reading: reading),
+            ConversionCandidate(text: "Zenzai独自残余", reading: reading),
         ]
         let supplementary = [
             ConversionCandidate(text: "紹介", reading: reading),
@@ -440,6 +441,7 @@ struct AzooKeyConverterTests {
             ConversionCandidate(text: "しょうかい", reading: reading),
         ]
 
+        // 既定 protectedPrimaryCount = 2 により、1〜2 位を保護した直後に軽量辞書候補が入り、その後ろへ Zenzai 残余が救済される。
         let merged = AzooKeyConverter.mergeSupplementaryCandidates(
             primary: primary,
             supplementary: supplementary,
@@ -447,9 +449,70 @@ struct AzooKeyConverterTests {
             maxCount: 10
         )
         let texts = merged.map(\.text)
-        #expect(texts == ["紹介", "ショウカイ", "しょうかい", "照会", "商会", "詳解"])
+        #expect(texts == ["紹介", "ショウカイ", "照会", "商会", "詳解", "しょうかい", "Zenzai独自残余"])
         #expect(Set(texts).count == texts.count)
         #expect(merged.allSatisfy { $0.reading == reading })
+
+        // Zenzai 側が BOS 連接なし候補で 10 件以上埋まっていても、3 位以降に軽量辞書（「史記」等）が確実に差し込まれる。
+        let shikiReading = "しき"
+        let zenzaiFloodPrimary = [
+            ConversionCandidate(text: "式", reading: shikiReading),
+            ConversionCandidate(text: "四季", reading: shikiReading),
+        ] + (1...12).map { ConversionCandidate(text: "生スコア語\($0)", reading: shikiReading) }
+        let dictShiki = [
+            ConversionCandidate(text: "式", reading: shikiReading),
+            ConversionCandidate(text: "指揮", reading: shikiReading),
+            ConversionCandidate(text: "士気", reading: shikiReading),
+            ConversionCandidate(text: "史記", reading: shikiReading),
+        ]
+        let mergedShiki = AzooKeyConverter.mergeSupplementaryCandidates(
+            primary: zenzaiFloodPrimary,
+            supplementary: dictShiki,
+            reading: shikiReading,
+            maxCount: 10,
+            protectedPrimaryCount: 2
+        )
+        let shikiTexts = mergedShiki.map(\.text)
+        #expect(Array(shikiTexts.prefix(5)) == ["式", "四季", "指揮", "士気", "史記"])
+        #expect(shikiTexts.contains("生スコア語1"))
+        #expect(shikiTexts.contains(shikiReading))
+        #expect(Set(shikiTexts).count == shikiTexts.count)
+
+        // 先頭に重複・空文字が混じっていても一意件数ベースで protectedPrimaryCount 件を保護する。
+        let duplicatedPrimary = [
+            ConversionCandidate(text: "", reading: reading),
+            ConversionCandidate(text: "紹介", reading: reading),
+            ConversionCandidate(text: "紹介", reading: reading),
+            ConversionCandidate(text: "ショウカイ", reading: reading),
+            ConversionCandidate(text: "残余候補", reading: reading),
+        ]
+        let mergedDedup = AzooKeyConverter.mergeSupplementaryCandidates(
+            primary: duplicatedPrimary,
+            supplementary: [ConversionCandidate(text: "照会", reading: reading)],
+            reading: reading,
+            maxCount: 10,
+            protectedPrimaryCount: 2
+        )
+        #expect(mergedDedup.map(\.text) == ["紹介", "ショウカイ", "照会", "残余候補", reading])
+
+        // protectedPrimaryCount の境界値（0 / 3 / maxCount 超過）
+        let zeroProtected = AzooKeyConverter.mergeSupplementaryCandidates(
+            primary: [ConversionCandidate(text: "Z1", reading: reading), ConversionCandidate(text: "Z2", reading: reading)],
+            supplementary: [ConversionCandidate(text: "D1", reading: reading), ConversionCandidate(text: "D2", reading: reading)],
+            reading: reading,
+            maxCount: 4,
+            protectedPrimaryCount: 0
+        )
+        #expect(zeroProtected.map(\.text) == ["D1", "D2", "Z1", "Z2", reading])
+
+        let threeProtected = AzooKeyConverter.mergeSupplementaryCandidates(
+            primary: ["Z1", "Z2", "Z3", "Z4"].map { ConversionCandidate(text: $0, reading: reading) },
+            supplementary: ["D1", "D2"].map { ConversionCandidate(text: $0, reading: reading) },
+            reading: reading,
+            maxCount: 6,
+            protectedPrimaryCount: 3
+        )
+        #expect(threeProtected.map(\.text) == ["Z1", "Z2", "Z3", "D1", "D2", "Z4", reading])
 
         // maxCount 上限に達しても元の読みフォールバックが選択可能に保たれること
         let limited = AzooKeyConverter.mergeSupplementaryCandidates(
@@ -463,6 +526,87 @@ struct AzooKeyConverterTests {
             maxCount: 3
         )
         #expect(limited.map(\.text) == ["紹介", "照会", "商会", "しょうかい"])
+
+        // 45 件上限到達時でも未変換読みおよび単体全角括弧の半角括弧候補が欠落しないこと
+        let fullPrimary = (1...50).map { ConversionCandidate(text: "括弧候補\($0)", reading: "（") }
+        let fullMergedBracket = AzooKeyConverter.mergeSupplementaryCandidates(
+            primary: fullPrimary,
+            supplementary: [],
+            reading: "（",
+            maxCount: AzooKeyConverter.defaultClauseCandidateLimit
+        )
+        #expect(fullMergedBracket.count == AzooKeyConverter.defaultClauseCandidateLimit + 2)
+        #expect(fullMergedBracket.map(\.text).contains("（"))
+        #expect(fullMergedBracket.map(\.text).contains("("))
+    }
+
+    @Test("実辞書で同音異義語・一般教養語（史記・嚆矢・市井）が単文節変換・再変換・機密入力欄の全経路で候補に含まれる")
+    func includesLiteraryHomophonesInRealDictionaryAcrossSingleClausePaths() {
+        let cases: [(reading: String, expectedWord: String)] = [
+            ("しき", "史記"),
+            ("こうし", "嚆矢"),
+            ("しせい", "市井"),
+        ]
+
+        for item in cases {
+            let converted = Self.converter.convert(reading: item.reading, context: .empty)
+            let convertedTexts = converted.map(\.text)
+            #expect(
+                convertedTexts.contains(item.expectedWord),
+                "convert(\(item.reading)) に「\(item.expectedWord)」が含まれるべき（件数: \(convertedTexts.count)）"
+            )
+            #expect(convertedTexts.contains(item.reading))
+            #expect(Set(convertedTexts).count == convertedTexts.count)
+
+            let initial = Self.converter.convertWithClauses(segments: [.kana(item.reading)], context: .empty)
+            #expect(initial.clauses.count == 1)
+            #expect(initial.clauses.map(\.reading).joined() == item.reading)
+            let clauseTexts = initial.clauses[0].candidates.map(\.text)
+            #expect(
+                clauseTexts.contains(item.expectedWord),
+                "convertWithClauses(\(item.reading)) に「\(item.expectedWord)」が含まれるべき（件数: \(clauseTexts.count)）"
+            )
+            #expect(Set(clauseTexts).count == clauseTexts.count)
+
+            let reconverted = Self.converter.reconvertClause(reading: item.reading, context: .empty)
+            let reconvertedTexts = reconverted.map(\.text)
+            #expect(
+                reconvertedTexts.contains(item.expectedWord),
+                "reconvertClause(\(item.reading)) に「\(item.expectedWord)」が含まれるべき（件数: \(reconvertedTexts.count)）"
+            )
+            #expect(Set(reconvertedTexts).count == reconvertedTexts.count)
+
+            // 機密入力欄でも軽量辞書単体の拡張上限が安全かつ一貫して機能し、Plain と完全一致する。
+            let secureConverted = Self.converter.convert(reading: item.reading, context: .secure)
+            let secureInitial = Self.converter.convertWithClauses(segments: [.kana(item.reading)], context: .secure)
+            let secureReconverted = Self.converter.reconvertClause(reading: item.reading, context: .secure)
+            #expect(secureConverted == converted)
+            #expect(secureInitial == initial)
+            #expect(secureReconverted == reconverted)
+        }
+    }
+
+    @Test("単文節変換は clauseCandidateLimit まで拡張しつつ、複数文節初回変換は maxCandidateCount で抑止し文節不変条件を保つ")
+    func separatesSingleClauseAndMultiClauseCandidateLimits() {
+        let converter = AzooKeyConverter(
+            maxCandidateCount: 10,
+            clauseCandidateLimit: 45
+        )
+        #expect(converter.candidateLimit == 10)
+        #expect(converter.clauseCandidateLimit == 45)
+
+        let single = converter.convertWithClauses(segments: [.kana("しき")], context: .empty)
+        #expect(single.clauses.count == 1)
+        #expect(single.clauses.map(\.reading).joined() == "しき")
+        #expect(single.clauses[0].candidates.count > 10)
+        #expect(single.clauses[0].candidates.count <= 46)
+
+        let multiReading = "きょうはいいてんきですね"
+        let multi = converter.convertWithClauses(segments: [.kana(multiReading)], context: .empty)
+        #expect(multi.clauses.count >= 2)
+        #expect(multi.clauses.map(\.reading).joined() == multiReading)
+        // 複数文節初回変換の fullCandidates は maxCandidateCount(10) + フォールバック読み(最大1) 以内に抑えられる。
+        #expect(multi.fullCandidates.count <= 11)
     }
 
     @Test("reconvertClause は通常時・機密入力欄（InputContext.secure）・空読みで安全に動作する")
@@ -487,15 +631,32 @@ struct AzooKeyConverterTests {
             private let lock = NSLock()
             private var reconvertCallsStorage = 0
             private var lookupCallsStorage = 0
+            private var lastLookupMaxCountStorage: Int?
             let usedZenzai: Bool
             let clausesPerCandidate: [ConversionClause]
+            let extraPrimaryTexts: [String]
+            let supplementaryTexts: [String]
+            let protectedPrimaryCount: Int
+            let clauseLimitValue: Int
 
-            init(usedZenzai: Bool, clausesPerCandidate: [ConversionClause]) {
+            init(
+                usedZenzai: Bool,
+                clausesPerCandidate: [ConversionClause],
+                extraPrimaryTexts: [String] = [],
+                supplementaryTexts: [String] = ["紹介", "照会", "商会"],
+                protectedPrimaryCount: Int = AzooKeyConverter.defaultZenzaiProtectedPrimaryCount,
+                clauseLimitValue: Int = AzooKeyConverter.defaultClauseCandidateLimit
+            ) {
                 self.usedZenzai = usedZenzai
                 self.clausesPerCandidate = clausesPerCandidate
+                self.extraPrimaryTexts = extraPrimaryTexts
+                self.supplementaryTexts = supplementaryTexts
+                self.protectedPrimaryCount = protectedPrimaryCount
+                self.clauseLimitValue = clauseLimitValue
             }
 
             var candidateLimit: Int { 10 }
+            var clauseCandidateLimit: Int { clauseLimitValue }
 
             var reconvertCalls: Int {
                 lock.lock()
@@ -507,6 +668,12 @@ struct AzooKeyConverterTests {
                 lock.lock()
                 defer { lock.unlock() }
                 return lookupCallsStorage
+            }
+
+            var lastLookupMaxCount: Int? {
+                lock.lock()
+                defer { lock.unlock() }
+                return lastLookupMaxCountStorage
             }
 
             func convert(segments: [CompositionSegment], context: InputContext) -> [ConversionCandidate] {
@@ -540,29 +707,40 @@ struct AzooKeyConverterTests {
             ) -> SegmentedConversionOutput {
                 let reading = segments.joinedText
                 let primaryText = clausesPerCandidate.map(\.originalSurface).joined()
-                let candidates = [
+                var candidates = [
                     SegmentedCandidate(
                         candidate: ConversionCandidate(text: primaryText, reading: reading),
                         clauses: clausesPerCandidate
                     ),
+                ]
+                for extra in extraPrimaryTexts {
+                    candidates.append(
+                        SegmentedCandidate(
+                            candidate: ConversionCandidate(text: extra, reading: reading),
+                            clauses: [ConversionClause(reading: reading, originalSurface: extra, kind: .kana)]
+                        )
+                    )
+                }
+                candidates.append(
                     SegmentedCandidate(
                         candidate: ConversionCandidate(text: reading, reading: reading),
                         clauses: [ConversionClause(reading: reading, originalSurface: reading, kind: .kana)]
-                    ),
-                ]
-                return SegmentedConversionOutput(candidates: candidates, usedZenzai: usedZenzai)
+                    )
+                )
+                return SegmentedConversionOutput(
+                    candidates: candidates,
+                    usedZenzai: usedZenzai,
+                    protectedPrimaryCount: protectedPrimaryCount
+                )
             }
 
             func lookupDictionaryCandidates(reading: String, maxCount: Int) -> [ConversionCandidate] {
                 lock.lock()
                 lookupCallsStorage += 1
+                lastLookupMaxCountStorage = maxCount
                 lock.unlock()
-                return [
-                    ConversionCandidate(text: "紹介", reading: reading),
-                    ConversionCandidate(text: "照会", reading: reading),
-                    ConversionCandidate(text: "商会", reading: reading),
-                    ConversionCandidate(text: reading, reading: reading),
-                ]
+                return supplementaryTexts.map { ConversionCandidate(text: $0, reading: reading) }
+                    + [ConversionCandidate(text: reading, reading: reading)]
             }
         }
 
@@ -578,16 +756,45 @@ struct AzooKeyConverterTests {
         #expect(singleSpy.reconvertCalls == 1)
         #expect(reconverted.map(\.text) == ["紹介", "ショウカイ", "照会", "しょうかい"])
 
-        // 2. 単文節初回変換（usedZenzai == true）では 1 位を維持したまま軽量辞書候補が補完される
-        let singleInitial = singleReranker.convertWithClauses(segments: [.kana("しょうかい")], context: .empty)
-        #expect(singleSpy.lookupCalls == 1)
+        // 2. 単文節初回変換（usedZenzai == true）では clauseCandidateLimit(45) で辞書補完され、
+        //    Zenzai 側が 10 件以上の BOS 連接なし候補で埋まっていても 3 位以降に軽量辞書候補が差し込まれる。
+        let zenzaiFloodSpy = SpySegmentedConverter(
+            usedZenzai: true,
+            clausesPerCandidate: [
+                ConversionClause(reading: "しき", originalSurface: "式", kind: .kana),
+            ],
+            extraPrimaryTexts: ["四季"] + (1...12).map { "生スコア語\($0)" },
+            supplementaryTexts: ["式", "指揮", "士気", "史記"],
+            protectedPrimaryCount: 2,
+            clauseLimitValue: 45
+        )
+        let zenzaiFloodReranker = ContextRerankingConverter(base: zenzaiFloodSpy)
+        let singleInitial = zenzaiFloodReranker.convertWithClauses(segments: [.kana("しき")], context: .empty)
+        #expect(zenzaiFloodSpy.lookupCalls == 1)
+        #expect(zenzaiFloodSpy.lastLookupMaxCount == 45)
         #expect(singleInitial.clauses.count == 1)
         #expect(singleInitial.clauses[0].candidatesState == .loaded)
-        #expect(singleInitial.clauses[0].originalSurface == "紹介")
-        #expect(singleInitial.clauses[0].candidates.first?.text == "紹介")
-        #expect(singleInitial.clauses[0].candidates.map(\.text).contains("照会"))
-        #expect(singleInitial.clauses[0].candidates.map(\.text).contains("商会"))
-        #expect(Set(singleInitial.clauses[0].candidates.map(\.text)).count == singleInitial.clauses[0].candidates.count)
+        #expect(singleInitial.clauses[0].originalSurface == "式")
+        let singleTexts = singleInitial.clauses[0].candidates.map(\.text)
+        #expect(Array(singleTexts.prefix(5)) == ["式", "四季", "指揮", "士気", "史記"])
+        #expect(singleTexts.contains("生スコア語1"))
+        #expect(Set(singleTexts).count == singleTexts.count)
+
+        // 2b. ユーザー辞書完全一致がある場合は protectedPrimaryCount（ユーザー辞書＋Zenzai 上位枠）が尊重される。
+        let userDictProtectedSpy = SpySegmentedConverter(
+            usedZenzai: true,
+            clausesPerCandidate: [
+                ConversionClause(reading: "しき", originalSurface: "独自式", kind: .kana),
+            ],
+            extraPrimaryTexts: ["独自四季", "式", "四季", "生スコア語1"],
+            supplementaryTexts: ["式", "指揮", "史記"],
+            protectedPrimaryCount: 4,
+            clauseLimitValue: 45
+        )
+        let userDictProtectedReranker = ContextRerankingConverter(base: userDictProtectedSpy)
+        let userDictInitial = userDictProtectedReranker.convertWithClauses(segments: [.kana("しき")], context: .empty)
+        let userDictTexts = userDictInitial.clauses[0].candidates.map(\.text)
+        #expect(Array(userDictTexts.prefix(6)) == ["独自式", "独自四季", "式", "四季", "指揮", "史記"])
 
         // 3. 複文節初回変換（usedZenzai == true）では追加辞書ルックアップを一切行わない
         let multiSpy = SpySegmentedConverter(

@@ -28,10 +28,14 @@ public struct ContextRerankingConfiguration: Equatable, Hashable, Sendable {
     public let maxFollowingScanLength: Int
     /// リランカー側で走査するウィンドウタイトルの防御的最大文字数。
     public let maxWindowTitleScanLength: Int
+    /// リランキングのスコア評価対象とする先頭候補数の上限（超過分は元順序のまま末尾へ連結）。
+    public let maxRerankCandidateCount: Int
 
     /// リランカー側で走査する直前テキスト（および履歴）のデフォルト最大文字数。
     /// `ContextTextExtractor.defaultMaxPrecedingLength` とは独立させ、話題ドリフトと走査コスト増を抑止する。
     public static let defaultMaxPrecedingScanLength = 300
+    /// リランキングのデフォルト評価対象件数（1 ページ目 1〜9 位に到達可能な 12 位までを完全カバーしつつ計算負荷を抑制）。
+    public static let defaultMaxRerankCandidateCount = 15
 
     /// デフォルト設定（カーソル直前 > カーソル直後 > ウィンドウタイトル > 確定履歴バッファ）。
     public static let `default` = ContextRerankingConfiguration()
@@ -49,7 +53,8 @@ public struct ContextRerankingConfiguration: Equatable, Hashable, Sendable {
         maxPrecedingScanLength: Int = ContextRerankingConfiguration.defaultMaxPrecedingScanLength,
         maxFollowingScanLength: Int = ContextTextExtractor.defaultMaxFollowingLength,
         maxWindowTitleScanLength: Int = ContextTextExtractor.defaultMaxWindowTitleLength,
-        partialMatchSaturationLength: Double = 2.5
+        partialMatchSaturationLength: Double = 2.5,
+        maxRerankCandidateCount: Int = ContextRerankingConfiguration.defaultMaxRerankCandidateCount
     ) {
         self.precedingTextWeight = max(0, precedingTextWeight)
         self.followingTextWeight = max(0, followingTextWeight)
@@ -64,6 +69,7 @@ public struct ContextRerankingConfiguration: Equatable, Hashable, Sendable {
         self.maxPrecedingScanLength = max(0, maxPrecedingScanLength)
         self.maxFollowingScanLength = max(0, maxFollowingScanLength)
         self.maxWindowTitleScanLength = max(0, maxWindowTitleScanLength)
+        self.maxRerankCandidateCount = max(1, maxRerankCandidateCount)
     }
 }
 
@@ -153,7 +159,7 @@ public struct ContextRerankingConverter: ClauseAwareConverter, Sendable {
 
             var topClauses = segmentedCandidates[topIndex].clauses
             if topClauses.count == 1, topClauses[0].kind == .kana {
-                let limit = max(1, segmentedProvider.candidateLimit)
+                let limit = max(1, segmentedProvider.clauseCandidateLimit)
                 let clauseCandidates: [ConversionCandidate]
                 if segmentedOutput.usedZenzai, !safeContext.isSecureField, let dictionaryLookup {
                     let dictionaryCandidates = dictionaryLookup.lookupDictionaryCandidates(
@@ -164,7 +170,8 @@ public struct ContextRerankingConverter: ClauseAwareConverter, Sendable {
                         primary: rerankedCandidates,
                         supplementary: dictionaryCandidates,
                         reading: topClauses[0].reading,
-                        maxCount: limit
+                        maxCount: limit,
+                        protectedPrimaryCount: segmentedOutput.protectedPrimaryCount
                     )
                 } else {
                     clauseCandidates = rerankedCandidates
@@ -228,7 +235,8 @@ public struct ContextRerankingConverter: ClauseAwareConverter, Sendable {
         context: InputContext
     ) -> [Int] {
         // 機密入力欄、または並べ替え対象が 0〜1 件のときは文脈解析を一切行わずそのまま返す。
-        guard !context.isSecureField, baseCandidates.count > 1 else {
+        let rerankLimit = min(baseCandidates.count, configuration.maxRerankCandidateCount)
+        guard !context.isSecureField, rerankLimit > 1 else {
             return Array(baseCandidates.indices)
         }
 
@@ -253,13 +261,14 @@ public struct ContextRerankingConverter: ClauseAwareConverter, Sendable {
             ? ""
             : CharacterTransformer.toFullWidthKatakana(fullReading)
 
-        // 各候補の内容語トークンを1回だけ抽出し、1位以外の未変換読み・自動付与全文カタカナを識別する。
+        // 先頭 rerankLimit 件のみ内容語トークンを1回だけ抽出し、1位以外の未変換読み・自動付与全文カタカナを識別する。
+        let targetCandidates = baseCandidates.prefix(rerankLimit)
         var candidateTokens: [[String]] = []
-        candidateTokens.reserveCapacity(baseCandidates.count)
+        candidateTokens.reserveCapacity(rerankLimit)
         var isNonPrimaryFallbackFlags: [Bool] = []
-        isNonPrimaryFallbackFlags.reserveCapacity(baseCandidates.count)
+        isNonPrimaryFallbackFlags.reserveCapacity(rerankLimit)
 
-        for (index, candidate) in baseCandidates.enumerated() {
+        for (index, candidate) in targetCandidates.enumerated() {
             let isNonPrimaryFallback = index > 0 && (
                 (!fullReading.isEmpty && candidate.text == fullReading)
                     || (!fullKatakana.isEmpty && candidate.text == fullKatakana)
@@ -277,10 +286,10 @@ public struct ContextRerankingConverter: ClauseAwareConverter, Sendable {
         )
 
         var scoredCandidates: [ScoredCandidate] = []
-        scoredCandidates.reserveCapacity(baseCandidates.count)
+        scoredCandidates.reserveCapacity(rerankLimit)
         var anyBoostApplied = false
 
-        for (index, candidate) in baseCandidates.enumerated() {
+        for (index, candidate) in targetCandidates.enumerated() {
             let effectiveTokens: [String]
             if isNonPrimaryFallbackFlags[index] {
                 // 1位以外の未変換読み・全文カタカナ候補は全文一致のみ許可し、読点分割等による部分一致逆転を防ぐ。
@@ -322,7 +331,11 @@ public struct ContextRerankingConverter: ClauseAwareConverter, Sendable {
             return lhs.originalIndex < rhs.originalIndex
         }
 
-        return scoredCandidates.map(\.originalIndex)
+        var resultIndices = scoredCandidates.map(\.originalIndex)
+        if rerankLimit < baseCandidates.count {
+            resultIndices.append(contentsOf: rerankLimit..<baseCandidates.count)
+        }
+        return resultIndices
     }
 
     private struct ScoredCandidate {

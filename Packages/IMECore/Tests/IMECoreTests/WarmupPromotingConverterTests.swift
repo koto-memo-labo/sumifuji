@@ -391,11 +391,43 @@ struct WarmupPromotingConverterTests {
         let secureCandidates = coordinator.convert(reading: "しょうかい", context: .secure)
         #expect(secureCandidates == plainCandidates)
 
+        // 昇格後も既定の clauseCandidateLimit(45) が引き継がれ、同音異義語が候補に含まれる。
+        let shikiInitial = coordinator.convertWithClauses(segments: [.kana("しき")], context: .empty)
+        #expect(shikiInitial.clauses.count == 1)
+        #expect(shikiInitial.clauses[0].candidates.map(\.text).contains("史記"))
+        #expect(shikiInitial.clauses[0].candidates.count > 10)
+
         // 非機密の文脈変換で候補が返る。
         let contextual = coordinator.convert(
             reading: "きかい",
             context: InputContext(precedingText: "学習モデルの推論を高速化する専用の")
         )
         #expect(contextual.first?.text == "機械")
+    }
+
+    @Test("makeDefaultHybrid は既定およびカスタムの候補上限設定を昇格前後に引き継ぐ")
+    func propagatesCandidateLimitsInMakeDefaultHybrid() {
+        // 既定設定（10 / 45）でフォールバック時も「しき → 史記」を含む 10 件超の単文節候補を返す。
+        let defaultCoordinator = WarmupPromotingConverter.makeDefaultHybrid(
+            preloadDictionary: false,
+            modelURLResolver: { nil }
+        )
+        let shikiDefault = defaultCoordinator.convertWithClauses(segments: [.kana("しき")], context: .empty)
+        #expect(shikiDefault.clauses.count == 1)
+        #expect(shikiDefault.clauses[0].candidates.count > 10)
+        #expect(shikiDefault.clauses[0].candidates.map(\.text).contains("史記"))
+
+        // カスタム上限（clauseCandidateLimit: 18）を指定した場合はその上限へ正確にクランプされる。
+        let customCoordinator = WarmupPromotingConverter.makeDefaultHybrid(
+            preloadDictionary: false,
+            maxCandidateCount: 6,
+            clauseCandidateLimit: 18,
+            modelURLResolver: { nil }
+        )
+        let shikiCustom = customCoordinator.convertWithClauses(segments: [.kana("しき")], context: .empty)
+        #expect(shikiCustom.clauses.count == 1)
+        #expect(shikiCustom.clauses[0].candidates.count <= 19)
+        #expect(shikiCustom.clauses[0].candidates.count > 10)
+        #expect(shikiCustom.clauses[0].candidates.map(\.text).contains("史記"))
     }
 }

@@ -207,6 +207,8 @@ public final class WarmupPromotingConverter: ClauseAwareConverter, @unchecked Se
     /// - プリウォーム成功後: `ContextRerankingConverter(base: AzooKeyConverter(preloadDictionary: ..., zenzaiConfiguration: ...))`
     public static func makeDefaultHybrid(
         preloadDictionary: Bool = true,
+        maxCandidateCount: Int = AzooKeyConverter.defaultMaxCandidateCount,
+        clauseCandidateLimit: Int = AzooKeyConverter.defaultClauseCandidateLimit,
         rerankingConfiguration: ContextRerankingConfiguration = .default,
         clausePostProcessor: any ClausePostProcessor = AutoRerankingClausePostProcessor(),
         dynamicKatakanaConfiguration: DynamicKatakanaVocabularyConfiguration = .default,
@@ -220,6 +222,8 @@ public final class WarmupPromotingConverter: ClauseAwareConverter, @unchecked Se
     ) -> WarmupPromotingConverter {
         let fallbackBase = AzooKeyConverter(
             preloadDictionary: preloadDictionary,
+            maxCandidateCount: maxCandidateCount,
+            clauseCandidateLimit: clauseCandidateLimit,
             dynamicKatakanaConfiguration: dynamicKatakanaConfiguration,
             userDictionaryProvider: userDictionaryProvider
         )
@@ -240,6 +244,8 @@ public final class WarmupPromotingConverter: ClauseAwareConverter, @unchecked Se
             let zenzaiConfig = zenzaiConfigurationBuilder(modelURL)
             let zenzaiBase = AzooKeyConverter(
                 preloadDictionary: preloadDictionary,
+                maxCandidateCount: maxCandidateCount,
+                clauseCandidateLimit: clauseCandidateLimit,
                 zenzaiConfiguration: zenzaiConfig,
                 dynamicKatakanaConfiguration: dynamicKatakanaConfiguration,
                 userDictionaryProvider: userDictionaryProvider

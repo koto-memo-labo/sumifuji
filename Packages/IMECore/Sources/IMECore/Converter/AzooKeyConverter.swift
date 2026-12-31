@@ -6,6 +6,16 @@ import SumiFujiStorage
 /// オプションで `ZenzaiConfiguration` を注入でき、モデル未配置や読み込み失敗時は通常の辞書変換へ安全にフォールバックする。
 /// 機密入力欄（`InputContext.isSecureField == true`）では Zenzai を完全にバイパスし、文脈を一切渡さない。
 public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLookup, SegmentedCandidateProvidingConverter, @unchecked Sendable {
+    /// 全文複数文節変換および `N_best` の既定候補上限。
+    public static let defaultMaxCandidateCount = 10
+    /// 単一文節変換および文節再変換（`reconvertClause`）の既定候補上限（9 件/ページ × 5 ページ）。
+    public static let defaultClauseCandidateLimit = 45
+    /// 軽量辞書ルックアップ時の `N_best` 上限（上流 `processResult` の BOS 連接あり上限 5 + 5 = 10 と整合）。
+    internal static let maxDictionaryLookupNBest = 10
+    /// Zenzai ON（`requestRichCandidates == false`）時の単文節マージで無条件保護する上位候補件数。
+    internal static let defaultZenzaiProtectedPrimaryCount = 2
+    /// Zenzai ON（`requestRichCandidates == true`）時の単文節マージで無条件保護する上位候補件数。
+    internal static let richZenzaiProtectedPrimaryCount = 3
     /// Zenzai 用トピック文字列の最大文字数（`ZenzPromptBuilder` の上限 25 文字と整合）。
     internal static let maxTopicLength = 25
     /// 変換 1 回あたりに動的ユーザー辞書へ一時注入する最大ユーザー辞書エントリ数。
@@ -40,19 +50,23 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
     private let userDictionaryProvider: (any UserDictionaryProviding)?
     private let clausePostProcessor: any ClausePostProcessor
     private let maxCandidateCount: Int
+    private let clauseCandidateLimitValue: Int
     private let lock = NSLock()
     private var isZenzaiDisabledByRuntimeFailure = false
 
     public init(
         preloadDictionary: Bool = false,
-        maxCandidateCount: Int = 10,
+        maxCandidateCount: Int = AzooKeyConverter.defaultMaxCandidateCount,
+        clauseCandidateLimit: Int = AzooKeyConverter.defaultClauseCandidateLimit,
         zenzaiConfiguration: ZenzaiConfiguration? = nil,
         clausePostProcessor: any ClausePostProcessor = NoOpClausePostProcessor(),
         dynamicKatakanaConfiguration: DynamicKatakanaVocabularyConfiguration = .default,
         userDictionaryProvider: (any UserDictionaryProviding)? = nil
     ) {
         let clampedCount = max(1, maxCandidateCount)
+        let clampedClauseLimit = max(1, clauseCandidateLimit)
         self.maxCandidateCount = clampedCount
+        self.clauseCandidateLimitValue = clampedClauseLimit
         self.zenzaiConfiguration = zenzaiConfiguration
         self.dynamicKatakanaConfiguration = dynamicKatakanaConfiguration
         self.userDictionaryProvider = userDictionaryProvider
@@ -86,9 +100,9 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         )
         // 単文節軽量辞書ルックアップ専用オプション：
         // 特殊候補プロバイダ（日付・時刻・メール・Unicode・バージョン・数値）を空配列で明示停止し、
-        // N_best は呼び出し時に必要最小幅へ抑えてラティス探索コストを圧縮する。
+        // N_best は呼び出し時に必要最小幅（最大 maxDictionaryLookupNBest）へ抑えてラティス探索コストを圧縮する。
         self.dictionaryLookupBaseOptions = ConvertRequestOptions(
-            N_best: min(clampedCount, 6),
+            N_best: min(clampedClauseLimit, Self.maxDictionaryLookupNBest),
             requireJapanesePrediction: .disabled,
             requireEnglishPrediction: .disabled,
             keyboardLanguage: .ja_JP,
@@ -184,15 +198,23 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             return [ConversionCandidate(text: fullReading, reading: fullReading)]
         }
 
-        // かな区間のみの場合は全体を一括変換する。
+        // かな区間のみの場合は単一文節上限（clauseCandidateLimit）で全体を一括変換する。
         if !hasAlphanumericSegment {
             let safeContext = context.isSecureField ? .secure : context
-            let texts = convertKanaTexts(fullReading, context: safeContext)
-            let baseCandidates = buildCandidateList(from: texts, fallbackReading: fullReading)
+            let texts = convertKanaTexts(
+                fullReading,
+                context: safeContext,
+                maxCount: clauseCandidateLimitValue
+            )
+            let baseCandidates = buildCandidateList(
+                from: texts,
+                fallbackReading: fullReading,
+                limit: clauseCandidateLimitValue
+            )
             let prioritized = prioritizeSingleClauseUserDictionaryCandidates(
                 in: baseCandidates,
                 reading: fullReading,
-                maxCount: maxCandidateCount,
+                maxCount: clauseCandidateLimitValue,
                 context: safeContext
             )
             return Self.supplementStandaloneBracketCandidates(
@@ -224,14 +246,15 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             if segmentedOutput.usedZenzai, !safeContext.isSecureField {
                 let dictionaryCandidates = lookupDictionaryCandidatesInternal(
                     reading: resolvedClauses[0].reading,
-                    maxCount: maxCandidateCount,
+                    maxCount: clauseCandidateLimitValue,
                     allowUserDictionary: true
                 )
                 clauseCandidates = Self.mergeSupplementaryCandidates(
                     primary: fullCandidates,
                     supplementary: dictionaryCandidates,
                     reading: resolvedClauses[0].reading,
-                    maxCount: maxCandidateCount
+                    maxCount: clauseCandidateLimitValue,
+                    protectedPrimaryCount: segmentedOutput.protectedPrimaryCount
                 )
             } else {
                 clauseCandidates = fullCandidates
@@ -254,8 +277,8 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
     }
 
     /// 注目文節の単一かな読みを合成済み文脈で再変換する。
-    /// Zenzai ON（`requestRichCandidates == false`）時は候補数が 2〜3 件へ枯渇しやすいため、
-    /// Zenzai 結果の後ろに軽量辞書専用セッション（`lookupDictionaryCandidates`）の候補を重複排除して追加する。
+    /// Zenzai ON 時は Zenzai 上位保護枠（1〜2 件）の直後に軽量辞書専用セッション（`lookupDictionaryCandidates`）の
+    /// 候補を重複排除して差し込み、その後ろへ Zenzai 側の残余候補を配置する。
     public func reconvertClause(
         reading: String,
         context: InputContext = .empty
@@ -265,20 +288,28 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         }
 
         let safeContext = context.isSecureField ? .secure : context
-        let rawResult = convertKanaRawCandidatesWithZenzaiStatus(reading, context: safeContext)
+        let rawResult = convertKanaRawCandidatesWithZenzaiStatus(
+            reading,
+            context: safeContext,
+            maxCount: clauseCandidateLimitValue
+        )
         let primaryTexts: [String]
         if rawResult.candidates.isEmpty {
-            primaryTexts = Self.fallbackFullTexts(for: reading, maxCount: maxCandidateCount)
+            primaryTexts = Self.fallbackFullTexts(for: reading, maxCount: clauseCandidateLimitValue)
         } else {
             primaryTexts = rawResult.candidates.map(\.text)
         }
 
         guard rawResult.usedZenzai else {
-            let baseCandidates = buildCandidateList(from: primaryTexts, fallbackReading: reading)
+            let baseCandidates = buildCandidateList(
+                from: primaryTexts,
+                fallbackReading: reading,
+                limit: clauseCandidateLimitValue
+            )
             let prioritized = prioritizeSingleClauseUserDictionaryCandidates(
                 in: baseCandidates,
                 reading: reading,
-                maxCount: maxCandidateCount,
+                maxCount: clauseCandidateLimitValue,
                 context: safeContext
             )
             return Self.supplementStandaloneBracketCandidates(
@@ -290,19 +321,20 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         let primaryCandidates = primaryTexts.map { ConversionCandidate(text: $0, reading: reading) }
         let dictionaryCandidates = lookupDictionaryCandidatesInternal(
             reading: reading,
-            maxCount: maxCandidateCount,
+            maxCount: clauseCandidateLimitValue,
             allowUserDictionary: !safeContext.isSecureField
         )
         let merged = Self.mergeSupplementaryCandidates(
             primary: primaryCandidates,
             supplementary: dictionaryCandidates,
             reading: reading,
-            maxCount: maxCandidateCount
+            maxCount: clauseCandidateLimitValue,
+            protectedPrimaryCount: baseZenzaiProtectedPrimaryCount
         )
         let prioritized = prioritizeSingleClauseUserDictionaryCandidates(
             in: merged,
             reading: reading,
-            maxCount: maxCandidateCount,
+            maxCount: clauseCandidateLimitValue,
             context: safeContext
         )
         return Self.supplementStandaloneBracketCandidates(
@@ -311,41 +343,62 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         )
     }
 
-    /// プライマリ候補（Zenzai 結果等）の後ろに補助候補（軽量辞書候補等）を重複排除して結合する。
-    /// - プライマリ候補の順序（特に先頭の 1 位）は一切変更しない。
-    /// - `maxCount` 上限内へ収めつつ、元の未変換読み `reading` および単体括弧の半角候補も選択可能に保つ。
+    /// プライマリ候補（Zenzai 結果等）の先頭 `protectedPrimaryCount` 件を保護した直後に
+    /// 補助候補（軽量辞書候補等）を差し込み、その後ろへプライマリ残余候補を重複排除して結合する。
+    /// - 保護枠内の候補順序（特に先頭の 1 位）は一切変更しない。
+    /// - `maxCount` 上限内へ収めつつ、元の未変換読み `reading` および単体括弧の半角候補は上限到達時も欠落させない。
     internal static func mergeSupplementaryCandidates(
         primary: [ConversionCandidate],
         supplementary: [ConversionCandidate],
         reading: String,
-        maxCount: Int
+        maxCount: Int,
+        protectedPrimaryCount: Int = defaultZenzaiProtectedPrimaryCount
     ) -> [ConversionCandidate] {
         let effectiveLimit = max(1, maxCount)
+        let protectedLimit = min(max(0, protectedPrimaryCount), effectiveLimit)
         var merged: [ConversionCandidate] = []
         merged.reserveCapacity(min(effectiveLimit + 2, primary.count + supplementary.count + 2))
         var seen = Set<String>()
 
+        @discardableResult
         func appendCandidate(_ candidate: ConversionCandidate) -> Bool {
             guard !candidate.text.isEmpty, seen.insert(candidate.text).inserted else {
                 return false
             }
             merged.append(ConversionCandidate(text: candidate.text, reading: reading))
-            return merged.count >= effectiveLimit
+            return true
         }
 
-        for candidate in primary {
-            if appendCandidate(candidate) {
-                break
-            }
-        }
-        if merged.count < effectiveLimit {
-            for candidate in supplementary {
-                if appendCandidate(candidate) {
+        // 1. プライマリ上位保護枠（ユーザー辞書完全一致枠＋Zenzai 上位候補）を一意件数ベースで保護する。
+        var remainingPrimaryStart = primary.startIndex
+        if protectedLimit > 0 {
+            for index in primary.indices {
+                remainingPrimaryStart = primary.index(after: index)
+                if appendCandidate(primary[index]), merged.count >= protectedLimit {
                     break
                 }
             }
         }
 
+        // 2. 軽量辞書候補（BOS 連接ありの自然な順位）を保護枠直後へ差し込む。
+        if merged.count < effectiveLimit {
+            for candidate in supplementary {
+                if appendCandidate(candidate), merged.count >= effectiveLimit {
+                    break
+                }
+            }
+        }
+
+        // 3. プライマリ側の残余候補（特殊候補・動的カタカナ語等）を重複排除しつつ末尾へ救済する。
+        if merged.count < effectiveLimit, remainingPrimaryStart < primary.endIndex {
+            for candidate in primary[remainingPrimaryStart...] {
+                if appendCandidate(candidate), merged.count >= effectiveLimit {
+                    break
+                }
+            }
+        }
+
+        // 4. 上限到達時でも元の未変換読みおよび単体括弧の半角候補は必ず選択可能に保つ。
         if !reading.isEmpty, seen.insert(reading).inserted {
             merged.append(ConversionCandidate(text: reading, reading: reading))
         }
@@ -527,6 +580,16 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
 
     internal var candidateLimit: Int {
         maxCandidateCount
+    }
+
+    internal var clauseCandidateLimit: Int {
+        clauseCandidateLimitValue
+    }
+
+    private var baseZenzaiProtectedPrimaryCount: Int {
+        zenzaiConfiguration?.requestRichCandidates == true
+            ? Self.richZenzaiProtectedPrimaryCount
+            : Self.defaultZenzaiProtectedPrimaryCount
     }
 
     /// 単一かな読み全体と完全一致するユーザー辞書語を第 1 候補へ優先配置し、元の 1 位以降を直後へ保持する。
@@ -777,7 +840,8 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             return convertKanaSegmentedCandidatesOutput(
                 fullReading,
                 context: safeContext,
-                prioritizeExactUserDictionary: true
+                prioritizeExactUserDictionary: true,
+                allowExpandedSingleClauseLimit: true
             )
         }
 
@@ -1128,8 +1192,12 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         }
     }
 
-    private func convertKanaRawCandidates(_ reading: String, context: InputContext) -> [Candidate] {
-        convertKanaRawCandidatesWithZenzaiStatus(reading, context: context).candidates
+    private func convertKanaRawCandidates(
+        _ reading: String,
+        context: InputContext,
+        maxCount: Int
+    ) -> [Candidate] {
+        convertKanaRawCandidatesWithZenzaiStatus(reading, context: context, maxCount: maxCount).candidates
     }
 
     private struct DynamicDictionaryEntryKey: Hashable {
@@ -1249,7 +1317,8 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
 
     private func convertKanaRawCandidatesWithZenzaiStatus(
         _ reading: String,
-        context: InputContext
+        context: InputContext,
+        maxCount: Int
     ) -> (candidates: [Candidate], usedZenzai: Bool) {
         guard !reading.isEmpty else {
             return ([], false)
@@ -1294,15 +1363,24 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         let candidates = Self.extractFullInputCandidates(
             from: execution.result.mainResults,
             for: execution.composingText,
-            maxCount: maxCandidateCount
+            maxCount: max(1, maxCount)
         )
         return (candidates, usedZenzai)
     }
 
-    private func convertKanaTexts(_ reading: String, context: InputContext) -> [String] {
-        let rawCandidates = convertKanaRawCandidates(reading, context: context)
+    private func convertKanaTexts(
+        _ reading: String,
+        context: InputContext,
+        maxCount: Int? = nil
+    ) -> [String] {
+        let effectiveMaxCount = max(1, maxCount ?? maxCandidateCount)
+        let rawCandidates = convertKanaRawCandidates(
+            reading,
+            context: context,
+            maxCount: effectiveMaxCount
+        )
         if rawCandidates.isEmpty {
-            return Self.fallbackFullTexts(for: reading, maxCount: maxCandidateCount)
+            return Self.fallbackFullTexts(for: reading, maxCount: effectiveMaxCount)
         }
         return rawCandidates.map(\.text)
     }
@@ -1310,15 +1388,35 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
     private func convertKanaSegmentedCandidatesOutput(
         _ reading: String,
         context: InputContext,
-        prioritizeExactUserDictionary: Bool = false
+        prioritizeExactUserDictionary: Bool = false,
+        allowExpandedSingleClauseLimit: Bool = false
     ) -> SegmentedConversionOutput {
-        let rawResult = convertKanaRawCandidatesWithZenzaiStatus(reading, context: context)
+        let exactMatches: [UserDictionaryEntry]
+        if prioritizeExactUserDictionary, !context.isSecureField, !reading.isEmpty {
+            exactMatches = makeUserDictionaryExactMatches(for: reading)
+        } else {
+            exactMatches = []
+        }
+        let uniqueExactUserDictCount = Set(exactMatches.map(\.word).filter { !$0.isEmpty }).count
+
+        let fetchLimit = allowExpandedSingleClauseLimit
+            ? max(maxCandidateCount, clauseCandidateLimitValue)
+            : maxCandidateCount
+        let rawResult = convertKanaRawCandidatesWithZenzaiStatus(
+            reading,
+            context: context,
+            maxCount: fetchLimit
+        )
         let rawCandidates = rawResult.candidates
+        let protectedPrimaryCount = rawResult.usedZenzai
+            ? (baseZenzaiProtectedPrimaryCount + uniqueExactUserDictCount)
+            : 0
         var results: [SegmentedCandidate] = []
         var seen = Set<String>()
 
         if rawCandidates.isEmpty {
-            let fallbackTexts = Self.fallbackFullTexts(for: reading, maxCount: maxCandidateCount)
+            let effectiveLimit = allowExpandedSingleClauseLimit ? clauseCandidateLimitValue : maxCandidateCount
+            let fallbackTexts = Self.fallbackFullTexts(for: reading, maxCount: effectiveLimit)
             for text in fallbackTexts where seen.insert(text).inserted {
                 let conversionCandidate = ConversionCandidate(text: text, reading: reading)
                 let clause = ConversionClause(
@@ -1331,12 +1429,12 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
                 )
                 results.append(SegmentedCandidate(candidate: conversionCandidate, clauses: [clause]))
             }
-            let prioritizedResults = prioritizeExactUserDictionary
-                ? prioritizeSingleClauseUserDictionarySegmentedCandidates(
+            let prioritizedResults = !exactMatches.isEmpty
+                ? Self.prioritizeExactUserDictionarySegmentedCandidates(
                     in: results,
+                    exactMatches: exactMatches,
                     reading: reading,
-                    maxCount: maxCandidateCount,
-                    context: context
+                    maxCount: effectiveLimit
                 )
                 : results
             let finalResults = prioritizeExactUserDictionary
@@ -1345,8 +1443,16 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
                     reading: reading
                 )
                 : prioritizedResults
-            return SegmentedConversionOutput(candidates: finalResults, usedZenzai: rawResult.usedZenzai)
+            return SegmentedConversionOutput(
+                candidates: finalResults,
+                usedZenzai: rawResult.usedZenzai,
+                protectedPrimaryCount: protectedPrimaryCount
+            )
         }
+
+        // 先頭候補の文節数から単一文節／複数文節を判定し、複数文節時は maxCandidateCount（10）で打ち切る。
+        var effectiveLimit = maxCandidateCount
+        var determinedLimit = false
 
         for raw in rawCandidates {
             guard !raw.text.isEmpty, seen.insert(raw.text).inserted else {
@@ -1354,8 +1460,14 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             }
             let conversionCandidate = ConversionCandidate(text: raw.text, reading: reading)
             let clauses = ClauseSegmenter.segment(candidate: raw, inputReading: reading)
+            if !determinedLimit {
+                determinedLimit = true
+                if allowExpandedSingleClauseLimit, (clauses.count == 1 || uniqueExactUserDictCount > 0) {
+                    effectiveLimit = clauseCandidateLimitValue
+                }
+            }
             results.append(SegmentedCandidate(candidate: conversionCandidate, clauses: clauses))
-            if results.count >= maxCandidateCount {
+            if results.count >= effectiveLimit {
                 break
             }
         }
@@ -1373,12 +1485,12 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             results.append(SegmentedCandidate(candidate: fallbackCandidate, clauses: [fallbackClause]))
         }
 
-        let prioritizedResults = prioritizeExactUserDictionary
-            ? prioritizeSingleClauseUserDictionarySegmentedCandidates(
+        let prioritizedResults = !exactMatches.isEmpty
+            ? Self.prioritizeExactUserDictionarySegmentedCandidates(
                 in: results,
+                exactMatches: exactMatches,
                 reading: reading,
-                maxCount: maxCandidateCount,
-                context: context
+                maxCount: effectiveLimit
             )
             : results
         let finalResults = prioritizeExactUserDictionary
@@ -1387,7 +1499,11 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
                 reading: reading
             )
             : prioritizedResults
-        return SegmentedConversionOutput(candidates: finalResults, usedZenzai: rawResult.usedZenzai)
+        return SegmentedConversionOutput(
+            candidates: finalResults,
+            usedZenzai: rawResult.usedZenzai,
+            protectedPrimaryCount: protectedPrimaryCount
+        )
     }
 
     private enum ResolvedSegmentedPart {
@@ -1517,7 +1633,7 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         }
 
         var options = dictionaryLookupBaseOptions
-        options.N_best = min(max(1, maxCount), 6)
+        options.N_best = min(max(1, maxCount), Self.maxDictionaryLookupNBest)
         var composingText = ComposingText()
         composingText.insertAtCursorPosition(reading, inputStyle: .direct)
 

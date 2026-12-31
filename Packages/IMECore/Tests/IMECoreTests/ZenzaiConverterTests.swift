@@ -904,4 +904,77 @@ struct ZenzaiConverterTests {
             "actual=\(twoWord.clauses.map(\.surface))"
         )
     }
+
+    @Test(
+        "実 Zenzai ON 時の単文節初回変換および reconvertClause で同音異義語（史記・嚆矢・市井）が欠落せず 1 位も維持される",
+        .enabled(if: ZenzaiBenchmarkTests.canRunRealZenzaiBenchmark)
+    )
+    func surfacesLiteraryHomophonesUnderRealZenzaiWithoutDegradingTopOne() throws {
+        let modelURL = try #require(ZenzaiModelLocator.resolveModelURL())
+        let config = ZenzaiConfiguration(modelURL: modelURL)
+        let zenzaiConverter = AzooKeyConverter(preloadDictionary: true, zenzaiConfiguration: config)
+        let hybridConverter = ContextRerankingConverter(
+            base: zenzaiConverter,
+            clausePostProcessor: AutoRerankingClausePostProcessor()
+        )
+
+        #expect(zenzaiConverter.warmUpZenzai() == true)
+        #expect(!zenzaiConverter.isZenzaiDisabledForFallback)
+
+        let cases: [(reading: String, expectedWord: String, requireFirstPage: Bool)] = [
+            ("しき", "史記", true),
+            ("こうし", "嚆矢", false),
+            ("しせい", "市井", false),
+        ]
+
+        for item in cases {
+            zenzaiConverter.purgeZenzaiMemoizationCache()
+            let rawTop1 = try #require(
+                zenzaiConverter.convert(reading: item.reading, context: .empty).first?.text
+            )
+
+            // 1. AzooKeyConverter 単体の単文節初回変換
+            zenzaiConverter.purgeZenzaiMemoizationCache()
+            let zenzaiInitial = zenzaiConverter.convertWithClauses(segments: [.kana(item.reading)], context: .empty)
+            #expect(zenzaiInitial.clauses.count == 1)
+            #expect(zenzaiInitial.clauses.map(\.reading).joined() == item.reading)
+            let zenzaiInitialTexts = zenzaiInitial.clauses[0].candidates.map(\.text)
+            #expect(zenzaiInitialTexts.first == rawTop1)
+            #expect(
+                zenzaiInitialTexts.contains(item.expectedWord),
+                "Zenzai convertWithClauses(\(item.reading)) に「\(item.expectedWord)」が含まれるべき（候補: \(zenzaiInitialTexts.prefix(15))）"
+            )
+            #expect(Set(zenzaiInitialTexts).count == zenzaiInitialTexts.count)
+            if item.requireFirstPage, let rank = zenzaiInitialTexts.firstIndex(of: item.expectedWord) {
+                #expect(rank < 9, "「\(item.expectedWord)」は 1 ページ目以内にあるべき（実測: \(rank + 1) 位）")
+            }
+
+            // 2. Hybrid（ContextRerankingConverter 経由）の単文節初回変換および reconvertClause
+            zenzaiConverter.purgeZenzaiMemoizationCache()
+            let hybridInitial = hybridConverter.convertWithClauses(segments: [.kana(item.reading)], context: .empty)
+            #expect(hybridInitial.clauses.count == 1)
+            let hybridInitialTexts = hybridInitial.clauses[0].candidates.map(\.text)
+            #expect(hybridInitialTexts.first == rawTop1)
+            #expect(hybridInitialTexts.contains(item.expectedWord))
+            #expect(Set(hybridInitialTexts).count == hybridInitialTexts.count)
+            if item.requireFirstPage, let rank = hybridInitialTexts.firstIndex(of: item.expectedWord) {
+                #expect(rank < 9, "Hybrid 初回変換で「\(item.expectedWord)」は 1 ページ目以内にあるべき（実測: \(rank + 1) 位）")
+            }
+
+            zenzaiConverter.purgeZenzaiMemoizationCache()
+            let hybridReconvert = hybridConverter.reconvertClause(reading: item.reading, context: .empty)
+            let hybridReconvertTexts = hybridReconvert.map(\.text)
+            #expect(hybridReconvertTexts.first == rawTop1)
+            #expect(hybridReconvertTexts.contains(item.expectedWord))
+            #expect(Set(hybridReconvertTexts).count == hybridReconvertTexts.count)
+            if item.requireFirstPage, let rank = hybridReconvertTexts.firstIndex(of: item.expectedWord) {
+                #expect(rank < 9, "Hybrid 再変換で「\(item.expectedWord)」は 1 ページ目以内にあるべき（実測: \(rank + 1) 位）")
+            }
+
+            // 3. 機密入力欄は Plain と完全一致
+            let plainReconvert = Self.plainConverter.reconvertClause(reading: item.reading, context: .empty)
+            let secureReconvert = hybridConverter.reconvertClause(reading: item.reading, context: .secure)
+            #expect(secureReconvert == plainReconvert)
+        }
+    }
 }

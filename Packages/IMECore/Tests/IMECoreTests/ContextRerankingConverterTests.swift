@@ -557,4 +557,49 @@ struct ContextRerankingConverterTests {
         )
         #expect(wordResult.first?.text == "リファクタリング")
     }
+
+    // MARK: - 11. 45 件候補時のリランキング対象上限（maxRerankCandidateCount）
+
+    @Test("45 件候補時は先頭 maxRerankCandidateCount(15) 件のみリランクし、16 位以降の元順序を維持して暴発を防ぐ")
+    func reranksOnlyTopWindowAndPreservesTailCandidatesForLargeCandidateList() {
+        #expect(ContextRerankingConfiguration.defaultMaxRerankCandidateCount == 15)
+        #expect(ContextRerankingConfiguration.default.maxRerankCandidateCount == 15)
+
+        var texts = (1...45).map { "候補\($0)" }
+        texts[11] = "史記" // 12 位（インデックス 11）：既定 15 件対象内
+        texts[19] = "嚆矢" // 20 位（インデックス 19）：既定 15 件対象外
+        texts[44] = "市井" // 45 位（インデックス 44）：既定 15 件対象外
+
+        let base = MockConverter(texts: texts, reading: "しき")
+        let reranker = ContextRerankingConverter(base: base)
+
+        // 1. 12 位の「史記」は直前文脈一致により 1 ページ目（インデックス 8 ＝ 9 位）へ浮上し、
+        //    16 位以降の「嚆矢」「市井」は文脈に含まれても元順位のまま維持され、全 45 件が欠落しない。
+        let context = InputContext(
+            windowTitle: "史記・嚆矢・市井",
+            precedingText: "司馬遷の史記と嚆矢と市井の記録を読む。"
+        )
+        let result = reranker.convert(reading: "しき", context: context)
+        let resultTexts = result.map(\.text)
+
+        #expect(resultTexts.count == 45)
+        #expect(resultTexts.first == "候補1")
+        let shikiIndex = resultTexts.firstIndex(of: "史記")
+        #expect(shikiIndex.map { $0 < 9 } == true, "12 位の「史記」は 1 ページ目以内へ浮上すべき（実測: \(String(describing: shikiIndex))）")
+        #expect(resultTexts[19] == "嚆矢")
+        #expect(resultTexts[44] == "市井")
+        #expect(Array(resultTexts[15...]) == Array(texts[15...]))
+
+        // 2. 16 位以降の候補のみ文脈に一致しても先頭 15 件は並べ替えられず、全 45 件が元順のまま返る。
+        let tailOnlyContext = InputContext(
+            windowTitle: "嚆矢・市井",
+            precedingText: "嚆矢と市井について調査した。"
+        )
+        let tailOnlyResult = reranker.convert(reading: "しき", context: tailOnlyContext)
+        #expect(tailOnlyResult.map(\.text) == texts)
+
+        // 3. 機密入力欄では 45 件候補でも完全バイパスされる。
+        let secureResult = reranker.convert(reading: "しき", context: .secure)
+        #expect(secureResult.map(\.text) == texts)
+    }
 }

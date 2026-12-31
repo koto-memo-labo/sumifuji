@@ -176,15 +176,27 @@ internal struct SegmentedCandidate: Equatable, Sendable {
     let clauses: [ConversionClause]
 }
 
-/// ベース変換器が全文候補ごとの文節分割情報と Zenzai 使用有無を `ContextRerankingConverter` へ引き渡すための内部表現。
+/// ベース変換器が全文候補ごとの文節分割情報と Zenzai 使用有無・保護件数を `ContextRerankingConverter` へ引き渡すための内部表現。
 internal struct SegmentedConversionOutput: Equatable, Sendable {
     let candidates: [SegmentedCandidate]
     let usedZenzai: Bool
+    let protectedPrimaryCount: Int
+
+    init(
+        candidates: [SegmentedCandidate],
+        usedZenzai: Bool,
+        protectedPrimaryCount: Int = AzooKeyConverter.defaultZenzaiProtectedPrimaryCount
+    ) {
+        self.candidates = candidates
+        self.usedZenzai = usedZenzai
+        self.protectedPrimaryCount = max(0, protectedPrimaryCount)
+    }
 }
 
 /// リランカーによる全文候補順位変更後も 1 位候補の文節境界を正確に引き継ぐための内部プロトコル。
 internal protocol SegmentedCandidateProvidingConverter: ClauseAwareConverter {
     var candidateLimit: Int { get }
+    var clauseCandidateLimit: Int { get }
 
     func convertWithSegmentedCandidatesOutput(
         segments: [CompositionSegment],
@@ -200,6 +212,10 @@ internal protocol SegmentedCandidateProvidingConverter: ClauseAwareConverter {
 }
 
 internal extension SegmentedCandidateProvidingConverter {
+    var clauseCandidateLimit: Int {
+        candidateLimit
+    }
+
     func completeSingleClauseUserDictionaryCandidates(
         in candidates: [ConversionCandidate],
         reading: String,
