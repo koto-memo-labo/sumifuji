@@ -645,4 +645,129 @@ struct RomajiCustomTests {
         #expect(smReset.state == .idle)
         #expect(smReset.inputConfiguration.romajiTable == customTable)
     }
+
+    // MARK: - 数字幅設定との 3 層優先順位・複数打鍵拡張・idle 境界反映
+
+    @Test("優先順位: romaji_custom.tsv > 数字幅設定 > 既定ローマ字テーブルが厳密に適用される")
+    func priorityCustomOverNumberWidthOverDefaultTable() throws {
+        let customEntries = [
+            try makeEntry("1", "1"), // 全角数字設定を上書きして半角に戻す
+            try makeEntry("2", "②"), // 全角数字設定を独自記号で上書き
+            try makeEntry("!", "!"), // 既定全角記号を上書きして半角に戻す
+            try makeEntry("~", "\u{FF5E}"), // 波ダッシュを全角チルダへ上書き
+        ]
+
+        // 1. fullWidth + カスタム有効: カスタムが数字幅・既定記号の双方を上書きし、未定義数字は全角のまま
+        let fullWithCustom = RomajiRuleTable.overlaying(
+            customEntries: customEntries,
+            enabled: true,
+            numberWidthMode: .fullWidth
+        )
+        var buf1 = RomajiBuffer(table: fullWithCustom)
+        #expect(buf1.append("0123!~?") == "０1②３!\u{FF5E}？")
+        #expect(buf1.isEmpty)
+
+        // 2. fullWidth + カスタム無効: カスタムは無効化されるが数字幅（全角）は維持される
+        let fullWithoutCustom = RomajiRuleTable.overlaying(
+            customEntries: customEntries,
+            enabled: false,
+            numberWidthMode: .fullWidth
+        )
+        #expect(fullWithoutCustom == .fullWidthNumbers)
+        var buf2 = RomajiBuffer(table: fullWithoutCustom)
+        #expect(buf2.append("0123!~") == "０１２３！\u{301C}")
+        #expect(buf2.isEmpty)
+
+        // 3. halfWidth + カスタム有効: 2 のみカスタム、他数字は半角
+        let halfWithCustom = RomajiRuleTable.overlaying(
+            customEntries: [try makeEntry("2", "②")],
+            enabled: true,
+            numberWidthMode: .halfWidth
+        )
+        var buf3 = RomajiBuffer(table: halfWithCustom)
+        #expect(buf3.append("123") == "1②3")
+        #expect(buf3.isEmpty)
+    }
+
+    @Test("複数打鍵拡張: fullWidth + '10'→'十' および ''→'『' の待機・バックトラック・flushUnit()・n' 維持")
+    func multiKeyExtensionOverFullWidthDigitsAndQuotes() throws {
+        // 1. fullWidth + "10" → "十"
+        let digitExtTable = RomajiRuleTable.overlaying(
+            customEntries: [try makeEntry("10", "十")],
+            enabled: true,
+            numberWidthMode: .fullWidth
+        )
+        #expect(digitExtTable.entries["1"] == "１")
+        #expect(digitExtTable.entries["10"] == "十")
+        #expect(digitExtTable.validPrefixes.contains("1"))
+
+        var d1 = RomajiBuffer(table: digitExtTable)
+        #expect(d1.append("1") == "")
+        #expect(d1.pending == "1")
+        #expect(d1.append("0") == "十")
+        #expect(d1.isEmpty)
+
+        var d2 = RomajiBuffer(table: digitExtTable)
+        #expect(d2.append("12") == "１２")
+        #expect(d2.isEmpty)
+
+        var d3 = RomajiBuffer(table: digitExtTable)
+        #expect(d3.append("1") == "")
+        #expect(d3.flushUnit() == RomajiOutputUnit(kana: "１", romaji: "1"))
+        #expect(d3.isEmpty)
+
+        // 2. "''" → "『" を追加しても n' → "ん" が維持され、単独 ' のバックトラック・flushUnit() も動作
+        let quoteExtTable = RomajiRuleTable.overlaying(
+            customEntries: [try makeEntry("''", "『")],
+            enabled: true
+        )
+        var q1 = RomajiBuffer(table: quoteExtTable)
+        #expect(q1.append("n'") == "ん")
+        #expect(q1.append("''") == "『")
+        #expect(q1.append("'a") == "\u{2019}あ")
+        #expect(q1.append("'") == "")
+        #expect(q1.flushUnit() == RomajiOutputUnit(kana: "\u{2019}", romaji: "'"))
+        #expect(q1.isEmpty)
+    }
+
+    @Test("InputConfiguration(settings:romajiTable:) と InputStateMachine の idle 境界で numberWidthMode が安全反映される")
+    func inputConfigurationAndIdleBoundaryForNumberWidthMode() throws {
+        let customTable = RomajiRuleTable.overlaying(
+            customEntries: [try makeEntry("1", "①")],
+            enabled: true,
+            numberWidthMode: .fullWidth
+        )
+
+        // romajiCustomEnabled == false でも numberWidthMode == .fullWidth は fullWidthNumbers を維持する
+        let disabledCustomFullWidth = InputConfiguration(
+            settings: SumiFujiSettings(
+                inputMode: .romaji,
+                romajiCustomEnabled: false,
+                numberWidthMode: .fullWidth
+            ),
+            romajiTable: customTable
+        )
+        #expect(disabledCustomFullWidth.numberWidthMode == .fullWidth)
+        #expect(disabledCustomFullWidth.romajiTable == .fullWidthNumbers)
+
+        // 未確定中に numberWidthMode を halfWidth → fullWidth へ変更しても現セッションは維持され、idle 復帰で反映される
+        var sm = InputStateMachine(inputConfiguration: InputConfiguration(inputMode: .romaji, numberWidthMode: .halfWidth))
+        _ = sm.handle(KeyEvent(key: .character("1")))
+        #expect(sm.state.displayText == "1")
+
+        sm.updateInputConfiguration(InputConfiguration(inputMode: .romaji, numberWidthMode: .fullWidth))
+        #expect(sm.inputConfiguration.numberWidthMode == .halfWidth)
+
+        // 未確定セッション中は引き続き半角
+        _ = sm.handle(KeyEvent(key: .character("2")))
+        #expect(sm.state.displayText == "12")
+
+        // Enter 確定 → idle 復帰で全角数字設定へ自動反映
+        #expect(sm.handle(KeyEvent(key: .enter)) == .handled([.commitText("12")]))
+        #expect(sm.state == .idle)
+        #expect(sm.inputConfiguration.numberWidthMode == .fullWidth)
+
+        // 次の入力から即座に全角数字
+        #expect(sm.handle(KeyEvent(key: .character("3"))) == .handled([.updateMarkedText("３")]))
+    }
 }

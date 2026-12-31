@@ -614,4 +614,90 @@ struct AzooKeyConverterTests {
         _ = plainSingleReranker.convertWithClauses(segments: [.kana("しょうかい")], context: .empty)
         #expect(plainSingleSpy.lookupCalls == 0)
     }
+
+    // MARK: - 単体全角括弧の半角括弧候補補完
+
+    @Test("読みが単体の全角括弧（（）｛｝）と完全一致する場合に半角括弧候補が重複なく補完され文節不変条件を保つ")
+    func supplementsHalfWidthBracketForStandaloneFullWidthBracketReadings() {
+        let bracketPairs: [(reading: String, halfWidth: String)] = [
+            ("（", "("),
+            ("）", ")"),
+            ("｛", "{"),
+            ("｝", "}"),
+        ]
+
+        for pair in bracketPairs {
+            // 1. convert
+            let converted = Self.converter.convert(reading: pair.reading, context: .empty)
+            let convertedTexts = converted.map(\.text)
+            #expect(convertedTexts.contains(pair.reading))
+            #expect(convertedTexts.contains(pair.halfWidth))
+            #expect(Set(convertedTexts).count == convertedTexts.count)
+            #expect(converted.allSatisfy { $0.reading == pair.reading })
+
+            // 2. convertWithClauses（文節不変条件・単文節候補リスト整合）
+            let initial = Self.converter.convertWithClauses(segments: [.kana(pair.reading)], context: .empty)
+            #expect(initial.clauses.count == 1)
+            #expect(initial.clauses.map(\.reading).joined() == pair.reading)
+            let clauseTexts = initial.clauses[0].candidates.map(\.text)
+            #expect(clauseTexts.contains(pair.reading))
+            #expect(clauseTexts.contains(pair.halfWidth))
+            #expect(Set(clauseTexts).count == clauseTexts.count)
+            #expect(initial.fullCandidates.map(\.text).contains(pair.halfWidth))
+
+            // 3. reconvertClause および InputContext.secure
+            let reconverted = Self.converter.reconvertClause(reading: pair.reading, context: .empty)
+            #expect(reconverted.map(\.text).contains(pair.halfWidth))
+            #expect(Set(reconverted.map(\.text)).count == reconverted.count)
+
+            let secureResult = Self.converter.convertWithClauses(segments: [.kana(pair.reading)], context: .secure)
+            #expect(secureResult.clauses.count == 1)
+            #expect(secureResult.clauses.map(\.reading).joined() == pair.reading)
+            #expect(secureResult.clauses[0].candidates.map(\.text).contains(pair.halfWidth))
+        }
+    }
+
+    @Test("単体括弧補完ヘルパーは既存重複を避け、非単体・他記号には発火せず、上限到達時も半角括弧を落とさない")
+    func standaloneBracketSupplementHelpersRespectDeduplicationAndBoundaries() {
+        // 既に半角括弧が含まれていれば重複追加しない
+        let alreadyPresent = [
+            ConversionCandidate(text: "（", reading: "（"),
+            ConversionCandidate(text: "(", reading: "（"),
+        ]
+        #expect(
+            AzooKeyConverter.supplementStandaloneBracketCandidates(in: alreadyPresent, reading: "（")
+                == alreadyPresent
+        )
+
+        // 未含有時は 1 位を保ったまま末尾に補完する
+        let missing = [
+            ConversionCandidate(text: "（", reading: "（"),
+            ConversionCandidate(text: "【", reading: "（"),
+        ]
+        let supplemented = AzooKeyConverter.supplementStandaloneBracketCandidates(in: missing, reading: "（")
+        #expect(supplemented.map(\.text) == ["（", "【", "("])
+
+        // 非単体（「（あ）」「（（」等）や対象外記号（「「」「！」）では補完しない
+        for nonTarget in ["（あ）", "（（", "あ（", "「", "！"] {
+            let base = [ConversionCandidate(text: nonTarget, reading: nonTarget)]
+            #expect(
+                AzooKeyConverter.supplementStandaloneBracketCandidates(in: base, reading: nonTarget) == base
+            )
+        }
+
+        // mergeSupplementaryCandidates でも maxCount 上限到達時に半角括弧が欠落しない
+        let merged = AzooKeyConverter.mergeSupplementaryCandidates(
+            primary: [
+                ConversionCandidate(text: "（", reading: "（"),
+                ConversionCandidate(text: "【", reading: "（"),
+            ],
+            supplementary: [
+                ConversionCandidate(text: "〔", reading: "（"),
+            ],
+            reading: "（",
+            maxCount: 2
+        )
+        #expect(merged.map(\.text) == ["（", "【", "("])
+        #expect(Set(merged.map(\.text)).count == merged.count)
+    }
 }

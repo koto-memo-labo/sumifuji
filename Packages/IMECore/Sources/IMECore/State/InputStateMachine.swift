@@ -258,7 +258,13 @@ public struct InputStateMachine: Equatable, Sendable {
                ) {
                 return mapped
             }
-            return RomajiOutputUnit(kana: text, romaji: text)
+            let outputText: String
+            if inputConfiguration.numberWidthMode == .fullWidth {
+                outputText = Self.convertASCIIDigitsToFullWidth(text)
+            } else {
+                outputText = text
+            }
+            return RomajiOutputUnit(kana: outputText, romaji: text)
 
         case .other:
             // JIS 固有キー（¥ / _）等で event.characters が空になっても物理キーコードから確実に解決する。
@@ -277,6 +283,21 @@ public struct InputStateMachine: Equatable, Sendable {
              .functionKey:
             return nil
         }
+    }
+
+    /// 文字列内の ASCII 数字（`0-9`）のみ全角数字（`０-９`）へ変換し、記号やその他文字はそのまま維持する。
+    private static func convertASCIIDigitsToFullWidth(_ text: String) -> String {
+        var result = String()
+        result.reserveCapacity(text.count)
+        for scalar in text.unicodeScalars {
+            let value = scalar.value
+            if value >= 0x30 && value <= 0x39, let fullWidth = UnicodeScalar(value + 0xFEE0) {
+                result.unicodeScalars.append(fullWidth)
+            } else {
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
     }
 
     // MARK: - 修飾キーのパススルー・種別変換判定

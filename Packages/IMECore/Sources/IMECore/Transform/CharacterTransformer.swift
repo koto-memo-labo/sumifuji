@@ -232,6 +232,8 @@ public enum CharacterTransformer: Sendable {
             let value = scalar.value
             if value == 0x20 {
                 result.append("\u{3000}")
+            } else if value == 0x00A5 {
+                result.append("\u{FFE5}")
             } else if value >= 0x21 && value <= 0x7E, let converted = UnicodeScalar(value + 0xFEE0) {
                 result.unicodeScalars.append(converted)
             } else {
@@ -250,10 +252,16 @@ public enum CharacterTransformer: Sendable {
         return applyCase(normalizedHalf, mode: caseMode)
     }
 
-    /// 拗音など複数かなの末尾削除後に残った単一かなに対応する標準ローマ字を返す。
+    /// 拗音など複数かなの末尾削除後に残った単一かな・記号に対応する標準ローマ字・生打鍵を返す。
     public static func fallbackRomaji(forSingleKana kana: String) -> String {
         if let mapped = singleKanaToRomajiMap[kana] {
             return mapped
+        }
+        if kana.unicodeScalars.count == 1,
+           let scalar = kana.unicodeScalars.first,
+           scalar.value >= 0xFF01 && scalar.value <= 0xFF5E,
+           let converted = UnicodeScalar(scalar.value - 0xFEE0) {
+            return String(converted)
         }
         return kana
     }
@@ -267,6 +275,14 @@ public enum CharacterTransformer: Sendable {
             let value = scalar.value
             if value == 0x3000 {
                 result.append(" ")
+            } else if value == 0xFFE5 {
+                result.append("\u{00A5}")
+            } else if value == 0x301C {
+                result.append("~")
+            } else if value == 0x2019 {
+                result.append("'")
+            } else if value == 0x201D {
+                result.append("\"")
             } else if value >= 0xFF01 && value <= 0xFF5E, let converted = UnicodeScalar(value - 0xFEE0) {
                 result.unicodeScalars.append(converted)
             } else {
@@ -356,5 +372,9 @@ public enum CharacterTransformer: Sendable {
         "ゃ": "xya", "ゅ": "xyu", "ょ": "xyo", "っ": "xtu", "ゎ": "xwa",
         "ヵ": "xka", "ヶ": "xke",
         "ー": "-", "、": ",", "。": ".", "「": "[", "」": "]", "・": "/",
+        "\u{301C}": "~",
+        "\u{2019}": "'",
+        "\u{201D}": "\"",
+        "\u{FFE5}": "\u{00A5}",
     ]
 }

@@ -80,4 +80,37 @@ struct CharacterTransformerTests {
         #expect(CharacterTransformer.alphanumericCaseCycle(for: "123", kind: .halfWidthAlphanumeric) == [.original])
         #expect(collectOutputs("123", kind: .halfWidthAlphanumeric, presses: 2) == ["123", "123"])
     }
+
+    @Test("非 U+FFxx 和文記号（〜 ’ ” ￥）および全角記号・数字の fallbackRomaji と F8 / F9 / F10 整合")
+    func japaneseSymbolsFallbackRomajiAndWidthTransforms() {
+        // fallbackRomaji 逆引き
+        #expect(CharacterTransformer.fallbackRomaji(forSingleKana: "\u{301C}") == "~")
+        #expect(CharacterTransformer.fallbackRomaji(forSingleKana: "\u{2019}") == "'")
+        #expect(CharacterTransformer.fallbackRomaji(forSingleKana: "\u{201D}") == "\"")
+        #expect(CharacterTransformer.fallbackRomaji(forSingleKana: "\u{FFE5}") == "\u{00A5}")
+        #expect(CharacterTransformer.fallbackRomaji(forSingleKana: "！") == "!")
+        #expect(CharacterTransformer.fallbackRomaji(forSingleKana: "（") == "(")
+        #expect(CharacterTransformer.fallbackRomaji(forSingleKana: "｛") == "{")
+        #expect(CharacterTransformer.fallbackRomaji(forSingleKana: "＼") == "\\")
+        #expect(CharacterTransformer.fallbackRomaji(forSingleKana: "０") == "0")
+        #expect(CharacterTransformer.fallbackRomaji(forSingleKana: "９") == "9")
+
+        // F8（半角カタカナ）で非 U+FFxx 和文記号・全角記号・全角数字も半角化される
+        #expect(
+            CharacterTransformer.toHalfWidthKatakana("あ\u{301C}\u{2019}\u{201D}\u{FFE5}＼！（）１２")
+                == "ｱ~'\"\u{00A5}\\!()12"
+        )
+
+        // F9（全角英数）で半角 ¥ (U+00A5) が全角 ￥ (U+FFE5) へ変換される
+        #expect(
+            CharacterTransformer.toFullWidthAlphanumeric("\u{00A5}100\\", caseMode: .original)
+                == "\u{FFE5}１００＼"
+        )
+
+        // F10（半角英数）で和文記号・全角 ￥ が対応する半角へ正規化される
+        #expect(
+            CharacterTransformer.toHalfWidthAlphanumeric("\u{301C}\u{2019}\u{201D}\u{FFE5}＼１００", caseMode: .original)
+                == "~'\"\u{00A5}\\100"
+        )
+    }
 }

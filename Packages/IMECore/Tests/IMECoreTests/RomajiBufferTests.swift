@@ -125,4 +125,79 @@ struct RomajiBufferTests {
         #expect(buffer.flush() == "k")
         #expect(buffer.isEmpty)
     }
+
+    @Test("主要記号の全角・和文記号化および生ローマ字保持")
+    func fullWidthAndJapaneseSymbolConversion() {
+        let cases: [(Character, String, UInt32)] = [
+            ("!", "！", 0xFF01),
+            ("?", "？", 0xFF1F),
+            ("(", "（", 0xFF08),
+            (")", "）", 0xFF09),
+            ("{", "｛", 0xFF5B),
+            ("}", "｝", 0xFF5D),
+            (":", "：", 0xFF1A),
+            (";", "；", 0xFF1B),
+            ("~", "\u{301C}", 0x301C),
+            ("'", "\u{2019}", 0x2019),
+            ("\"", "\u{201D}", 0x201D),
+            ("\u{00A5}", "\u{FFE5}", 0xFFE5),
+            ("\\", "\u{FF3C}", 0xFF3C),
+            ("@", "＠", 0xFF20),
+            ("#", "＃", 0xFF03),
+            ("$", "＄", 0xFF04),
+            ("%", "％", 0xFF05),
+            ("&", "＆", 0xFF06),
+            ("*", "＊", 0xFF0A),
+            ("+", "＋", 0xFF0B),
+            ("=", "＝", 0xFF1D),
+            ("<", "＜", 0xFF1C),
+            (">", "＞", 0xFF1E),
+            ("^", "＾", 0xFF3E),
+            ("_", "＿", 0xFF3F),
+            ("`", "｀", 0xFF40),
+            ("|", "｜", 0xFF5C),
+        ]
+
+        for (inputChar, expectedKana, expectedScalar) in cases {
+            var buffer = RomajiBuffer()
+            let units = buffer.appendWithUnits(inputChar)
+            #expect(units == [RomajiOutputUnit(kana: expectedKana, romaji: String(inputChar))])
+            #expect(units.first?.kana.unicodeScalars.first?.value == expectedScalar)
+            #expect(buffer.isEmpty)
+        }
+    }
+
+    @Test("n' 撥音維持と単独 ' および撥音直後の各種記号変換")
+    func hatsuonApostrophePreservedAlongsideQuoteAndSymbols() {
+        var buffer = RomajiBuffer()
+        #expect(buffer.append("n'") == "ん")
+        #expect(buffer.append("n'a") == "んあ")
+        #expect(buffer.append("'") == "\u{2019}")
+        #expect(buffer.append("a'") == "あ\u{2019}")
+        #expect(buffer.append("nn'") == "ん\u{2019}")
+        #expect(buffer.append("n!") == "ん！")
+        #expect(buffer.append("n?") == "ん？")
+        #expect(buffer.append("n\"") == "ん\u{201D}")
+        #expect(buffer.append("n~") == "ん\u{301C}")
+        #expect(buffer.append("n\u{00A5}") == "ん\u{FFE5}")
+        #expect(buffer.append("n\\") == "ん＼")
+        #expect(buffer.isEmpty)
+    }
+
+    @Test("数字 0-9 は既定半角・fullWidthNumbers テーブルで全角に変換され生ローマ字は半角を保持する")
+    func numberWidthHalfAndFullInRomajiBuffer() {
+        // 既定（半角）
+        var halfBuffer = RomajiBuffer(table: .default)
+        #expect(halfBuffer.append("0123456789") == "0123456789")
+        #expect(halfBuffer.append("n0") == "ん0")
+        #expect(halfBuffer.isEmpty)
+
+        // 全角数字ベーステーブル
+        var fullBuffer = RomajiBuffer(table: .fullWidthNumbers)
+        let units = "0123456789".flatMap { fullBuffer.appendWithUnits($0) }
+        #expect(units.map(\.kana).joined() == "０１２３４５６７８９")
+        #expect(units.map(\.romaji).joined() == "0123456789")
+        #expect(fullBuffer.append("n0") == "ん０")
+        #expect(fullBuffer.isEmpty)
+    }
 }

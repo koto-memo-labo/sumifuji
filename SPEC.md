@@ -27,10 +27,17 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 ## 2. 機能仕様（Phase 1〜4D 実装済み）
 
 ### 2.1 入力方式
-- **ローマ字入力**（`RomajiTable` / `RomajiRuleTable` / `RomajiBuffer`）をベースとし、設定アプリの「入力・キー操作」タブから **JIS かな標準配列**（`JISKanaMapper`）への切替および **`romaji_custom.tsv` によるローマ字カスタム** にも対応する（詳細仕様はセクション 2.9 を参照）。
+- **ローマ字入力**（`RomajiTable` / `RomajiRuleTable` / `RomajiBuffer`）をベースとし、設定アプリの「入力・キー操作」タブから **JIS かな標準配列**（`JISKanaMapper`）への切替、**数字の入力幅設定**、および **`romaji_custom.tsv` によるローマ字カスタム** にも対応する（詳細仕様はセクション 2.9 を参照）。
+- **主要記号の既定全角・和文記号化（ローマ字入力時・Google 日本語入力 / macOS 標準 IM 準拠）**:
+  - `RomajiTable.entries` に既定値として以下を登録し、すべて未確定 `composingKana` として保持する。
+    - 句読点・長音・基本記号：`-`→`ー`、`,`→`、`、`.`→`。`、`[`→`「`、`]`→`」`、`/`→`・`
+    - 主要記号：`!`→`！`（`U+FF01`）、`?`→`？`（`U+FF1F`）、`(`→`（`（`U+FF08`）、`)`→`）`（`U+FF09`）、`{`→`｛`（`U+FF5B`）、`}`→`｝`（`U+FF5D`）、`:`→`：`（`U+FF1A`）、`;`→`；`（`U+FF1B`）、`~`→`〜`（`U+301C` 波ダッシュ）、`'`→`’`（`U+2019`）、`"`→`”`（`U+201D`）、`¥`（`U+00A5`）→`￥`（`U+FFE5`）、`\`（`U+005C`）→`＼`（`U+FF3C`）、およびその他 ASCII 記号（``@ # $ % & * + = < > ^ _ ` |``）→ 対応する全角 ASCII（`＠ ＃ ＄ ％ ＆ ＊ ＋ ＝ ＜ ＞ ＾ ＿ ｀ ｜`）
+  - 直前が未確定 `n` のときの `n'` → `ん`（撥音）は維持する。
+  - `¥`（`U+00A5`）と `\`（`U+005C`）は分離マッピングとし、OS・キーボード設定の出力文字を尊重する。
 - **英数シームレス入力（Google 日本語入力準拠）**:
   - かな未確定の途中（または未入力状態）で `Shift + 英字` を押下した場合、**未確定文字列を確定せずそのまま繋げた状態で「一時英数モード」へ移行**する（例：`きょうは` → `Shift + G` → `きょうはG` → `itHub` → `きょうはGitHub`）。
-  - `Shift + 記号`（`!`, `(`, `?` などアルファベット以外）は一時英数モードへ移行せず、通常の記号入力として扱う。
+  - 一時英数モード（`composingAlphanumeric`）は `RomajiBuffer` 非経由のため、全角記号や全角数字設定の影響を受けず記号・数字とも半角のまま維持される（例：`GPT-4`・`V1.0`・`Foo_bar`）。
+  - `Shift + 記号`（`!`, `(`, `?` などアルファベット以外）は一時英数モードへ移行せず、かな未確定のまま既定の全角・和文記号として扱う。
   - **一時英数モードからかな入力へ戻るトリガー**:
     - `Space` で変換を開始したとき
     - `Enter` で確定したとき
@@ -50,6 +57,7 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   - `F6`〜`F10`（または `Ctrl + J / K / L`）: `CharacterTransformer` によるひらがな・全角カタカナ・半角カタカナ・全角英数・半角英数への種別変換
     - 未確定入力中（`composingKana` / `composingAlphanumeric`）は未確定文字列全体へ適用し、文節変換中（`converting` の `.clause` モード）は**注目文節のみ**へ適用して他文節の選択表記・`converting` 状態を維持する（注目文節で `Space` / `Shift + Space` / `↑` / `↓` を押すと、選択インデックスを進めずに種別変換を解除して通常候補ウィンドウへ復帰する）。
     - `F9`（全角英数）・`F10` / `Ctrl + L`（半角英数）は Google 日本語入力準拠で「1 回目：元の大小文字維持（`.original`）→ すべて小文字 → すべて大文字 → 先頭大文字（空白区切り複数語は各単語先頭大文字）→ 元の大小文字…」を同一出力の重複を除去して循環する。
+    - `CharacterTransformer` の `singleKanaToRomajiMap` / `fallbackRomaji` および半角・全角正規化経路は非 `U+FFxx` の和文記号（`〜` `’` `”` `￥`）と全角記号・数字を補完し、`F8` / `F9`（`¥`→`￥` 含む）/ `F10` / `Ctrl + L` の相互変換整合性を保つ。
 - `Cmd` / `Ctrl` / `Option` を含む OS・ブラウザ側のショートカット（`Cmd + ←/→` 等を含む）は、未確定文字列がない状態（または IME が処理しないキー）では確実にアプリ側へパススルーする。
 
 ### 2.3 状態遷移（ステートマシン）
@@ -68,6 +76,7 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
 - **初回一括文節分割と文節単位の再変換・伸縮（Phase 3）**:
   - **文節分割（`ClauseSegmenter`・Phase 3.5 改善）**: 純粋 Swift・$O(M)$ の 2 段階パイプラインを採用する。Stage 1 で辞書内の境界またぎ連語（`mid == 17`）を S1（助詞先頭・スタック助詞・前置接頭辞保持・`て/で`＋許可補助動詞 ≥ 3 文字、必要に応じ S1→S4 1 段連鎖）・S2（連体「な」）・S3（形式名詞＋助詞）・S4（1 要素融合の `動詞＋て/で＋許可補助動詞`）で展開し、展開前後の表記・カタカナ正規化読みの 100% 連結一致を検証したうえで採用する。Stage 2 で B0（`DicdataStore.isClause` 相当）・B1（Stage 1 明示境界）・B2（読点「、」直後、文頭単独読点保護付き）・B3（要素間 `て/で`＋非自立動詞、補助動詞句読み長 ≥ 3）により分割し、複合名詞（`mid != 17`）・動詞活用・複合機能語・スタック助詞誤吸収を防ぐ過細分化防止ガードを適用する。加えて Stage 2 の B0 判定前には**連続純カタカナ短断片結合ガード**を設け、未登録カタカナ語や 1 文字タイプミス由来の連続純全角カタカナ（長音 `ー` 含む・`word == ruby`・`forceCutBefore`／句読点終端なし）で、後続が小書きカタカナ（`ァィゥェォャュョッヮヵヶ`）／長音 `ー` 始まり、または前後いずれかが 2 文字以下の断片境界を同一文節へ結合する（3 文字以上同士の自然な 2 語分割は維持）。読み長ズレや異常系では単一文節へ安全フォールバックする（Wikipedia 300 問診断で読み・表記連結不変条件 300/300、`len >= 12` 135→22 件、`len >= 15` 52→5 件、文中読点 6→0 回を確認済み）。
   - **Zenzai ON 時の単文節再変換・単文節初回変換での軽量辞書候補補完（`AzooKeyConverter` / `ContextRerankingConverter`）**: Zenzai ON（`requestRichCandidates = false`）時は候補数が 2〜3 件へ枯渇しやすいため、単文節再変換（`reconvertClause`）および単文節初回変換（`clauses.count == 1` で `candidatesState == .loaded` になる経路）で実際に Zenzai が使用された場合に限り、Zenzai 結果の後ろへ `lookupDictionaryCandidates`（軽量辞書専用セッション）の候補を重複排除して追加する。1 位順位・複文節初回変換のレイテンシ（追加ルックアップなし）・`InputContext.secure` バイパスへは干渉しない。
+  - **単体全角括弧の半角括弧候補補完（`AzooKeyConverter`）**: 読みが単体の全角括弧（`（` `）` `｛` `｝`）と完全一致する場合、`convert` / `convertWithClauses` / `reconvertClause` および Zenzai ON 時の単文節マージ経路（`mergeSupplementaryCandidates`）において、対応する半角括弧（`(` `)` `{` `}`）を重複なく変換候補へ補完する（既存第 1 候補の順序・文節読み連結不変条件・`InputContext.secure` 動作を損なわない）。
   - **前後文節の文脈合成（`ClauseContextComposer`）**: 注目文節の再変換・文節伸縮時は、AX を再取得せずセッション開始時に保持した基準 `InputContext` へ先行文節の最新 `surface` を左文脈へ、後続文節の `surface` を右文脈へ合成する。履歴フォールバック時（`isHistoryFallback == true`）でも外部右文脈を混ぜず、セッション内後続文節のみを `hasSessionFollowingContext = true` 付きで安全に活用する。
   - **表示チラつき・遅延応答ガード**: プリフェッチ完了時は `preservingCurrentSurface: true` で通常候補表記を先頭維持しつつ `originalSurface` も重複排除して保持する。古い `clauseRevision`・読み不一致・全体種別変換中（`session.activeTransform != nil`）の遅延応答は安全に破棄し、文節単位種別変換中（`ConversionClause.appliedTransform != nil`）に届いたプリフェッチ／伸縮結果は種別変換表記を上書きせず裏側の候補キャッシュのみ更新する。
 - **軽量ルールベース文脈リランカー（`ContextRerankingConverter` / `ContextLexicalScorer`）**:
@@ -189,23 +198,28 @@ macOS（macOS 14.0 以降）専用の完全ローカル・無通信・文脈認�
   - `accept()` 後に `getpeereid`（同一実効 UID）および `LOCAL_PEERPID`＋`proc_pidpath`（バンドル同梱の `Contents/Helpers/SumiFujiSettings.app/Contents/MacOS/SumiFujiSettings` と完全一致）を検証し、正規クライアントへ送信した瞬間にメモリから即破棄する（ワンショット消費）。
   - `SumiFujiSettings` は新規起動時（二重起動チェック通過後）および既起動時の再前面化通知受信時の単一経路でソケットからインテントを非同期 pull し、タブ切替・単語欄プリフィル・「読み」欄への初期フォーカス（`@FocusState`＋サイドバー奪取補完）を行う。通常起動（「SumiFuji 設定…」メニュー等）時は `SumiFuji` 側が保留インテントをクリアするため、既存入力内容を消さずに開く。
 
-### 2.9 入力方式切替（JIS かな入力）およびローマ字カスタム（Step 4D-1 / Step 4D-2）
+### 2.9 入力方式切替（JIS かな入力）・数字の入力幅・ローマ字カスタム（Step 4D-1 / Step 4D-2 / 記号・数字幅拡張）
 - **入力方式切替と JIS かな入力（Step 4D-1：`JISKanaMapper` / `InputMode` / `InputConfiguration`）**:
   - `settings.json` の `inputMode`（`romaji` / `kana`、既定 `romaji`、欠損・不正値時は他フィールドを壊さず `romaji` へフォールバック）によりローマ字入力と JIS かな標準配列を切り替える。
   - `JISKanaMapper` は JIS かな標準配列の全 48 物理仮想キーコード（`kVK_JIS_Yen` / `kVK_JIS_Underscore` 含む）を重複なく定義し、濁点（`゛`・21 文字）および半濁点（`゜`・5 文字）は直前の未確定かなへ NFC 単一スカラーとして自動合成する（結合不可時は記号をそのまま出力）。かな入力時は Shift を小書き文字・記号入力に割り当て、Shift 一時英数モードを無効化する。
-  - `InputStateMachine` は `InputConfiguration`（`inputMode`・`romajiTable`）を保持し、未確定・変換中の設定変更は保留して `idle` 境界（確定・Esc・Backspace 全消去・`reset()`・変換中次文字入力）で安全反映する。
+  - `InputStateMachine` は `InputConfiguration`（`inputMode`・`romajiTable`・`numberWidthMode`）を保持し、未確定・変換中の設定変更は保留して `idle` 境界（確定・Esc・Backspace 全消去・`reset()`・変換中次文字入力）で安全反映する。
+- **数字の入力幅設定（`NumberWidthMode` / `settings.json` の `numberWidthMode`）**:
+  - `settings.json` に `numberWidthMode`（`halfWidth` 既定 / `fullWidth`）を永続化する（欠損・未知文字列・型不正時は他フィールドを壊さず `halfWidth` へ安全フォールバック）。
+  - 適用優先順位は **「`romaji_custom.tsv` カスタムルール > 数字幅設定 > 既定ローマ字テーブル」** とする。
+    - ローマ字入力時：`RomajiTable.entries` をベースに `numberWidthMode == .fullWidth` のときのみ `"0"..."9"` → `"０"..."９"`（`RomajiTable.fullWidthNumberEntries` / `RomajiRuleTable.fullWidthNumbers`）のベース層を合成し、その上から `romaji_custom.tsv` を最優先でオーバーレイする（`romajiCustomEnabled == false` 時も `numberWidthMode` は維持される）。
+    - JIS かな入力時：`InputStateMachine.resolveKanaModeUnit` の未マップフォールバック（テンキー数字 `0-9` 等）で `numberWidthMode == .fullWidth` の場合のみ全角 `０-９` へ変換し、`RomajiOutputUnit.romaji` に元の半角数字を保持する（物理数字行のかな入力および未マップ記号は現行挙動を維持）。
 - **ローマ字カスタムの永続化とバリデーション（Step 4D-2：`RomajiCustomEntry` / `RomajiCustomTSVCodec` / `RomajiCustomStore`）**:
   - 永続ファイル：`~/Library/Application Support/SumiFuji/romaji_custom.tsv`（`打鍵\t出力\tコメント(任意)`、UTF-8 BOM なし LF 書き出し・BOM/CRLF/CR 許容読み込み、`#` コメント行・空行保持での追加／削除／全クリア、先勝ち重複排除、上限 **1,000 件 / 256 KB**）。変換・入力ホットパスでは自動生成せず、設定アプリの初回操作時（追加／TSV を開く）のみテンプレート生成する。
   - `settings.json` に `romajiCustomEnabled: Bool`（既定 `true`、欠損・型不正時は他フィールドを壊さず `true` へ安全フォールバック）を保持する。
   - バリデーション：打鍵（`input`）は空白を除く ASCII 印字文字（`0x21...0x7E`）1〜6 文字・英字小文字正規化・先頭 `#` 禁止（制御文字・タブ・改行・非 ASCII 不可）。出力（`output`）は NFC 正規化後 1〜16 文字・空文字／空白のみ／制御文字／タブ／改行／`U+2028`/`U+2029` 不可（ひらがな・全角カタカナ・記号・漢字・英数字を許可）。コメントは 1 行正規化。
   - `RomajiCustomStore` は `(mtime, size, inode)` 変更検知と世代番号管理を備え、不正 UTF-8 バイト列・256 KB 超過・書式不正行でもクラッシュせず安全フォールバックする。
 - **オーバーレイテーブル・最長一致バックトラック・即時反映（`RomajiRuleTable` / `RomajiBuffer` / `RuntimeServices`）**:
-  - `RomajiRuleTable` は共有不変 `.default` とカスタムオーバーレイ構築（`entries`・`validPrefixes`・`maxKeyLength` 事前計算・不変参照共有による O(1) コピー＆等価比較）を提供する。`romajiCustomEnabled == false` または有効エントリ 0 件時は `.default` を使用し、既存デフォルト挙動と 100% 一致させる。
-  - `RomajiBuffer` は `RomajiRuleTable` を参照し、**排他的完全一致 → プレフィックス待機 → 最長一致プレフィックス確定 → 撥音 `n` ルール → 促音ルール → 安全フォールバック** の順でバックトラック解決する。`flushUnit()` / `flushUnits()` も `table.entries` および最長一致プレフィックスを照合してから未登録単独 `n` → `ん` を適用するため、`"-"`＋`"--"` や `"ca"`＋`"can"`、単一子音カスタムでも取りこぼしなく確定できる。
-  - `RuntimeServices` は `RomajiCustomStore` を既存 3 重監視経路（`romajiCustomDidChangeNotification` 分散通知・設定ディレクトリ `DispatchSource`・スロットル付きメタデータ検査）へ統合し、世代番号キャッシュ済みの `RomajiRuleTable` を `currentInputConfiguration()` で O(1) 提供する（IME 再起動なし即反映）。
+  - `RomajiRuleTable` は共有不変 `.default` / `.fullWidthNumbers` と 3 層合成（`overlaying(customEntries:enabled:numberWidthMode:)`、`entries`・`validPrefixes`・`maxKeyLength` 事前計算・不変参照共有による O(1) コピー＆等価比較）を提供する。`romajiCustomEnabled == false` または有効エントリ 0 件時は `baseTable(for: numberWidthMode)` を O(1) で返す。
+  - `RomajiBuffer` は `RomajiRuleTable` を参照し、**排他的完全一致 → プレフィックス待機 → 最長一致プレフィックス確定 → 撥音 `n` ルール → 促音ルール → 安全フォールバック** の順でバックトラック解決する。`flushUnit()` / `flushUnits()` も `table.entries` および最長一致プレフィックスを照合してから未登録単独 `n` → `ん` を適用するため、`"-"`＋`"--"` や `"ca"`＋`"can"`、`"1"`＋`"10"`、単一子音カスタムでも取りこぼしなく確定できる。
+  - `RuntimeServices` は `RomajiCustomStore` と `SettingsStore` を既存 3 重監視経路（`romajiCustomDidChangeNotification` / `settingsDidChangeNotification` 分散通知・設定ディレクトリ `DispatchSource`・スロットル付きメタデータ検査）へ統合し、`(storeGeneration, numberWidthMode)` でキャッシュした不変 `RomajiRuleTable` を `currentInputConfiguration()` から O(1) 提供する（IME 再起動なし即反映）。
 - **設定画面 UI（`InputKeyOperationsView` / `RomajiCustomCard` / `ContextPrivacyView`）**:
-  - 「入力・キー操作」タブの 2 段目へ `RomajiCustomCard` を配置し、有効／無効トグル（自動保存＋通知）、追加フォーム（打鍵・出力・コメント任意・クリア／追加ボタン・エラー／ステータス表示）、操作バー（再読み込み・TSV を開く・確認アラート付きすべてクリア）、診断表示、個別削除付き一覧を提供する。
-  - かな入力選択中（`inputMode == .kana`）は `romajiCustomEnabled` や `romaji_custom.tsv` の保存値を変更・削除せず、カード内操作を `.disabled(true)`・`.opacity(0.52)` でグレーアウトして「ローマ字入力のときに有効になります」を表示する。
+  - 「入力・キー操作」タブに **1 段目：入力方式**、**2 段目：数字の入力幅（半角（既定）／全角）**、**3 段目：`RomajiCustomCard`**、**4 段目：`UserDictionaryShortcutCard`** を配置する。「数字の入力幅」はローマ字入力・JIS かな入力（テンキー数字）の双方に適用されるため入力方式にかかわらず操作可能とし、変更は自動保存・通知で IME 再起動なしに即時反映する。
+  - `RomajiCustomCard` は有効／無効トグル（自動保存＋通知）、追加フォーム（打鍵・出力・コメント任意・クリア／追加ボタン・エラー／ステータス表示）、操作バー（再読み込み・TSV を開く・確認アラート付きすべてクリア）、診断表示、個別削除付き一覧を提供し、かな入力選択中（`inputMode == .kana`）は `romajiCustomEnabled` や `romaji_custom.tsv` の保存値を変更・削除せずカード内操作を `.disabled(true)`・`.opacity(0.52)` でグレーアウトして「ローマ字入力のときに有効になります」を表示する。
 
 ---
 
@@ -522,3 +536,5 @@ sumifuji/
     - **Step 4D-2**：ローマ字カスタム（`romaji_custom.tsv`：TSV コーデック・バリデーション・コメント保持での追加／削除／全クリア・1,000 件 / 256 KB 上限・設定初回操作時のみテンプレート生成・破損データ安全フォールバック、`settings.json` の `romajiCustomEnabled`）、不変 `RomajiRuleTable` オーバーレイ（無効・0 件時は `.default` で既存挙動 100% 一致）、`RomajiBuffer` 最長一致プレフィックスバックトラック＆`flushUnit()` テーブル照合、`RuntimeServices` の 3 重監視統合＋世代番号キャッシュによる O(1) 即時反映、`SumiFujiSettings` の `RomajiCustomCard`（かな入力選択時のグレーアウト＆保存値非破壊）および `ContextPrivacyView` 反映を実装。単体テスト **262 tests / 23 suites**（Trait なし・`-c release --traits Zenzai` 双方）・静的規約チェック違反 0 件・実機ビルド配置／固定証明書署名／`SumiFujiSettings` の `ZenzBackend.framework` 非リンク検証を全通過。
 12. **OSS 公開準備・ブランディング整備（完了）**:
     - 正式名称 `SumiFuji` への統一・バンドル／設定パス整備、アイコン自動生成・組み込み（`App/Resources/sumifuji.png`＋`Scripts/generate_icons.sh` による `AppIcon.icns` / Retina `MenuIcon.tiff` 生成・同梱）、全 **284 tests / 24 suites** 通過、および OSS 公開ドキュメント・ライセンス整備（`LICENSE`・`THIRD_PARTY_LICENSES.md`・`README.md`・`SPEC.md`・`RULES.md`）を完了。
+13. **主要記号の全角・和文記号化および数字の入力幅設定（完了）**:
+    - ローマ字入力時の既定記号テーブル（Google 日本語入力 / macOS 標準 IM 準拠、`n'` 撥音維持・`¥`/`\` 分離・`Shift` 一時英数保護）、`settings.json` の `numberWidthMode`（`halfWidth` 既定 / `fullWidth`、`romaji_custom.tsv` > 数字幅設定 > 既定テーブルの 3 層優先合成、JIS かな入力テンキー数字対応）、単体全角括弧（`（` `）` `｛` `｝`）の半角候補補完、`CharacterTransformer` の和文記号（`〜` `’` `”` `￥`）整合、`RuntimeServices` キャッシュ更新、および `SumiFujiSettings`「入力・キー操作」タブ UI を実装。単体テスト **297 tests / 24 suites**（Trait なし・`-c release --traits Zenzai` 双方）全通過および実機ビルド配置・動作確認完了。

@@ -87,27 +87,27 @@ struct InputStateMachineTests {
         }
     }
 
-    @Test("Shift + 記号は idle / composingKana いずれでも一時英数へ移行せず composingKana として扱う")
+    @Test("Shift + 記号は idle / composingKana いずれでも一時英数へ移行せず composingKana として全角記号化する")
     func shiftSymbolDoesNotEnterAlphanumeric() {
-        // idle からの Shift + 記号は composingKana（未確定）になる
+        // idle からの Shift + 記号は composingKana（未確定）になり既定全角記号へ変換される
         var idleSM = InputStateMachine()
         let exclamation = idleSM.handle(KeyEvent(key: .character("!"), modifiers: .shift))
-        #expect(exclamation == .handled([.updateMarkedText("!")]))
+        #expect(exclamation == .handled([.updateMarkedText("！")]))
         if case .composingKana(let composition) = idleSM.state {
-            #expect(composition.displayText == "!")
+            #expect(composition.displayText == "！")
         } else {
             Issue.record("idle からの Shift + 記号は composingKana 状態であるべき")
         }
 
-        // composingKana 途中の Shift + 記号（(, ? など）も composingKana のまま
+        // composingKana 途中の Shift + 記号（(, ? など）も composingKana のまま既定全角記号へ変換される
         var kanaSM = InputStateMachine()
         kanaSM.typeCharacters("a")
         let openParen = kanaSM.handle(KeyEvent(key: .character("("), modifiers: .shift))
-        #expect(openParen == .handled([.updateMarkedText("あ(")]))
+        #expect(openParen == .handled([.updateMarkedText("あ（")]))
         let question = kanaSM.handle(KeyEvent(key: .character("?"), modifiers: .shift))
-        #expect(question == .handled([.updateMarkedText("あ(?")]))
+        #expect(question == .handled([.updateMarkedText("あ（？")]))
         if case .composingKana(let composition) = kanaSM.state {
-            #expect(composition.displayText == "あ(?")
+            #expect(composition.displayText == "あ（？")
         } else {
             Issue.record("composingKana 途中の Shift + 記号は composingKana のままであるべき")
         }
@@ -647,5 +647,72 @@ struct InputStateMachineTests {
         let disabled = UserDictionaryShortcutSetting(enabled: false, key: "1", modifiers: [.option])
         sm.updateShortcuts(ShortcutConfiguration(settings: SumiFujiSettings(userDictionaryShortcut: disabled)))
         #expect(sm.handle(KeyEvent(key: .character("1"), modifiers: .option)) == .passThrough)
+    }
+
+    // MARK: - 記号全角化・全角数字設定と Shift 一時英数・種別変換の整合
+
+    @Test("Shift 一時英数（GPT-4 / V1.0 / Foo_bar）は全角記号・全角数字モードでも半角のまま維持される")
+    func shiftAlphanumericRemainsHalfWidthUnderFullWidthNumbersAndSymbols() {
+        var sm = InputStateMachine(
+            inputConfiguration: InputConfiguration(inputMode: .romaji, numberWidthMode: .fullWidth)
+        )
+
+        // GPT-4
+        _ = sm.handle(KeyEvent(key: .character("G"), modifiers: .shift))
+        _ = sm.handle(KeyEvent(key: .character("P"), modifiers: .shift))
+        _ = sm.handle(KeyEvent(key: .character("T"), modifiers: .shift))
+        sm.typeCharacters("-4")
+        #expect(sm.handle(KeyEvent(key: .enter)) == .handled([.commitText("GPT-4")]))
+
+        // V1.0
+        _ = sm.handle(KeyEvent(key: .character("V"), modifiers: .shift))
+        sm.typeCharacters("1.0")
+        #expect(sm.handle(KeyEvent(key: .enter)) == .handled([.commitText("V1.0")]))
+
+        // Foo_bar(1)!
+        _ = sm.handle(KeyEvent(key: .character("F"), modifiers: .shift))
+        sm.typeCharacters("oo")
+        _ = sm.handle(KeyEvent(key: .character("_"), modifiers: .shift))
+        sm.typeCharacters("bar")
+        _ = sm.handle(KeyEvent(key: .character("("), modifiers: .shift))
+        sm.typeCharacters("1")
+        _ = sm.handle(KeyEvent(key: .character(")"), modifiers: .shift))
+        _ = sm.handle(KeyEvent(key: .character("!"), modifiers: .shift))
+        #expect(sm.handle(KeyEvent(key: .enter)) == .handled([.commitText("Foo_bar(1)!")]))
+    }
+
+    @Test("全角記号・全角数字を含む未確定入力に対する F6〜F10 / Ctrl+L 種別変換の整合")
+    func textTransformsWithFullWidthSymbolsAndDigits() {
+        var sm = InputStateMachine(
+            inputConfiguration: InputConfiguration(inputMode: .romaji, numberWidthMode: .fullWidth)
+        )
+        sm.typeCharacters("a~'\"\u{00A5}\\1")
+        #expect(sm.state.displayText == "あ\u{301C}\u{2019}\u{201D}\u{FFE5}＼１")
+
+        // F7: 全角カタカナ（記号・数字は維持）
+        #expect(
+            sm.handle(KeyEvent(key: .functionKey(7)))
+                == .handled([.updateMarkedText("ア\u{301C}\u{2019}\u{201D}\u{FFE5}＼１"), .hideCandidates])
+        )
+        // F8: 半角カタカナ（非 U+FFxx 記号も含め半角化）
+        #expect(
+            sm.handle(KeyEvent(key: .functionKey(8)))
+                == .handled([.updateMarkedText("ｱ~'\"\u{00A5}\\1"), .hideCandidates])
+        )
+        // F9: 全角英数（¥ → ￥ 含む）
+        #expect(
+            sm.handle(KeyEvent(key: .functionKey(9)))
+                == .handled([.updateMarkedText("ａ～＇＂\u{FFE5}＼１"), .hideCandidates])
+        )
+        // F10 / Ctrl+L: 半角英数（元の生打鍵を復元）
+        #expect(
+            sm.handle(KeyEvent(key: .functionKey(10)))
+                == .handled([.updateMarkedText("a~'\"\u{00A5}\\1"), .hideCandidates])
+        )
+        // F6: ひらがな復帰
+        #expect(
+            sm.handle(KeyEvent(key: .functionKey(6)))
+                == .handled([.updateMarkedText("あ\u{301C}\u{2019}\u{201D}\u{FFE5}＼１"), .hideCandidates])
+        )
     }
 }

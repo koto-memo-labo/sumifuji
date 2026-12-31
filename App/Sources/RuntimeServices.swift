@@ -50,6 +50,7 @@ final class RuntimeServices: @unchecked Sendable {
     private let romajiTableCacheLock = NSLock()
     private var cachedRomajiTable: RomajiRuleTable = .default
     private var cachedRomajiTableGeneration: UInt64 = 0
+    private var cachedRomajiTableNumberWidthMode: NumberWidthMode = .halfWidth
     private var hasBuiltRomajiTableCache = false
 
     private let watcherLock = NSLock()
@@ -116,7 +117,9 @@ final class RuntimeServices: @unchecked Sendable {
         ) { [weak self] _ in
             guard let self else { return }
             self.converterQueue.async {
-                _ = self.settingsStore.reloadIfChanged()
+                if self.settingsStore.reloadIfChanged() {
+                    self.refreshRomajiTableCache()
+                }
                 self.watcherQueue.async {
                     self.attachDirectoryWatcherIfNeeded()
                 }
@@ -265,11 +268,12 @@ final class RuntimeServices: @unchecked Sendable {
         scheduleThrottledSettingsCheckIfNeeded()
         let settings = settingsStore.currentSettings()
         let romajiTable: RomajiRuleTable = settings.romajiCustomEnabled
-            ? currentCachedRomajiTable()
-            : .default
+            ? currentCachedRomajiTable(numberWidthMode: settings.numberWidthMode)
+            : RomajiRuleTable.baseTable(for: settings.numberWidthMode)
         return InputConfiguration(
             inputMode: settings.inputMode,
-            romajiTable: romajiTable
+            romajiTable: romajiTable,
+            numberWidthMode: settings.numberWidthMode
         )
     }
 
@@ -535,32 +539,37 @@ final class RuntimeServices: @unchecked Sendable {
         return created
     }
 
-    /// 現在の `RomajiCustomStore` 世代番号に同期した不変 `RomajiRuleTable` を O(1) で返す。
-    private func currentCachedRomajiTable() -> RomajiRuleTable {
+    /// 現在の `RomajiCustomStore` 世代番号および `NumberWidthMode` に同期した不変 `RomajiRuleTable` を O(1) で返す。
+    private func currentCachedRomajiTable(numberWidthMode: NumberWidthMode) -> RomajiRuleTable {
         let storeGeneration = romajiCustomStore.currentGeneration()
 
         romajiTableCacheLock.lock()
-        if hasBuiltRomajiTableCache, cachedRomajiTableGeneration == storeGeneration {
+        if hasBuiltRomajiTableCache,
+           cachedRomajiTableGeneration == storeGeneration,
+           cachedRomajiTableNumberWidthMode == numberWidthMode {
             let table = cachedRomajiTable
             romajiTableCacheLock.unlock()
             return table
         }
         romajiTableCacheLock.unlock()
 
-        return refreshRomajiTableCache()
+        return refreshRomajiTableCache(numberWidthMode: numberWidthMode)
     }
 
     @discardableResult
-    private func refreshRomajiTableCache() -> RomajiRuleTable {
+    private func refreshRomajiTableCache(numberWidthMode: NumberWidthMode? = nil) -> RomajiRuleTable {
+        let effectiveNumberWidthMode = numberWidthMode ?? settingsStore.currentSettings().numberWidthMode
         let snapshot = romajiCustomStore.currentLoadResult()
         let rebuilt = RomajiRuleTable.overlaying(
             customEntries: snapshot.entries,
-            enabled: true
+            enabled: true,
+            numberWidthMode: effectiveNumberWidthMode
         )
 
         romajiTableCacheLock.lock()
         cachedRomajiTable = rebuilt
         cachedRomajiTableGeneration = snapshot.generation
+        cachedRomajiTableNumberWidthMode = effectiveNumberWidthMode
         hasBuiltRomajiTableCache = true
         romajiTableCacheLock.unlock()
         return rebuilt
@@ -581,8 +590,9 @@ final class RuntimeServices: @unchecked Sendable {
         }
         watcherQueue.async { [weak self] in
             guard let self else { return }
-            _ = self.settingsStore.reloadIfNeeded(minInterval: self.reloadThrottleSeconds)
-            if self.romajiCustomStore.reloadIfNeeded(minInterval: self.reloadThrottleSeconds) {
+            let settingsChanged = self.settingsStore.reloadIfNeeded(minInterval: self.reloadThrottleSeconds)
+            let romajiChanged = self.romajiCustomStore.reloadIfNeeded(minInterval: self.reloadThrottleSeconds)
+            if settingsChanged || romajiChanged {
                 self.refreshRomajiTableCache()
             }
             self.attachDirectoryWatcherIfNeeded()
@@ -592,8 +602,9 @@ final class RuntimeServices: @unchecked Sendable {
     /// 経路 (C): `converterQueue` 上でスロットル付き `(mtime, size, inode)` チェックを行う。
     private func refreshStoresIfNeededOnQueue() {
         _ = userDictionaryStore.reloadIfNeeded(minInterval: reloadThrottleSeconds)
-        _ = settingsStore.reloadIfNeeded(minInterval: reloadThrottleSeconds)
-        if romajiCustomStore.reloadIfNeeded(minInterval: reloadThrottleSeconds) {
+        let settingsChanged = settingsStore.reloadIfNeeded(minInterval: reloadThrottleSeconds)
+        let romajiChanged = romajiCustomStore.reloadIfNeeded(minInterval: reloadThrottleSeconds)
+        if settingsChanged || romajiChanged {
             refreshRomajiTableCache()
         }
 
@@ -675,8 +686,9 @@ final class RuntimeServices: @unchecked Sendable {
             guard let self else { return }
             self.converterQueue.async {
                 _ = self.userDictionaryStore.reloadIfChanged()
-                _ = self.settingsStore.reloadIfChanged()
-                if self.romajiCustomStore.reloadIfChanged() {
+                let settingsChanged = self.settingsStore.reloadIfChanged()
+                let romajiChanged = self.romajiCustomStore.reloadIfChanged()
+                if settingsChanged || romajiChanged {
                     self.refreshRomajiTableCache()
                 }
             }

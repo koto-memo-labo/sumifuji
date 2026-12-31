@@ -98,6 +98,77 @@ struct SumiFujiStorageTests {
         #expect(reader.currentSettings().inputMode == .kana)
     }
 
+    @Test("SumiFujiSettings の numberWidthMode が正常値・欠損キー・未知値・型不正で安全にデコードおよび保存される")
+    func decodesAndPersistsNumberWidthModeSafely() throws {
+        let decoder = JSONDecoder()
+
+        // 欠損キーは .halfWidth 既定
+        let missingKey = try decoder.decode(
+            SumiFujiSettings.self,
+            from: Data(#"{"inputMode": "kana", "accessibilityContextEnabled": false}"#.utf8)
+        )
+        #expect(missingKey.numberWidthMode == .halfWidth)
+        #expect(missingKey.inputMode == .kana)
+        #expect(missingKey.accessibilityContextEnabled == false)
+
+        // 正常値 fullWidth / halfWidth
+        let fullWidthJSON = try decoder.decode(
+            SumiFujiSettings.self,
+            from: Data(#"{"numberWidthMode": "fullWidth", "inputMode": "romaji"}"#.utf8)
+        )
+        #expect(fullWidthJSON.numberWidthMode == .fullWidth)
+        #expect(fullWidthJSON.inputMode == .romaji)
+
+        let halfWidthJSON = try decoder.decode(
+            SumiFujiSettings.self,
+            from: Data(#"{"numberWidthMode": "halfWidth"}"#.utf8)
+        )
+        #expect(halfWidthJSON.numberWidthMode == .halfWidth)
+
+        // 未知文字列は他フィールドを壊さず .halfWidth へフォールバック
+        let unknownValue = try decoder.decode(
+            SumiFujiSettings.self,
+            from: Data(#"{"numberWidthMode": "wide", "inputMode": "kana", "accessibilityContextEnabled": false}"#.utf8)
+        )
+        #expect(unknownValue.numberWidthMode == .halfWidth)
+        #expect(unknownValue.inputMode == .kana)
+        #expect(unknownValue.accessibilityContextEnabled == false)
+
+        // 型不正（数値・真偽値）も他フィールドを壊さず .halfWidth へフォールバック
+        let wrongTypeNumber = try decoder.decode(
+            SumiFujiSettings.self,
+            from: Data(#"{"numberWidthMode": 123, "romajiCustomEnabled": false}"#.utf8)
+        )
+        #expect(wrongTypeNumber.numberWidthMode == .halfWidth)
+        #expect(wrongTypeNumber.romajiCustomEnabled == false)
+
+        let wrongTypeBool = try decoder.decode(
+            SumiFujiSettings.self,
+            from: Data(#"{"numberWidthMode": true, "accessibilityContextEnabled": false}"#.utf8)
+        )
+        #expect(wrongTypeBool.numberWidthMode == .halfWidth)
+        #expect(wrongTypeBool.accessibilityContextEnabled == false)
+
+        // SettingsStore での永続化ラウンドトリップ
+        let tempDir = try makeTempDirectory(prefix: "sumifuji-settings-numberwidth")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = SumiFujiPaths(baseDirectoryURL: tempDir)
+        let store = SettingsStore(paths: paths)
+        try store.save(
+            SumiFujiSettings(
+                accessibilityContextEnabled: false,
+                inputMode: .romaji,
+                romajiCustomEnabled: true,
+                numberWidthMode: .fullWidth
+            )
+        )
+
+        let reader = SettingsStore(paths: paths)
+        #expect(reader.currentSettings().numberWidthMode == .fullWidth)
+        #expect(reader.currentSettings().accessibilityContextEnabled == false)
+    }
+
     @Test("SettingsStore が atomic 保存・破損 JSON フォールバック・メタデータ変更検知を正しく動作させる")
     func handlesSettingsSaveCorruptFallbackAndReload() throws {
         let tempDir = try makeTempDirectory(prefix: "sumifuji-settings-store")

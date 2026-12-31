@@ -149,32 +149,59 @@ public struct ShortcutConfiguration: Equatable, Hashable, Sendable {
 }
 
 /// `InputStateMachine` に注入する入力方式構成。
-/// 入力方式とローマ字カスタムルールテーブルを一貫して受け渡す。
+/// 入力方式・数字の入力幅・ローマ字ルールテーブルを一貫して受け渡す。
 public struct InputConfiguration: Equatable, Hashable, Sendable {
     /// 現在の入力方式（ローマ字入力 / かな入力）。
     public var inputMode: InputMode
     /// ローマ字入力時に適用する不変変換ルールテーブル（既定は `.default`）。
     public var romajiTable: RomajiRuleTable
+    /// 日本語入力時の数字（`0-9`）の入力幅設定（既定は `.halfWidth`）。
+    public var numberWidthMode: NumberWidthMode
 
-    /// 既定の入力構成（ローマ字入力・既定ローマ字テーブル）。
+    /// 既定の入力構成（ローマ字入力・既定ローマ字テーブル・半角数字）。
     public static let `default` = InputConfiguration(
         inputMode: .romaji,
-        romajiTable: .default
+        romajiTable: .default,
+        numberWidthMode: .halfWidth
     )
 
+    /// 入力方式および数字幅設定からベースローマ字テーブル付きで入力構成を構築する。
     public init(
         inputMode: InputMode = .romaji,
-        romajiTable: RomajiRuleTable = .default
+        numberWidthMode: NumberWidthMode = .halfWidth
+    ) {
+        self.inputMode = inputMode
+        self.romajiTable = RomajiRuleTable.baseTable(for: numberWidthMode)
+        self.numberWidthMode = numberWidthMode
+    }
+
+    /// 明示的なローマ字テーブルを指定して入力構成を構築する。
+    public init(
+        inputMode: InputMode = .romaji,
+        romajiTable: RomajiRuleTable,
+        numberWidthMode: NumberWidthMode = .halfWidth
     ) {
         self.inputMode = inputMode
         self.romajiTable = romajiTable
+        self.numberWidthMode = numberWidthMode
     }
 
+    /// `SumiFujiSettings` から入力構成を構築する（`romajiCustomEnabled == false` の場合も数字幅設定は維持する）。
     public init(
         settings: SumiFujiSettings,
-        romajiTable: RomajiRuleTable = .default
+        romajiTable: RomajiRuleTable
     ) {
         self.inputMode = settings.inputMode
-        self.romajiTable = settings.romajiCustomEnabled ? romajiTable : .default
+        self.numberWidthMode = settings.numberWidthMode
+        self.romajiTable = settings.romajiCustomEnabled
+            ? romajiTable
+            : RomajiRuleTable.baseTable(for: settings.numberWidthMode)
+    }
+
+    /// `SumiFujiSettings` からカスタムルールなしの入力構成を構築する。
+    public init(settings: SumiFujiSettings) {
+        self.inputMode = settings.inputMode
+        self.numberWidthMode = settings.numberWidthMode
+        self.romajiTable = RomajiRuleTable.baseTable(for: settings.numberWidthMode)
     }
 }

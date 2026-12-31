@@ -99,13 +99,54 @@ public enum RomajiTable: Sendable {
         // 撥音
         "nn": "ん", "n'": "ん", "xn": "ん",
 
-        // 長音・句読点・基本記号（かな入力時）
+        // 長音・句読点・基本記号（かな入力時・Google 日本語入力 / macOS 標準 IM 準拠）
         "-": "ー",
         ",": "、",
         ".": "。",
         "[": "「",
         "]": "」",
         "/": "・",
+        "!": "\u{FF01}", // ！
+        "?": "\u{FF1F}", // ？
+        "(": "\u{FF08}", // （
+        ")": "\u{FF09}", // ）
+        "{": "\u{FF5B}", // ｛
+        "}": "\u{FF5D}", // ｝
+        ":": "\u{FF1A}", // ：
+        ";": "\u{FF1B}", // ；
+        "~": "\u{301C}", // 〜（波ダッシュ）
+        "'": "\u{2019}", // ’（直前が未確定 n のときは n' → ん が優先）
+        "\"": "\u{201D}", // ”
+        "\u{00A5}": "\u{FFE5}", // ¥ → ￥
+        "\\": "\u{FF3C}", // \ → ＼
+        "@": "\u{FF20}", // ＠
+        "#": "\u{FF03}", // ＃
+        "$": "\u{FF04}", // ＄
+        "%": "\u{FF05}", // ％
+        "&": "\u{FF06}", // ＆
+        "*": "\u{FF0A}", // ＊
+        "+": "\u{FF0B}", // ＋
+        "=": "\u{FF1D}", // ＝
+        "<": "\u{FF1C}", // ＜
+        ">": "\u{FF1E}", // ＞
+        "^": "\u{FF3E}", // ＾
+        "_": "\u{FF3F}", // ＿
+        "`": "\u{FF40}", // ｀
+        "|": "\u{FF5C}", // ｜
+    ]
+
+    /// 全角数字モード（`NumberWidthMode.fullWidth`）選択時に合成する数字マッピング。
+    public static let fullWidthNumberEntries: [String: String] = [
+        "0": "０",
+        "1": "１",
+        "2": "２",
+        "3": "３",
+        "4": "４",
+        "5": "５",
+        "6": "６",
+        "7": "７",
+        "8": "８",
+        "9": "９",
     ]
 
     /// いずれかのキーの真接頭辞（部分一致で追加入力を待つべき文字列）の集合。
@@ -150,12 +191,35 @@ public struct RomajiRuleTable: Equatable, Hashable, Sendable {
 
     private let storage: Storage
 
-    /// 既定のローマ字テーブル（共有不変インスタンス）。
+    /// 既定のローマ字テーブル（半角数字・カスタムなし、共有不変インスタンス）。
     public static let `default` = RomajiRuleTable(
         entries: RomajiTable.entries,
         validPrefixes: RomajiTable.validPrefixes,
         isDefault: true
     )
+
+    /// 全角数字モード用のベースローマ字テーブル（カスタムなし、共有不変インスタンス）。
+    public static let fullWidthNumbers: RomajiRuleTable = {
+        var merged = RomajiTable.entries
+        for (key, value) in RomajiTable.fullWidthNumberEntries {
+            merged[key] = value
+        }
+        return RomajiRuleTable(
+            entries: merged,
+            validPrefixes: RomajiTable.validPrefixes,
+            isDefault: false
+        )
+    }()
+
+    /// 指定された数字幅設定に対応するカスタムなしベーステーブルを O(1) で返す。
+    public static func baseTable(for numberWidthMode: NumberWidthMode) -> RomajiRuleTable {
+        switch numberWidthMode {
+        case .halfWidth:
+            return .default
+        case .fullWidth:
+            return .fullWidthNumbers
+        }
+    }
 
     /// ローマ字列（小文字）から出力文字列へのマッピング。
     public var entries: [String: String] { storage.entries }
@@ -195,18 +259,21 @@ public struct RomajiRuleTable: Equatable, Hashable, Sendable {
         self.init(entries: entries, validPrefixes: prefixes, isDefault: false)
     }
 
-    /// 既定テーブルへカスタムエントリ群をオーバーレイ適用した不変テーブルを構築する。
-    /// `enabled == false` または有効エントリ 0 件時は `.default` をそのまま返し、既存デフォルト挙動と 100% 一致させる。
+    /// 既定テーブルへ数字幅設定およびカスタムエントリ群を合成した不変テーブルを構築する。
+    /// 優先順位は「`romaji_custom.tsv` カスタムルール > 数字幅設定 > 既定ローマ字テーブル」。
+    /// `enabled == false` または有効エントリ 0 件時は `baseTable(for: numberWidthMode)` を O(1) で返す。
     /// 同一打鍵が複数渡された場合は先勝ちで適用する。
     public static func overlaying(
         customEntries: [RomajiCustomEntry],
-        enabled: Bool = true
+        enabled: Bool = true,
+        numberWidthMode: NumberWidthMode = .halfWidth
     ) -> RomajiRuleTable {
+        let base = baseTable(for: numberWidthMode)
         guard enabled, !customEntries.isEmpty else {
-            return .default
+            return base
         }
 
-        var merged = RomajiTable.entries
+        var merged = base.entries
         var seenInputs = Set<String>()
         seenInputs.reserveCapacity(customEntries.count)
         for entry in customEntries {
@@ -218,6 +285,9 @@ public struct RomajiRuleTable: Equatable, Hashable, Sendable {
 
         if merged == RomajiTable.entries {
             return .default
+        }
+        if merged == Self.fullWidthNumbers.entries {
+            return .fullWidthNumbers
         }
         let prefixes = RomajiTable.computeValidPrefixes(for: merged)
         return RomajiRuleTable(entries: merged, validPrefixes: prefixes, isDefault: false)

@@ -360,4 +360,42 @@ struct JISKanaInputTests {
         #expect(smReset.state == .idle)
         #expect(smReset.inputConfiguration.inputMode == .kana)
     }
+
+    @Test("JIS かな入力時の全角数字設定はテンキー等未マップ数字のみ全角化し、数字行かな・未マップ記号・生打鍵保持を壊さない")
+    func fullWidthNumberModeInJISKanaModeAppliesOnlyToUnmappedDigits() {
+        var sm = InputStateMachine(
+            inputConfiguration: InputConfiguration(inputMode: .kana, numberWidthMode: .fullWidth)
+        )
+
+        // 数字行の物理キー（kVK_ANSI_1 = 0x12）は JIS かな配列の「ぬ」のまま
+        #expect(
+            sm.handle(KeyEvent(key: .character("1"), physicalKeyCode: JISKanaKeyCode.ansi1))
+                == .handled([.updateMarkedText("ぬ")])
+        )
+
+        // テンキー（未マップ物理キーコード 0x52〜0x5C）の数字 0〜9 は全角 ０〜９ に変換される
+        let keypadCodes: [(String, UInt16)] = [
+            ("0", 0x52), ("1", 0x53), ("2", 0x54), ("3", 0x55), ("4", 0x56),
+            ("5", 0x57), ("6", 0x58), ("7", 0x59), ("8", 0x5B), ("9", 0x5C),
+        ]
+        for (digit, code) in keypadCodes {
+            _ = sm.handle(KeyEvent(key: .character(digit), physicalKeyCode: code))
+        }
+        #expect(sm.state.displayText == "ぬ０１２３４５６７８９")
+
+        // 未マップ記号（US 配列 ` やテンキー +）は現行どおり半角のまま維持される
+        _ = sm.handle(KeyEvent(key: .character("`"), physicalKeyCode: 0x32))
+        _ = sm.handle(KeyEvent(key: .character("+"), physicalKeyCode: 0x45))
+        #expect(sm.state.displayText == "ぬ０１２３４５６７８９`+")
+
+        // RomajiOutputUnit.romaji に元の半角数字が保持されているため F10 / Ctrl+L で半角数字が復元される
+        #expect(
+            sm.handle(KeyEvent(key: .functionKey(10)))
+                == .handled([.updateMarkedText("10123456789`+"), .hideCandidates])
+        )
+        #expect(
+            sm.handle(KeyEvent(key: .functionKey(8)))
+                == .handled([.updateMarkedText("ﾇ0123456789`+"), .hideCandidates])
+        )
+    }
 }

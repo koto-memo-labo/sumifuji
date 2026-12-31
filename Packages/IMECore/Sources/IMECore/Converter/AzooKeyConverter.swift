@@ -19,6 +19,14 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
     /// ユーザー辞書エントリのコスト下限。
     internal static let userDictionaryMinimumCost: Float = -14.5
 
+    /// 単体の全角括弧読みに対して `Space` 変換候補へ補完する対応半角括弧マッピング。
+    internal static let standaloneBracketHalfWidthMap: [String: String] = [
+        "（": "(",
+        "）": ")",
+        "｛": "{",
+        "｝": "}",
+    ]
+
     /// コンパイル時に Zenzai バックエンド（`Zenzai` / `ZenzaiCPU` Trait）が有効化されているか。
     public static var isZenzaiBackendCompiled: Bool {
         ZenzaiBackendAvailability.isCompiled
@@ -181,11 +189,15 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             let safeContext = context.isSecureField ? .secure : context
             let texts = convertKanaTexts(fullReading, context: safeContext)
             let baseCandidates = buildCandidateList(from: texts, fallbackReading: fullReading)
-            return prioritizeSingleClauseUserDictionaryCandidates(
+            let prioritized = prioritizeSingleClauseUserDictionaryCandidates(
                 in: baseCandidates,
                 reading: fullReading,
                 maxCount: maxCandidateCount,
                 context: safeContext
+            )
+            return Self.supplementStandaloneBracketCandidates(
+                in: prioritized,
+                reading: fullReading
             )
         }
 
@@ -263,11 +275,15 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
 
         guard rawResult.usedZenzai else {
             let baseCandidates = buildCandidateList(from: primaryTexts, fallbackReading: reading)
-            return prioritizeSingleClauseUserDictionaryCandidates(
+            let prioritized = prioritizeSingleClauseUserDictionaryCandidates(
                 in: baseCandidates,
                 reading: reading,
                 maxCount: maxCandidateCount,
                 context: safeContext
+            )
+            return Self.supplementStandaloneBracketCandidates(
+                in: prioritized,
+                reading: reading
             )
         }
 
@@ -283,17 +299,21 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             reading: reading,
             maxCount: maxCandidateCount
         )
-        return prioritizeSingleClauseUserDictionaryCandidates(
+        let prioritized = prioritizeSingleClauseUserDictionaryCandidates(
             in: merged,
             reading: reading,
             maxCount: maxCandidateCount,
             context: safeContext
         )
+        return Self.supplementStandaloneBracketCandidates(
+            in: prioritized,
+            reading: reading
+        )
     }
 
     /// プライマリ候補（Zenzai 結果等）の後ろに補助候補（軽量辞書候補等）を重複排除して結合する。
     /// - プライマリ候補の順序（特に先頭の 1 位）は一切変更しない。
-    /// - `maxCount` 上限内へ収めつつ、元の未変換読み `reading` もフォールバック候補として選択可能に保つ。
+    /// - `maxCount` 上限内へ収めつつ、元の未変換読み `reading` および単体括弧の半角候補も選択可能に保つ。
     internal static func mergeSupplementaryCandidates(
         primary: [ConversionCandidate],
         supplementary: [ConversionCandidate],
@@ -302,7 +322,7 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
     ) -> [ConversionCandidate] {
         let effectiveLimit = max(1, maxCount)
         var merged: [ConversionCandidate] = []
-        merged.reserveCapacity(min(effectiveLimit + 1, primary.count + supplementary.count + 1))
+        merged.reserveCapacity(min(effectiveLimit + 2, primary.count + supplementary.count + 2))
         var seen = Set<String>()
 
         func appendCandidate(_ candidate: ConversionCandidate) -> Bool {
@@ -329,7 +349,48 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
         if !reading.isEmpty, seen.insert(reading).inserted {
             merged.append(ConversionCandidate(text: reading, reading: reading))
         }
+        if let halfWidthBracket = standaloneBracketHalfWidthMap[reading],
+           seen.insert(halfWidthBracket).inserted {
+            merged.append(ConversionCandidate(text: halfWidthBracket, reading: reading))
+        }
         return merged
+    }
+
+    /// 読みが単体の全角括弧（`（` `）` `｛` `｝`）と完全一致する場合、対応する半角括弧候補を重複なく補完する。
+    internal static func supplementStandaloneBracketCandidates(
+        in candidates: [ConversionCandidate],
+        reading: String
+    ) -> [ConversionCandidate] {
+        guard let halfWidthBracket = standaloneBracketHalfWidthMap[reading],
+              !candidates.contains(where: { $0.text == halfWidthBracket }) else {
+            return candidates
+        }
+        var supplemented = candidates
+        supplemented.append(ConversionCandidate(text: halfWidthBracket, reading: reading))
+        return supplemented
+    }
+
+    /// 読みが単体の全角括弧（`（` `）` `｛` `｝`）と完全一致する場合、文節不変条件を保ったまま対応する半角括弧の文節候補を重複なく補完する。
+    internal static func supplementStandaloneBracketSegmentedCandidates(
+        in candidates: [SegmentedCandidate],
+        reading: String
+    ) -> [SegmentedCandidate] {
+        guard let halfWidthBracket = standaloneBracketHalfWidthMap[reading],
+              !candidates.contains(where: { $0.candidate.text == halfWidthBracket }) else {
+            return candidates
+        }
+        let bracketCandidate = ConversionCandidate(text: halfWidthBracket, reading: reading)
+        let bracketClause = ConversionClause(
+            reading: reading,
+            originalSurface: halfWidthBracket,
+            kind: .kana,
+            candidates: [bracketCandidate],
+            selectedIndex: 0,
+            candidatesState: .initialOnly
+        )
+        var supplemented = candidates
+        supplemented.append(SegmentedCandidate(candidate: bracketCandidate, clauses: [bracketClause]))
+        return supplemented
     }
 
     /// 軽量辞書（Zenzai オフ・文脈なし）で単文節の同音候補を取得する（Step 3-3 / Phase 4B 後処理フック用）。
@@ -1270,7 +1331,7 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
                 )
                 results.append(SegmentedCandidate(candidate: conversionCandidate, clauses: [clause]))
             }
-            let finalResults = prioritizeExactUserDictionary
+            let prioritizedResults = prioritizeExactUserDictionary
                 ? prioritizeSingleClauseUserDictionarySegmentedCandidates(
                     in: results,
                     reading: reading,
@@ -1278,6 +1339,12 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
                     context: context
                 )
                 : results
+            let finalResults = prioritizeExactUserDictionary
+                ? Self.supplementStandaloneBracketSegmentedCandidates(
+                    in: prioritizedResults,
+                    reading: reading
+                )
+                : prioritizedResults
             return SegmentedConversionOutput(candidates: finalResults, usedZenzai: rawResult.usedZenzai)
         }
 
@@ -1306,7 +1373,7 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
             results.append(SegmentedCandidate(candidate: fallbackCandidate, clauses: [fallbackClause]))
         }
 
-        let finalResults = prioritizeExactUserDictionary
+        let prioritizedResults = prioritizeExactUserDictionary
             ? prioritizeSingleClauseUserDictionarySegmentedCandidates(
                 in: results,
                 reading: reading,
@@ -1314,6 +1381,12 @@ public final class AzooKeyConverter: ClauseAwareConverter, ClauseDictionaryLooku
                 context: context
             )
             : results
+        let finalResults = prioritizeExactUserDictionary
+            ? Self.supplementStandaloneBracketSegmentedCandidates(
+                in: prioritizedResults,
+                reading: reading
+            )
+            : prioritizedResults
         return SegmentedConversionOutput(candidates: finalResults, usedZenzai: rawResult.usedZenzai)
     }
 

@@ -11,7 +11,7 @@ struct InputKeyOperationsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("入力・キー操作")
                         .font(.system(size: 23, weight: .semibold))
-                    Text("入力方式の切り替え・ローマ字カスタム・ショートカットキーを設定できます。変更は自動的に保存され、IME の再起動なしで即時反映されます。")
+                    Text("入力方式・数字の入力幅・ローマ字カスタム・ショートカットキーを設定できます。変更は自動的に保存され、IME の再起動なしで即時反映されます。")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -20,14 +20,64 @@ struct InputKeyOperationsView: View {
                 // 1 段目: 入力方式（ローマ字入力 / かな入力）
                 inputModeCard
 
-                // 2 段目: ローマ字カスタム
+                // 2 段目: 数字の入力幅（半角 / 全角）
+                numberWidthCard
+
+                // 3 段目: ローマ字カスタム
                 RomajiCustomCard(viewModel: viewModel)
 
-                // 3 段目: 辞書を開くショートカット
+                // 4 段目: 辞書を開くショートカット
                 UserDictionaryShortcutCard(viewModel: viewModel)
             }
             .padding(22)
             .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+    }
+
+    private var numberWidthCard: some View {
+        SettingsCard(
+            title: "数字の入力幅",
+            subtitle: "日本語入力時の数字（0〜9）を半角または全角のどちらで入力するか選択できます。"
+        ) {
+            VStack(alignment: .leading, spacing: 12) {
+                Picker(
+                    "数字の入力幅",
+                    selection: Binding(
+                        get: { viewModel.numberWidthMode },
+                        set: { viewModel.setNumberWidthMode($0) }
+                    )
+                ) {
+                    ForEach(NumberWidthMode.allCases) { mode in
+                        Text(mode.displayName)
+                            .font(.system(size: 14))
+                            .tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 360)
+
+                Text(numberWidthDescription)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let errorMessage = viewModel.numberWidthModeErrorMessage {
+                    Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private var numberWidthDescription: String {
+        switch viewModel.numberWidthMode {
+        case .halfWidth:
+            return "日本語入力時の数字（0〜9）を半角で入力します。Shift 一時英数モード中も半角で入力されます。"
+        case .fullWidth:
+            return "日本語入力時の数字（0〜9）を全角（０〜９）で入力します。Shift 一時英数モード中は半角のまま入力され、ローマ字カスタムに数字ルールがある場合はカスタムが優先されます（JIS かな入力時はテンキー等の数字に適用されます）。"
         }
     }
 

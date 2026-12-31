@@ -80,6 +80,8 @@ final class SettingsViewModel: ObservableObject {
     // 入力方式・キー操作設定
     @Published var inputMode: InputMode = .romaji
     @Published var inputModeErrorMessage: String?
+    @Published var numberWidthMode: NumberWidthMode = .halfWidth
+    @Published var numberWidthModeErrorMessage: String?
 
     // ローマ字カスタム設定・状態
     @Published var romajiCustomEnabled: Bool = true
@@ -293,6 +295,26 @@ final class SettingsViewModel: ObservableObject {
             postSettingsDidChange()
         } catch {
             inputModeErrorMessage = "入力方式の保存に失敗しました: \(error.localizedDescription)"
+        }
+    }
+
+    /// 日本語入力時の数字（`0-9`）の入力幅（半角 / 全角）を自動保存し、IME へ即時反映を通知する。
+    func setNumberWidthMode(_ mode: NumberWidthMode) {
+        guard !isUpdatingToggleFromReload, mode != numberWidthMode else {
+            return
+        }
+        numberWidthModeErrorMessage = nil
+        numberWidthMode = mode
+
+        var updated = settingsStore.currentSettings()
+        updated.numberWidthMode = mode
+
+        do {
+            try settingsStore.save(updated)
+            didFallbackFromCorruptSettings = false
+            postSettingsDidChange()
+        } catch {
+            numberWidthModeErrorMessage = "数字の入力幅の保存に失敗しました: \(error.localizedDescription)"
         }
     }
 
@@ -782,6 +804,7 @@ final class SettingsViewModel: ObservableObject {
         isUpdatingToggleFromReload = true
         accessibilityContextEnabled = result.settings.accessibilityContextEnabled
         inputMode = result.settings.inputMode
+        numberWidthMode = result.settings.numberWidthMode
         romajiCustomEnabled = result.settings.romajiCustomEnabled
         userDictionaryShortcut = result.settings.userDictionaryShortcut
         didFallbackFromCorruptSettings = result.didFallbackFromCorruptJSON

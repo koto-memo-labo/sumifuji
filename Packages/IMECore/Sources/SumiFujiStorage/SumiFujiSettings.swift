@@ -20,6 +20,26 @@ public enum InputMode: String, CaseIterable, Equatable, Hashable, Codable, Senda
     }
 }
 
+/// 日本語入力時の数字（`0-9`）の入力幅設定。
+public enum NumberWidthMode: String, CaseIterable, Equatable, Hashable, Codable, Sendable, Identifiable {
+    /// 半角数字（`0-9`、既定）。
+    case halfWidth
+    /// 全角数字（`０-９`）。
+    case fullWidth
+
+    public var id: String { rawValue }
+
+    /// UI 表示用名称。
+    public var displayName: String {
+        switch self {
+        case .halfWidth:
+            return "半角（既定）"
+        case .fullWidth:
+            return "全角"
+        }
+    }
+}
+
 /// `~/Library/Application Support/SumiFuji/settings.json` に永続化する設定モデル。
 /// 欠損キーがあっても安全に既定値へフォールバックしてデコードする。
 public struct SumiFujiSettings: Equatable, Hashable, Codable, Sendable {
@@ -35,8 +55,10 @@ public struct SumiFujiSettings: Equatable, Hashable, Codable, Sendable {
     public var romajiCustomEnabled: Bool
     /// ユーザー辞書を直接開くショートカット設定。
     public var userDictionaryShortcut: UserDictionaryShortcutSetting
+    /// 日本語入力時の数字（`0-9`）の入力幅設定（既定 `.halfWidth`）。
+    public var numberWidthMode: NumberWidthMode
 
-    /// 既定設定（周囲文脈読み込み ON・ローマ字入力・ローマ字カスタム ON・ユーザー辞書ショートカット `Ctrl+Shift+D` 有効・スキーマバージョン 1）。
+    /// 既定設定（周囲文脈読み込み ON・ローマ字入力・数字半角・ローマ字カスタム ON・ユーザー辞書ショートカット `Ctrl+Shift+D` 有効・スキーマバージョン 1）。
     public static let `default` = SumiFujiSettings()
 
     public init(
@@ -44,13 +66,15 @@ public struct SumiFujiSettings: Equatable, Hashable, Codable, Sendable {
         accessibilityContextEnabled: Bool = true,
         inputMode: InputMode = .romaji,
         romajiCustomEnabled: Bool = true,
-        userDictionaryShortcut: UserDictionaryShortcutSetting = .defaultShortcut
+        userDictionaryShortcut: UserDictionaryShortcutSetting = .defaultShortcut,
+        numberWidthMode: NumberWidthMode = .halfWidth
     ) {
         self.schemaVersion = schemaVersion > 0 ? schemaVersion : Self.currentSchemaVersion
         self.accessibilityContextEnabled = accessibilityContextEnabled
         self.inputMode = inputMode
         self.romajiCustomEnabled = romajiCustomEnabled
         self.userDictionaryShortcut = userDictionaryShortcut
+        self.numberWidthMode = numberWidthMode
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -59,6 +83,7 @@ public struct SumiFujiSettings: Equatable, Hashable, Codable, Sendable {
         case inputMode
         case romajiCustomEnabled
         case userDictionaryShortcut
+        case numberWidthMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -75,11 +100,14 @@ public struct SumiFujiSettings: Equatable, Hashable, Codable, Sendable {
             UserDictionaryShortcutSetting.self,
             forKey: .userDictionaryShortcut
         )) ?? .defaultShortcut
+        let decodedRawNumberWidthMode = try? container.decodeIfPresent(String.self, forKey: .numberWidthMode)
+        let decodedNumberWidthMode = decodedRawNumberWidthMode.flatMap { NumberWidthMode(rawValue: $0) } ?? .halfWidth
         self.schemaVersion = decodedVersion > 0 ? decodedVersion : Self.currentSchemaVersion
         self.accessibilityContextEnabled = decodedContextEnabled
         self.inputMode = decodedInputMode
         self.romajiCustomEnabled = decodedRomajiCustomEnabled
         self.userDictionaryShortcut = decodedShortcut
+        self.numberWidthMode = decodedNumberWidthMode
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -89,6 +117,7 @@ public struct SumiFujiSettings: Equatable, Hashable, Codable, Sendable {
         try container.encode(inputMode, forKey: .inputMode)
         try container.encode(romajiCustomEnabled, forKey: .romajiCustomEnabled)
         try container.encode(userDictionaryShortcut, forKey: .userDictionaryShortcut)
+        try container.encode(numberWidthMode, forKey: .numberWidthMode)
     }
 }
 
